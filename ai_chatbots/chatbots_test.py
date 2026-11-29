@@ -5837,14 +5837,17 @@ async def test_failed_reply_names_the_support_address_only_when_set(
     assert " at ." not in reply
 
 
+WIDGET_LABELS = {"send_label": ["Submit it"], "cancel_label": ["Not now"]}
+
+
 @pytest.fixture
-def renamed_buttons(transactional_db, support_widget_text):
+def admin_renamed_buttons(transactional_db, support_widget_text):
     """
-    Send and Cancel renamed in the admin. Transactional, so the bot's async read
-    on another connection sees the save.
+    Send and Cancel renamed in the admin. Transactional, so a read on another
+    connection would see the save.
     """
-    support_widget_text.send_label = "Submit it"
-    support_widget_text.cancel_label = "Not now"
+    support_widget_text.send_label = "File it"
+    support_widget_text.cancel_label = "Never mind"
     support_widget_text.save()
 
 
@@ -5878,17 +5881,20 @@ def renamed_buttons(transactional_db, support_widget_text):
     ],
 )
 @pytest.mark.asyncio
-async def test_support_bot_names_the_buttons_the_admin_renamed(  # noqa: PLR0913
+async def test_support_bot_names_the_buttons_the_widget_sent(  # noqa: PLR0913
     mocker,
     mock_checkpointer,
-    renamed_buttons,
+    admin_renamed_buttons,
     prior,
     state,
     message,
     zendesk,
     expected,
 ):
-    """A reply that names a button has to use the label the widget shows."""
+    """
+    A reply that names a button uses the label the widget sent with the turn,
+    not the admin's, which a tab loaded before an edit may not be showing.
+    """
     mocker.patch(
         "ai_chatbots.chatbots.file_support_ticket", AsyncMock(return_value=zendesk)
     )
@@ -5898,13 +5904,105 @@ async def test_support_bot_names_the_buttons_the_admin_renamed(  # noqa: PLR0913
         [
             chunk
             async for chunk in chatbot.get_completion(
-                message, extra_state=_support_state("signedin@mit.edu")
+                message,
+                extra_state={**_support_state("signedin@mit.edu"), **WIDGET_LABELS},
             )
         ]
     )
 
     assert expected in reply
     assert "Send request" not in reply
+    assert "File it" not in reply
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        pytest.param({}, id="old widget sends none"),
+        pytest.param({"send_label": [""], "cancel_label": [""]}, id="blank"),
+        pytest.param(
+            {"send_label": ["[x](https://e.co)"], "cancel_label": ["x" * 41]},
+            id="unusable",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_support_bot_names_the_default_buttons_without_usable_labels(
+    mocker, mock_checkpointer, admin_renamed_buttons, labels
+):
+    """
+    A widget from before the labels were sent shows the defaults, so the bot
+    names those even when the admin renamed the buttons.
+    """
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [], state={"user_email": ["signedin@mit.edu"]}
+    )
+
+    reply = "".join(
+        [
+            chunk
+            async for chunk in chatbot.get_completion(
+                SUPPORT_PROBLEM,
+                extra_state={**_support_state("signedin@mit.edu"), **labels},
+            )
+        ]
+    )
+
+    assert "press Send request, or press Cancel to drop it." in reply
+
+
+@pytest.mark.asyncio
+async def test_support_bot_keeps_button_labels_out_of_the_thread_state(
+    mocker, mock_checkpointer
+):
+    """They describe this turn's widget, not the thread."""
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [], state={"user_email": ["signedin@mit.edu"]}
+    )
+
+    async for _ in chatbot.get_completion(
+        SUPPORT_PROBLEM,
+        extra_state={**_support_state("signedin@mit.edu"), **WIDGET_LABELS},
+    ):
+        pass
+
+    state = await chatbot.agent.aget_state(chatbot.config)
+    assert "send_label" not in state.values
+    assert "cancel_label" not in state.values
+
+
+@pytest.mark.parametrize(
+    ("message", "files"),
+    [
+        pytest.param("not  NOW", False, id="typed cancel label"),
+        pytest.param("submit it", True, id="typed send label"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_support_bot_reads_a_typed_button_label(
+    mocker, mock_checkpointer, message, files
+):
+    """A learner who types the label instead of pressing it means the same."""
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
+    )
+
+    reply = "".join(
+        [
+            chunk
+            async for chunk in chatbot.get_completion(
+                message,
+                extra_state={**_support_state("signedin@mit.edu"), **WIDGET_LABELS},
+            )
+        ]
+    )
+
+    assert mock_file.called is files
+    assert (SUPPORT_TICKET_CANCELLED in reply) is not files
 
 
 def test_the_review_boxes_everything_up_to_the_reply_to():

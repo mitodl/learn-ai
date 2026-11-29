@@ -60,8 +60,9 @@ from ai_chatbots.learner_api import COURSE_KEY_RE
 from ai_chatbots.models import (
     SUPPORT_WIDGET_CANCEL_DEFAULT,
     SUPPORT_WIDGET_SEND_DEFAULT,
-    SupportWidgetText,
     UserChatSession,
+    request_label,
+    same_label,
 )
 from ai_chatbots.posthog import TokenTrackingCallbackHandler
 from ai_chatbots.prompts import (
@@ -1126,8 +1127,8 @@ class SupportAnsweringState(SummaryState):
 
 
 SUPPORT_TICKET_REVIEW_HEADER = "Here's what I'll send:"
-# The replies below that name a button are filled with the labels the admin
-# gave it, so they name what the widget shows.
+# The replies below that name a button are filled with the labels the widget
+# sent with the turn, so they name what the learner sees.
 DEFAULT_BUTTON_LABELS = {
     "send": SUPPORT_WIDGET_SEND_DEFAULT,
     "cancel": SUPPORT_WIDGET_CANCEL_DEFAULT,
@@ -2097,7 +2098,12 @@ class SupportBot(TruncatingChatbot):
         prior_messages = prior_state.get("messages") or []
         # The question on screen here is whether to send, so a plain "no"
         # answers it. Cancelling costs a turn to undo; filing cannot be undone.
-        if button == "cancel" or _is_cancellation(message) or _is_decline(message):
+        if (
+            button == "cancel"
+            or _is_cancellation(message)
+            or _is_decline(message)
+            or same_label(message, self.button_labels["cancel"])
+        ):
             return SUPPORT_TICKET_CANCELLED, {
                 "awaiting_send": [False],
                 # This turn's own exchange is written alongside this update, so
@@ -2112,7 +2118,11 @@ class SupportBot(TruncatingChatbot):
         # confirm is the widget's Send button; the phrases are for learners who
         # type instead. Anything else is an edit to the request, so it is shown
         # back rather than sent - the learner has not read this version yet.
-        if not (button == "send" or _is_affirmative(message)):
+        if not (
+            button == "send"
+            or _is_affirmative(message)
+            or same_label(message, self.button_labels["send"])
+        ):
             if _is_unclear_go_ahead(message):
                 return SUPPORT_SEND_UNCLEAR.format(**self.button_labels), {
                     "awaiting_send": [True]
@@ -2215,6 +2225,14 @@ class SupportBot(TruncatingChatbot):
         # Same reason: this turn's "contact the support team" button. What
         # sticks for the thread is handed_off, merged in below.
         escalated = any(extra_state.pop("escalate", None) or [])
+        # The labels this turn's widget shows. Not the admin's: a tab loaded
+        # before an edit, or a widget from before labels were sent, shows others.
+        self.button_labels = {
+            "send": request_label((extra_state.pop("send_label", None) or [""])[-1])
+            or SUPPORT_WIDGET_SEND_DEFAULT,
+            "cancel": request_label((extra_state.pop("cancel_label", None) or [""])[-1])
+            or SUPPORT_WIDGET_CANCEL_DEFAULT,
+        }
         if escalated:
             # The press carries the button's label, not the learner's words.
             message = ""
@@ -2222,11 +2240,6 @@ class SupportBot(TruncatingChatbot):
             thread_id=self.thread_id
         ).afirst()
         prior_state = await self._prior_state()
-        text = await SupportWidgetText.objects.afirst()
-        self.button_labels = {
-            "send": (text and text.send_label) or SUPPORT_WIDGET_SEND_DEFAULT,
-            "cancel": (text and text.cancel_label) or SUPPORT_WIDGET_CANCEL_DEFAULT,
-        }
 
         if session and session.support_ticket_reference:
             reply, updates = (
