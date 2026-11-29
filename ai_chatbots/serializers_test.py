@@ -333,3 +333,23 @@ def test_recommendation_serializer_drops_search_url():
 
     assert serializer.is_valid(), serializer.errors
     assert "search_url" not in serializer.validated_data
+
+
+def test_support_serializer_takes_button_labels():
+    """A label too long or odd to use falls back later; it never fails the turn."""
+    serializer = SupportChatRequestSerializer(
+        data={"message": "help", "send_label": "x" * 500, "cancel_label": "**No**"}
+    )
+
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data["send_label"] == "x" * 500
+    assert serializer.validated_data["cancel_label"] == "**No**"
+
+
+def test_support_serializer_defaults_button_labels_to_blank():
+    """A widget from before the labels were sent leaves them blank."""
+    serializer = SupportChatRequestSerializer(data={"message": "help"})
+
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data["send_label"] == ""
+    assert serializer.validated_data["cancel_label"] == ""

@@ -1780,6 +1780,8 @@ def test_support_process_extra_state_trusts_only_the_session_email(
         "confirm": [False],
         "cancel": [False],
         "escalate": [False],
+        "send_label": [""],
+        "cancel_label": [""],
     }
 
 
@@ -1838,6 +1840,19 @@ def test_support_process_extra_state_carries_the_cancel_flag(
     assert extra_state["cancel"] == [expected]
 
 
+@pytest.mark.parametrize("field", ["send_label", "cancel_label"])
+def test_support_process_extra_state_carries_the_button_labels(support_consumer, field):
+    """
+    The widget sends the labels on its Send and Cancel buttons so the bot's
+    replies name what the learner sees. Checked later, so passed through as sent.
+    """
+    extra_state = support_consumer.process_extra_state(
+        {"page_url": "", field: "Submit it"}
+    )
+
+    assert extra_state[field] == ["Submit it"]
+
+
 def test_support_process_extra_state_falls_back_to_the_body_email(support_consumer):
     """
     Nothing gives learn-ai an APISIX session for a learner arriving from the edX
@@ -1865,6 +1880,8 @@ def test_support_process_extra_state_falls_back_to_the_body_email(support_consum
         "confirm": [False],
         "cancel": [False],
         "escalate": [False],
+        "send_label": [""],
+        "cancel_label": [""],
     }
 
 
@@ -1902,6 +1919,8 @@ def test_support_process_extra_state_anonymous_learner(support_consumer):
         "confirm": [False],
         "cancel": [False],
         "escalate": [False],
+        "send_label": [""],
+        "cancel_label": [""],
     }
 
 

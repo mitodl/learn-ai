@@ -156,6 +156,11 @@ class SupportChatRequestSerializer(ChatRequestSerializer):
     # The widget's "contact the support team" button, so asking for a person
     # doesn't depend on wording.
     escalate = serializers.BooleanField(required=False, default=False)
+    # The labels on the widget's Send and Cancel buttons, so the bot's replies
+    # name what the learner sees. No max_length: one the bot can't use falls
+    # back to the default instead of failing the turn.
+    send_label = serializers.CharField(required=False, allow_blank=True, default="")
+    cancel_label = serializers.CharField(required=False, allow_blank=True, default="")
 
 
 class UserChatSessionSerializer(serializers.ModelSerializer):
