@@ -3,7 +3,12 @@
 import pytest
 from django.core.exceptions import ValidationError
 
-from ai_chatbots.models import SupportWidgetText
+from ai_chatbots.models import (
+    SupportWidgetText,
+    is_plain_label,
+    request_label,
+    same_label,
+)
 
 
 def test_support_widget_text_strips_whitespace():
@@ -74,6 +79,8 @@ def test_support_widget_text_rejects_send_as_a_chip_label(field):
         "x^2^",
         "`stop`",
         "> quote",
+        "https://example.com",
+        "See WWW.example.com",
     ],
 )
 @pytest.mark.parametrize("field", ["send_label", "cancel_label", "escalate_label"])
@@ -114,3 +121,39 @@ def test_support_widget_text_save_validates(support_widget_text):
     support_widget_text.cancel_label = "Send request"
     with pytest.raises(ValidationError):
         support_widget_text.save()
+
+
+@pytest.mark.parametrize("label", ["Submit it", "Not now", "OK!", "Yes/No"])
+def test_is_plain_label_accepts(label):
+    """Ordinary wording passes."""
+    assert is_plain_label(label)
+
+
+@pytest.mark.parametrize(
+    "label", ["", "**Go**", "1. Go", "https://e.co", "WWW.e.co", "see http://x"]
+)
+def test_is_plain_label_refuses(label):
+    """Markdown and anything the bot's reply would turn into a link is refused."""
+    assert not is_plain_label(label)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("  Submit it\ufeff", "Submit it"),
+        ("", None),
+        (None, None),
+        (5, None),
+        ("x" * 41, None),
+        ("[x](https://e.co)", None),
+    ],
+)
+def test_request_label(value, expected):
+    """A label sent by the widget is trimmed, or None when it can't be used."""
+    assert request_label(value) == expected
+
+
+def test_same_label_ignores_case_and_spacing():
+    """Screen readers name "Not  now" and "not now" the same."""
+    assert same_label("Not  NOW ", "not now")
+    assert not same_label("Not now", "Not yet")

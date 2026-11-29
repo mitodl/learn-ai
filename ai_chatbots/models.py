@@ -159,6 +159,36 @@ PLAIN_LABEL = re.compile(r"[^\W_](?:[^\W_]|[ .,!?'\u2019\"()\-:;&/])*")
 NUMBERED_LIST_START = re.compile(r"\d+[.)]")
 # The widget trims U+FEFF like whitespace; Python's strip() doesn't.
 EDGE_SPACE = re.compile(r"^[\s\ufeff]+|[\s\ufeff]+$")
+# The bot's replies render as Markdown, which turns these into links.
+AUTOLINK = re.compile(r"://|www\.", re.IGNORECASE)
+REQUEST_LABEL_MAX_LENGTH = 40
+
+
+def is_plain_label(label: str) -> bool:
+    """Whether a chip label is plain text, safe to show as a message or in a reply."""
+    return bool(
+        PLAIN_LABEL.fullmatch(label)
+        and not NUMBERED_LIST_START.match(label)
+        and not AUTOLINK.search(label)
+    )
+
+
+def request_label(value: object) -> str | None:
+    """Return a label the widget sent, trimmed, or None if it can't be used."""
+    if not isinstance(value, str):
+        return None
+    label = EDGE_SPACE.sub("", value)
+    if len(label) > REQUEST_LABEL_MAX_LENGTH or not is_plain_label(label):
+        return None
+    return label
+
+
+def same_label(a: str, b: str) -> bool:
+    """
+    Screen readers collapse runs of spaces, so "Send  request" and "Send request"
+    name the same button. The widget compares the same way.
+    """
+    return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
 
 
 class SupportWidgetText(TimestampedModel):
@@ -212,30 +242,23 @@ class SupportWidgetText(TimestampedModel):
             if isinstance(field, models.CharField | models.TextField):
                 setattr(self, field.name, EDGE_SPACE.sub("", getattr(self, field.name)))
 
-        # Screen readers collapse runs of spaces, so "Send  request" and
-        # "Send request" name the same button. The widget compares the same way.
-        def same(a, b):
-            return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
-
         errors = {}
         for field in ("send_label", "cancel_label", "escalate_label"):
             label = getattr(self, field)
-            if same(label, "send"):
+            if same_label(label, "send"):
                 errors[field] = (
                     '"Send" is already the name of the button that sends a message.'
                 )
-            elif label and (
-                not PLAIN_LABEL.fullmatch(label) or NUMBERED_LIST_START.match(label)
-            ):
+            elif label and not is_plain_label(label):
                 errors[field] = (
                     "Use letters, numbers, spaces and . , ! ? ' \" ( ) - : ; & /, "
-                    "starting with a letter or number."
+                    "starting with a letter or number, and no web addresses."
                 )
         if MARKDOWN_IMAGE.search(self.greeting):
             errors["greeting"] = "Images can't be used in the greeting."
         send = self.send_label or SUPPORT_WIDGET_SEND_DEFAULT
         cancel = self.cancel_label or SUPPORT_WIDGET_CANCEL_DEFAULT
-        if same(send, cancel):
+        if same_label(send, cancel):
             errors["send_label"] = (
                 f'The Send and Cancel buttons can\'t both say "{send}".'
             )
