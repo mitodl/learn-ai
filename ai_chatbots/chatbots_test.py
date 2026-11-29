@@ -6005,6 +6005,26 @@ async def test_support_bot_reads_a_typed_button_label(
     assert (SUPPORT_TICKET_CANCELLED in reply) is not files
 
 
+@pytest.mark.asyncio
+async def test_support_bot_leaves_a_typed_send_label_out_of_a_retried_ticket(
+    mocker, mock_checkpointer
+):
+    """A typed label only approves, like a press, so a retry doesn't file it."""
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(side_effect=[{"error": "Zendesk is down."}, {"reference": 4821}]),
+    )
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
+    )
+
+    await _say(chatbot, "Submit it", **WIDGET_LABELS)
+    await _say(chatbot, "Submit it", **WIDGET_LABELS)
+
+    assert mock_file.call_count == 2
+    assert mock_file.call_args.kwargs["description"] == SUPPORT_PROBLEM
+
+
 def test_the_review_boxes_everything_up_to_the_reply_to():
     """The widget draws a blockquote as a box; the footer sits under it."""
     review = _support_review(
