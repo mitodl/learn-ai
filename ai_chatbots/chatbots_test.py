@@ -6025,6 +6025,59 @@ async def test_support_bot_leaves_a_typed_send_label_out_of_a_retried_ticket(
     assert mock_file.call_args.kwargs["description"] == SUPPORT_PROBLEM
 
 
+@pytest.mark.asyncio
+async def test_support_bot_send_press_files_whatever_cancel_is_called(
+    mocker, mock_checkpointer
+):
+    """
+    A Send press carries the words "Send request", so a Cancel labelled the same
+    must not turn that press into a cancel.
+    """
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
+    )
+
+    await _say(
+        chatbot,
+        "Send request",
+        confirm=[True],
+        send_label=["Submit it"],
+        cancel_label=["Send request"],
+    )
+
+    mock_file.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_support_bot_retried_cancel_press_starts_no_request(
+    mocker, mock_checkpointer
+):
+    """
+    A Cancel press sent again after it already cancelled (its reply lost) ends
+    with nothing to send, not a new request made of the button's words.
+    """
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
+    )
+
+    await _say(chatbot, "Cancel", cancel=[True], **WIDGET_LABELS)
+    retried = await _say(chatbot, "Cancel", cancel=[True], **WIDGET_LABELS)
+    after = await _say(chatbot, "ok", **WIDGET_LABELS)
+
+    assert SUPPORT_TICKET_REVIEW_HEADER not in retried
+    assert (await _state_of(chatbot))["awaiting_send"][-1] is False
+    mock_file.assert_not_called()
+    assert SUPPORT_TICKET_REVIEW_HEADER not in after
+
+
 def test_the_review_boxes_everything_up_to_the_reply_to():
     """The widget draws a blockquote as a box; the footer sits under it."""
     review = _support_review(

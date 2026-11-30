@@ -353,3 +353,13 @@ def test_support_serializer_defaults_button_labels_to_blank():
     assert serializer.is_valid(), serializer.errors
     assert serializer.validated_data["send_label"] == ""
     assert serializer.validated_data["cancel_label"] == ""
+
+
+@pytest.mark.parametrize("value", [None, 5, {"x": 1}, ["Submit"]])
+def test_support_serializer_takes_any_button_label_value(value):
+    """A label the bot can't use falls back to the default; it never fails the turn."""
+    serializer = SupportChatRequestSerializer(
+        data={"message": "help", "send_label": value, "cancel_label": value}
+    )
+
+    assert serializer.is_valid(), serializer.errors

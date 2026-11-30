@@ -1749,7 +1749,7 @@ class SupportBot(TruncatingChatbot):
     # Answering calls a model, so the deploy check in checks.py covers this bot.
     CALLS_THE_MODEL = True
     SETS_UP_THE_MODEL_EAGERLY = False
-    # Read from the admin at the start of each turn.
+    # Set from the labels the widget sends at the start of each turn.
     button_labels = DEFAULT_BUTTON_LABELS
 
     def __init__(  # noqa: PLR0913
@@ -2098,11 +2098,13 @@ class SupportBot(TruncatingChatbot):
         prior_messages = prior_state.get("messages") or []
         # The question on screen here is whether to send, so a plain "no"
         # answers it. Cancelling costs a turn to undo; filing cannot be undone.
+        # A typed label counts like a press, but a press's own words ("Send
+        # request") must not match the other button's label.
         if (
             button == "cancel"
             or _is_cancellation(message)
             or _is_decline(message)
-            or same_label(message, self.button_labels["cancel"])
+            or (button is None and same_label(message, self.button_labels["cancel"]))
         ):
             return SUPPORT_TICKET_CANCELLED, {
                 "awaiting_send": [False],
@@ -2121,7 +2123,7 @@ class SupportBot(TruncatingChatbot):
         if not (
             button == "send"
             or _is_affirmative(message)
-            or same_label(message, self.button_labels["send"])
+            or (button is None and same_label(message, self.button_labels["send"]))
         ):
             if _is_unclear_go_ahead(message):
                 return SUPPORT_SEND_UNCLEAR.format(**self.button_labels), {

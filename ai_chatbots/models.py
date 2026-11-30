@@ -237,11 +237,14 @@ class SupportWidgetText(TimestampedModel):
     def __str__(self):
         return "Support widget text"
 
-    def clean(self):
+    def clean_fields(self, exclude=None):
+        # Trimmed first, so a padded label isn't refused for its length.
         for field in self._meta.get_fields():
             if isinstance(field, models.CharField | models.TextField):
                 setattr(self, field.name, EDGE_SPACE.sub("", getattr(self, field.name)))
+        super().clean_fields(exclude=exclude)
 
+    def clean(self):
         errors = {}
         for field in ("send_label", "cancel_label", "escalate_label"):
             label = getattr(self, field)

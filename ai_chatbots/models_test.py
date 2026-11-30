@@ -157,3 +157,10 @@ def test_same_label_ignores_case_and_spacing():
     """Screen readers name "Not  now" and "not now" the same."""
     assert same_label("Not  NOW ", "not now")
     assert not same_label("Not now", "Not yet")
+
+
+def test_support_widget_text_trims_before_checking_length():
+    """A shell save of a padded 40-character label is trimmed, not refused."""
+    text = SupportWidgetText(send_label="  " + "x" * 40 + "\ufeff")
+    text.full_clean()
+    assert text.send_label == "x" * 40
