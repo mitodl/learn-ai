@@ -3,8 +3,8 @@
 import json
 
 import pytest
-from deepeval.test_case import LLMTestCase
 
+from ai_chatbots.evaluation.base import AnswerCase
 from ai_chatbots.evaluation.checks import (
     bare_urls,
     ends_with_offer,
@@ -117,12 +117,7 @@ def test_bare_urls(answer, found):
 )
 def test_run_checks_by_bot(bot, checks):
     """Each bot gets only the checks that apply to it."""
-    case = LLMTestCase(
-        input="q",
-        actual_output="Answer.\n\nWould you like more?",
-        retrieval_context=[],
-        metadata={},
-    )
+    case = AnswerCase(input="q", actual_output="Answer.\n\nWould you like more?")
     found = run_checks(bot, case)
     assert set(found) == checks
     if checks:
@@ -140,7 +135,7 @@ def test_run_checks_by_bot(bot, checks):
 )
 def test_follow_up_offer_exempts_clarifying_questions(bot, called, flagged):
     """Only a recommendation reply that didn't search may end with a question."""
-    case = LLMTestCase(
+    case = AnswerCase(
         input="q",
         actual_output="What's your background?\n\nDo you want a certificate?",
         retrieval_context=[],

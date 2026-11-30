@@ -1,12 +1,16 @@
 """Run RAG evaluations using the new evaluation framework."""
 
+from contextlib import contextmanager
 from pathlib import Path
 
 from asgiref.sync import async_to_sync
 from django.core.management import BaseCommand, CommandError
+from ol_llm.evaluation import EvaluationGateError, check_thresholds
 
 from ai_chatbots.evaluation.base import SAMPLE_SEED
 from ai_chatbots.evaluation.evaluators import BOT_EVALUATORS, tutor_prompt_overrides
+from ai_chatbots.evaluation.gates import GATES
+from ai_chatbots.evaluation.metrics import DEFAULT_JUDGE_MODEL, MetricMode
 from ai_chatbots.evaluation.orchestrator import EvaluationOrchestrator
 from ai_chatbots.evaluation.reporting import DualOutputWrapper
 from ai_chatbots.models import LLMModel
@@ -31,10 +35,11 @@ class Command(BaseCommand):
             dest="eval_model",
             required=False,
             help=(
-                "The judge model (default: gpt-5.5). It must not be one of "
-                "the models under test."
+                f"The judge model, in the ol-llm catalog's provider:model form "
+                f"(default: {DEFAULT_JUDGE_MODEL}). It must not be one of the "
+                "models under test."
             ),
-            default="gpt-5.5",
+            default=DEFAULT_JUDGE_MODEL,
         )
         parser.add_argument(
             "--bots",
@@ -72,29 +77,15 @@ class Command(BaseCommand):
             default=None,
         )
         parser.add_argument(
-            "--timeout",
-            dest="timeout",
-            required=False,
-            type=int,
-            help="Timeout in seconds for individual test cases (default: 360)",
-            default=360,
-        )
-        parser.add_argument(
             "--max-concurrent",
             dest="max_concurrent",
             required=False,
             type=int,
-            help="Maximum number of test cases to run in parallel (default: 1)",
+            help=(
+                "Maximum number of test cases to answer, and to score, in "
+                "parallel (default: 1)"
+            ),
             default=1,
-        )
-        parser.add_argument(
-            "--batch-size",
-            dest="batch_size",
-            required=False,
-            type=int,
-            help="Number of test cases to evaluate per batch to reduce memory usage "
-            "(default: 10, 0 = no batching)",
-            default=10,
         )
         parser.add_argument(
             "--error-log-file",
@@ -111,9 +102,10 @@ class Command(BaseCommand):
             action="store_true",
             help=(
                 "Use metrics that require curated expected answers "
-                "(ContextualPrecision, ContextualRecall). Without this flag, "
-                "reference-free metrics are used (Faithfulness, GEval) that "
-                "evaluate quality without expected answers."
+                "(context precision and recall). Without this flag, "
+                "reference-free metrics are used (hallucination, answer "
+                "relevance, context relevance, Helpfulness) that evaluate "
+                "quality without expected answers."
             ),
         )
         parser.add_argument(
@@ -122,8 +114,8 @@ class Command(BaseCommand):
             action="store_true",
             help=(
                 "Judge answers against their curated expected answers, plus "
-                "Faithfulness to the retrieved material for the syllabus and "
-                "video bots.  Use this to compare two versions of the code: "
+                "hallucination against the retrieved material for the syllabus "
+                "and video bots.  Use this to compare two versions of the code: "
                 "the other metrics score answers against the retrieval "
                 "context, so they penalize an answer that needed fewer tool "
                 "calls, or none."
@@ -134,8 +126,9 @@ class Command(BaseCommand):
             dest="pairwise",
             action="store_true",
             help=(
-                "Also ask the judge which model answered each question best, "
-                "without an expected answer.  Needs two or more models."
+                "Also ask the judge whether each model answered each question "
+                "better than the first model, without an expected answer.  "
+                "Needs two or more models."
             ),
         )
         parser.add_argument(
@@ -160,23 +153,12 @@ class Command(BaseCommand):
         )
         parser.add_argument("--seed", type=int, default=SAMPLE_SEED)
         parser.add_argument(
-            "--max-retries",
-            dest="max_retries",
-            required=False,
-            type=int,
-            help="Max retries per metric on timeout/error (default: 3)",
-            default=3,
-        )
-        parser.add_argument(
-            "--retry-delay",
-            dest="retry_delay",
-            required=False,
-            type=float,
+            "--gate",
+            action="store_true",
             help=(
-                "Base delay in seconds between retries with exponential "
-                "backoff and jitter (default: 5.0)"
+                "Run each bot's declared evaluation gate (ai_chatbots/evaluation/"
+                "gates.py) on its default model and prompt; --bots picks the bots"
             ),
-            default=5.0,
         )
 
     def _check_options(self, options: dict, models: list[str]) -> None:
@@ -246,8 +228,74 @@ class Command(BaseCommand):
                 raise CommandError(msg) from error
         return {"name": Path(path).stem, "text": text}
 
+    def _run_gates(self, options: dict, stdout) -> None:
+        """Run each named bot's gate (every gated bot by default), one at a time."""
+        unchosen = ("models", "data_file", "baseline", "sample", "prompts_file")
+        prompts = ("prompts", "baseline_prompt", "candidate_prompt")
+        modes = ("correctness_only", "require_expected", "pairwise", "pairwise_only")
+        changed = (
+            options["eval_model"] != DEFAULT_JUDGE_MODEL
+            or options["seed"] != SAMPLE_SEED
+        )
+        if changed or any(options[o] for o in (*unchosen, *prompts, *modes)):
+            msg = (
+                "--gate runs each bot's declared cases, metrics, judge and default "
+                "model and prompt; it takes only --bots, --max-concurrent and "
+                "the output and error log files"
+            )
+            raise CommandError(msg)
+        bot_names = options["bots"].split(",") if options["bots"] else list(GATES)
+        if unknown := sorted(set(bot_names) - GATES.keys()):
+            msg = f"No gate is declared for {', '.join(unknown)}"
+            raise CommandError(msg)
+        for bot_name in bot_names:
+            gate = GATES[bot_name]
+            stdout.write(
+                f"\nGate for {bot_name} ({gate.mode}): {gate.metric_mode} on "
+                f"{', '.join(gate.data_files)}"
+            )
+            orchestrator = EvaluationOrchestrator(stdout)
+            try:
+                config = orchestrator.create_evaluation_config(
+                    models=[gate.model(bot_name)],
+                    evaluation_model=gate.judge_model,
+                    correctness_only=gate.metric_mode == MetricMode.correctness,
+                    require_expected=gate.metric_mode == MetricMode.require_expected,
+                    tutor_rubric=gate.metric_mode == MetricMode.tutor_rubric,
+                )
+                config.metric_thresholds = {t.metric: t for t in gate.thresholds}
+                experiments = async_to_sync(orchestrator.run_evaluation)(
+                    config,
+                    bot_names=[bot_name],
+                    data_file=list(gate.data_files),
+                    use_prompts=False,
+                    max_concurrent=options["max_concurrent"],
+                    error_log_file=options["error_log_file"],
+                )
+                for experiment in experiments:
+                    check_thresholds(experiment.result, gate.thresholds, mode=gate.mode)
+            except (ValueError, EvaluationGateError) as error:
+                raise CommandError(str(error)) from error
+
+    @contextmanager
+    def _output(self, output_file: str | None):
+        """Write the report to stdout, and to the output file if given."""
+        if not output_file:
+            yield self.stdout
+            return
+        output_wrapper = DualOutputWrapper(self.stdout, output_file)
+        self.stdout.write(f"Report will be saved to: {output_file}")
+        try:
+            yield output_wrapper
+        finally:
+            output_wrapper.close()
+
     def handle(self, **options):
         """Run the command using the new evaluation framework."""
+        if options["gate"]:
+            with self._output(options["output_file"]) as stdout:
+                self._run_gates(options, stdout)
+            return
         # Parse command line arguments
         models = [m for m in options["models"].split(",") if m] or (
             # If you don't specify models, all the enabled models will be used;
@@ -265,14 +313,10 @@ class Command(BaseCommand):
         use_prompts = options["prompts"] or options["prompts_file"] is not None
         prompts_file = options["prompts_file"]
         output_file = options["output_file"]
-        timeout_seconds = options["timeout"]
         max_concurrent = options["max_concurrent"]
-        batch_size = options["batch_size"]
         error_log_file = options["error_log_file"]
         require_expected = options["require_expected"]
         correctness_only = options["correctness_only"]
-        max_retries = options["max_retries"]
-        retry_delay = options["retry_delay"]
         baseline = options["baseline"]
         if baseline:
             models = list(dict.fromkeys([baseline, *models]))
@@ -284,25 +328,12 @@ class Command(BaseCommand):
         )
         sample = options["sample"]
 
-        # Create output wrapper (dual output if file specified, otherwise normal stdout)
-        if output_file:
-            output_wrapper = DualOutputWrapper(self.stdout, output_file)
-            self.stdout.write(f"Report will be saved to: {output_file}")
-        else:
-            output_wrapper = self.stdout
-
-        try:
-            # Create evaluation orchestrator with the appropriate output wrapper
+        with self._output(output_file) as output_wrapper:
             orchestrator = EvaluationOrchestrator(output_wrapper)
-
-            # Create evaluation configuration
             try:
                 config = orchestrator.create_evaluation_config(
                     models=models,
                     evaluation_model=evaluation_model,
-                    timeout_seconds=timeout_seconds,
-                    max_retries=max_retries,
-                    retry_delay=retry_delay,
                     require_expected=require_expected,
                     correctness_only=correctness_only,
                     pairwise_only=pairwise_only,
@@ -318,24 +349,23 @@ class Command(BaseCommand):
                     self.stdout.write("No valid bot names provided. Exiting.")
                     return
 
-            # Run evaluation
-            async_to_sync(orchestrator.run_evaluation)(
-                config,
-                bot_names=bot_names,
-                data_file=data_file,
-                use_prompts=use_prompts,
-                prompts_file=prompts_file,
-                max_concurrent=max_concurrent,
-                batch_size=batch_size,
-                error_log_file=error_log_file,
-                pairwise=options["pairwise"] or pairwise_only,
-                sample=sample,
-                seed=options["seed"],
-                baseline=baseline,
-                baseline_prompt=self._side_prompt(options["baseline_prompt"], bots),
-                candidate_prompt=self._side_prompt(options["candidate_prompt"], bots),
-            )
-        finally:
-            # Clean up file resources if using DualOutputWrapper
-            if output_file and hasattr(output_wrapper, "close"):
-                output_wrapper.close()
+            try:
+                async_to_sync(orchestrator.run_evaluation)(
+                    config,
+                    bot_names=bot_names,
+                    data_file=data_file,
+                    use_prompts=use_prompts,
+                    prompts_file=prompts_file,
+                    max_concurrent=max_concurrent,
+                    error_log_file=error_log_file,
+                    pairwise=options["pairwise"] or pairwise_only,
+                    sample=sample,
+                    seed=options["seed"],
+                    baseline=baseline,
+                    baseline_prompt=self._side_prompt(options["baseline_prompt"], bots),
+                    candidate_prompt=self._side_prompt(
+                        options["candidate_prompt"], bots
+                    ),
+                )
+            except ValueError as error:
+                raise CommandError(str(error)) from error

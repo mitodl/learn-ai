@@ -717,12 +717,12 @@ class TestEvaluatorIntegration:
         assert "messages" in response
         assert isinstance(response["messages"][0], HumanMessage)
 
-        llm_test_case = evaluator.create_llm_test_case(
+        answer_case = evaluator.create_answer_case(
             test_cases[0], response, "gpt-4", "default"
         )
-        assert llm_test_case.name == "recommendation-gpt-4-default"
-        assert llm_test_case.input == "Test question"
-        assert llm_test_case.actual_output == "Bot response"
+        assert answer_case.metadata["model"] == "gpt-4"
+        assert answer_case.input == "Test question"
+        assert answer_case.actual_output == "Bot response"
 
 
 def test_qa_15_515_loads_for_correctness(mocker):

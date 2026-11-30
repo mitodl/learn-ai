@@ -1,148 +1,220 @@
 """Unit tests for evaluation orchestrator."""
 
-import os
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
-from deepeval.test_case import LLMTestCase, LLMTestCaseParams
+from ol_llm.evaluation import (
+    LLM_ERROR_FIELD,
+    Metric,
+    PairVerdict,
+    PairwiseComparison,
+    Score,
+    SkippedItem,
+)
+from ol_llm.experiments import (
+    MemoryExperimentBackend,
+    configure_experiment_backend,
+)
+from ol_llm.testing import override_models
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ai_chatbots.chatbots import ResourceRecommendationBot
-from ai_chatbots.evaluation.base import EvaluationConfig
+from ai_chatbots.evaluation import base
+from ai_chatbots.evaluation import orchestrator as orchestration
+from ai_chatbots.evaluation.base import AnswerCase, EvaluationConfig, judge_input
+from ai_chatbots.evaluation.metrics import (
+    CORRECTNESS,
+    DEFAULT_JUDGE_MODEL,
+    HALLUCINATION,
+    AnsweredOnly,
+)
 from ai_chatbots.evaluation.orchestrator import (
     RECOMMENDATION_PAIRWISE_CRITERIA,
     EvaluationOrchestrator,
     _bot_metrics,
+    _model_name,
+    _question_in_context,
+    answer_task,
+    dataset_item,
+    dataset_name,
 )
-from ai_chatbots.evaluation.timeout_wrapper import TimeoutMetricWrapper
 
-NUM_METRICS = 5
+JUDGE = DEFAULT_JUDGE_MODEL
 
 
-def _answer(model, question="Q1", case_id=None):
+def _answer(model, question="Q1", case_id=None, prompt_label="default"):
     """Build an answer shaped like the ones evaluate_model returns."""
     case_id = case_id or f"f.json#{question}"
-    return LLMTestCase(
+    return AnswerCase(
         input=question,
         actual_output=f"{model} answer",
         retrieval_context=["evidence"],
         metadata={
             "bot_name": "test_bot",
             "model": model,
-            "prompt_label": "default",
+            "prompt_label": prompt_label,
             "case_id": case_id,
             "metadata": {"case_id": case_id},
         },
     )
 
 
+def _case(question="Q1", case_id=None):
+    """Build a loaded case, tagged with its id as load_cases tags it."""
+    return base.TestCaseSpec(
+        question=question, metadata={"case_id": case_id or f"f.json#{question}"}
+    )
+
+
+class ScriptedMetric(Metric):
+    """Scores each answer by its text, or raises for one it has no score for."""
+
+    def __init__(self, name, scores):
+        super().__init__(name)
+        self.scores = scores
+
+    def score(self, **inputs):
+        """Score the answer from the script."""
+        value = self.scores[inputs["output"]]
+        if isinstance(value, Exception):
+            raise value
+        return Score(name=self.name, value=value, reason="scripted")
+
+
 @pytest.fixture(autouse=True)
-def mock_prepare(mocker):
-    """Keep TimeoutMetricWrapper.prepare from asking the judge for GEval steps."""
-    return mocker.patch.object(TimeoutMetricWrapper, "prepare")
+def backend():
+    """Keep datasets and experiments in memory."""
+    backend = MemoryExperimentBackend()
+    configure_experiment_backend(backend)
+    yield backend
+    configure_experiment_backend(None)
 
 
 @pytest.fixture
-def mock_evaluator(mocker):
-    """Create a mock evaluator with standard behavior."""
-    mock_evaluator_class = mocker.Mock()
-    mock_evaluator = mocker.Mock()
-    mock_evaluator.load_cases.return_value = [mocker.Mock()]
-    mock_evaluator.evaluate_model = AsyncMock(
-        side_effect=lambda model, *_args, **_kwargs: [_answer(model)]
+def scripted(mocker):
+    """Replace the judged metrics with scripted ones."""
+
+    def script(**scores_by_metric):
+        metrics = [
+            AnsweredOnly(ScriptedMetric(name, scores))
+            for name, scores in scores_by_metric.items()
+        ]
+        mocker.patch(
+            "ai_chatbots.evaluation.orchestrator.build_metrics",
+            return_value=metrics,
+        )
+        return metrics
+
+    return script
+
+
+@pytest.fixture
+def orchestrator(mock_stdout):
+    """Create orchestrator for testing."""
+    orchestrator = EvaluationOrchestrator(mock_stdout)
+    orchestrator.reporter.generate_report = lambda *_args, **_kwargs: None
+    return orchestrator
+
+
+@pytest.fixture
+def bot(mocker):
+    """Register "test_bot"; each model answers the cases in bot.answers."""
+    evaluator = mocker.Mock()
+    evaluator.data_files = ["f.json"]
+    evaluator.answers = {"Q1": "f.json#Q1"}
+    evaluator.load_cases.side_effect = lambda **_: [
+        _case(q, c) for q, c in evaluator.answers.items()
+    ]
+
+    def answers(model, *_args, prompt_label="default", **_kwargs):
+        return [
+            _answer(model, q, c, prompt_label) for q, c in evaluator.answers.items()
+        ]
+
+    evaluator.evaluate_model = AsyncMock(side_effect=answers)
+    evaluator_class = mocker.Mock(return_value=evaluator)
+    mocker.patch(
+        "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
+        {"test_bot": (mocker.Mock(), evaluator_class)},
     )
-    mock_evaluator_class.return_value = mock_evaluator
-    return mock_evaluator_class, mock_evaluator
+    evaluator.evaluator_class = evaluator_class
+    return evaluator
 
 
-class TestEvaluationOrchestrator:
-    """Test cases for EvaluationOrchestrator."""
+def _output(mock_stdout) -> str:
+    return " ".join(str(c.args[0]) for c in mock_stdout.write.call_args_list)
 
-    @pytest.fixture
-    def orchestrator(self, mock_stdout):
-        """Create orchestrator for testing."""
-        return EvaluationOrchestrator(mock_stdout)
 
-    def test_orchestrator_initialization(self, orchestrator, mock_stdout):
-        """Test orchestrator initialization."""
-        assert orchestrator.stdout == mock_stdout
-        assert orchestrator.reporter is not None
-
-    def test_create_evaluation_config_default_thresholds(self, orchestrator):
-        """Test evaluation config creation with default thresholds."""
-        models = ["gpt-4o", "gpt-3.5-turbo"]
-        evaluation_model = "judge-model"
-
-        config = orchestrator.create_evaluation_config(models, evaluation_model)
-
-        assert isinstance(config, EvaluationConfig)
-        assert config.models == models
-        assert config.evaluation_model == evaluation_model
-        assert len(config.metrics) == NUM_METRICS
-
-        for metric in config.metrics:
-            assert isinstance(metric, TimeoutMetricWrapper)
-
-        assert config.confident_api_key is not None or config.confident_api_key is None
-
-    def test_create_evaluation_config_custom_thresholds(self, orchestrator):
-        """Test evaluation config creation with custom thresholds."""
-        models = ["gpt-4o"]
-        evaluation_model = "judge-model"
-        custom_thresholds = {
-            "Faithfulness": 0.9,
-            "ContextualRelevancy": 0.8,
-            "Hallucination": 0.9,
-            "AnswerRelevancy": 0.8,
-            "Helpfulness": 0.8,
-        }
-
-        config = orchestrator.create_evaluation_config(
-            models, evaluation_model, custom_thresholds
-        )
-        assert isinstance(config, EvaluationConfig)
-        assert config.models == models
-        assert config.evaluation_model == evaluation_model
-        assert len(config.metrics) == NUM_METRICS
-
-    def test_create_evaluation_config_require_expected(self, orchestrator):
-        """Test evaluation config creation with require_expected=True."""
-        models = ["gpt-4o"]
-        evaluation_model = "judge-model"
-
-        config = orchestrator.create_evaluation_config(
-            models, evaluation_model, require_expected=True
-        )
-        assert isinstance(config, EvaluationConfig)
-        assert len(config.metrics) == NUM_METRICS
-
-        underlying_metric_names = [
-            m.base_metric.__class__.__name__ for m in config.metrics
-        ]
-        assert "ContextualPrecisionMetric" in underlying_metric_names
-        assert "ContextualRecallMetric" in underlying_metric_names
-
-    def test_create_evaluation_config_correctness_only(self, orchestrator):
-        """correctness_only scores against the expected answer, plus Faithfulness."""
-        config = orchestrator.create_evaluation_config(
-            ["gpt-4o"], "judge-model", correctness_only=True
-        )
-        assert len(config.metrics) == 2
-        metric, faithfulness = config.metrics
-        assert isinstance(metric, TimeoutMetricWrapper)
-        assert metric.base_metric.name == "Correctness"
-        assert metric.base_metric.threshold == 0.7
-        assert metric.base_metric.evaluation_params == [
-            LLMTestCaseParams.INPUT,
-            LLMTestCaseParams.ACTUAL_OUTPUT,
-            LLMTestCaseParams.EXPECTED_OUTPUT,
-        ]
-        # A claim the material doesn't back fails, not only one it contradicts
-        assert faithfulness.__name__ == "Faithfulness"
-        assert faithfulness.base_metric.penalize_ambiguous_claims is True
-        assert config.metric_thresholds == {"Correctness": 0.7, "Faithfulness": 0.7}
+class TestConfig:
+    """The metrics, thresholds and judge of each metric mode."""
 
     @pytest.mark.parametrize(
-        ("bot", "correctness_only", "faithfulness"),
+        ("flags", "names"),
+        [
+            (
+                {},
+                [
+                    "hallucination_metric",
+                    "ContextRelevance",
+                    "answer_relevance_metric",
+                    "Helpfulness",
+                ],
+            ),
+            (
+                {"require_expected": True},
+                [
+                    "context_precision_metric",
+                    "ContextRelevance",
+                    "context_recall_metric",
+                    "hallucination_metric",
+                    "answer_relevance_metric",
+                ],
+            ),
+            ({"correctness_only": True}, ["Correctness", "hallucination_metric"]),
+            ({"tutor_rubric": True}, ["TutoringQuality"]),
+            ({"pairwise_only": True}, []),
+        ],
+    )
+    def test_metrics_by_mode(self, orchestrator, flags, names):
+        """Each mode scores its metrics, each with a threshold."""
+        config = orchestrator.create_evaluation_config(["gpt-4o"], JUDGE, **flags)
+
+        assert isinstance(config, EvaluationConfig)
+        assert [m.name for m in config.metrics] == names
+        assert list(config.metric_thresholds) == names
+        assert config.evaluation_model == JUDGE
+        assert config.judge.use_case.name == "eval-judge"
+        assert config.judge.use_case.app == "learn-ai"
+
+    def test_reference_filter(self, orchestrator):
+        """Modes that compare with the expected answer leave out cases without one."""
+        assert {
+            mode: orchestrator.create_evaluation_config(
+                ["gpt-4o"], JUDGE, **{mode: True}
+            ).require_reference
+            for mode in ("correctness_only", "require_expected", "tutor_rubric")
+        } == {
+            "correctness_only": True,
+            "require_expected": True,
+            "tutor_rubric": False,
+        }
+
+    def test_hallucination_is_lower_better(self, orchestrator):
+        """Faithfulness maps to hallucination, which bounds the mean from above."""
+        config = orchestrator.create_evaluation_config(
+            ["gpt-4o"], JUDGE, correctness_only=True
+        )
+        threshold = config.metric_thresholds[HALLUCINATION]
+        assert (threshold.minimum, threshold.maximum) == (None, 0.3)
+
+    def test_uncataloged_judge_is_refused(self, orchestrator):
+        """A judge must be in the ol-llm catalog, which prices its calls."""
+        with pytest.raises(ValueError, match="not in the model catalog"):
+            orchestrator.create_evaluation_config(["gpt-4o"], "openai:gpt-9")
+
+    @pytest.mark.parametrize(
+        ("bot_name", "correctness_only", "hallucination"),
         [
             ("syllabus", True, True),
             ("syllabus_canvas", True, True),
@@ -153,349 +225,309 @@ class TestEvaluationOrchestrator:
             ("recommendation", False, True),
         ],
     )
-    def test_bot_metrics(self, orchestrator, bot, correctness_only, faithfulness):
-        """Faithfulness is scored only for bots whose sides search alike."""
+    def test_bot_metrics(self, orchestrator, bot_name, correctness_only, hallucination):
+        """Hallucination is scored only for bots whose sides search alike."""
         config = orchestrator.create_evaluation_config(
-            ["gpt-4o"], "judge-model", correctness_only=correctness_only
+            ["gpt-4o"], JUDGE, correctness_only=correctness_only
         )
-        names = {m.__name__ for m in _bot_metrics(config, bot)}
-        assert ("Faithfulness" in names) is faithfulness
+        names = {m.name for m in _bot_metrics(config, bot_name)}
+        assert (HALLUCINATION in names) is hallucination
 
-    @patch.dict(os.environ, {"CONFIDENT_AI_API_KEY": "test-api-key"})
-    def test_create_evaluation_config_with_api_key(self, orchestrator):
-        """Test evaluation config creation with API key from environment."""
-        config = orchestrator.create_evaluation_config(["gpt-4o"], "judge-model")
+    @pytest.mark.parametrize(
+        ("judge", "models"),
+        [
+            ("openai:gpt-5.4", ["openai/gpt-5.4", "openai/gpt-4o-mini"]),
+            ("openai:gpt-5.4", ["gpt-5.4"]),
+            ("bedrock:us.anthropic.claude-sonnet-5", ["anthropic/claude-sonnet-5"]),
+        ],
+    )
+    def test_judge_under_test_is_refused(self, orchestrator, judge, models):
+        """The judge can't be a model under test, whatever its provider prefix."""
+        with pytest.raises(ValueError, match="is one of the models under test"):
+            orchestrator.create_evaluation_config(models, judge)
 
-        assert config.confident_api_key == "test-api-key"
+    @pytest.mark.parametrize(
+        ("model_id", "name"),
+        [
+            ("openai/gpt-5.4", "gpt-5.4"),
+            ("openai:gpt-5.4", "gpt-5.4"),
+            ("bedrock:us.anthropic.claude-sonnet-5", "claude-sonnet-5"),
+            (
+                "bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0",
+                "claude-haiku-4-5-20251001",
+            ),
+            ("anthropic/claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"),
+        ],
+    )
+    def test_model_name(self, model_id, name):
+        """A model id is compared without its provider, region or version."""
+        assert _model_name(model_id) == name
 
     def test_get_available_bots(self, orchestrator):
-        """Test getting available bot names."""
-        available_bots = orchestrator.get_available_bots()
-
-        expected_bots = [
+        """Every bot with an evaluator is available."""
+        assert set(orchestrator.get_available_bots()) == {
             "recommendation",
             "syllabus",
             "syllabus_canvas",
             "video_gpt",
             "tutor",
             "support",
+        }
+
+    def test_validate_bot_names(self, orchestrator, mock_stdout):
+        """Unknown bot names are dropped with a warning."""
+        assert orchestrator.validate_bot_names(
+            ["recommendation", "invalid_bot", "syllabus"]
+        ) == ["recommendation", "syllabus"]
+        assert "invalid_bot" in _output(mock_stdout)
+
+
+class TestDataset:
+    """A run's cases as an Opik dataset, and each side's answers as its task."""
+
+    def test_dataset_name_is_content_addressed(self):
+        """The same cases name the same dataset; any change names another."""
+        cases = [_case("Q1"), _case("Q2")]
+        files = ["a/x.json", "b/y.json"]
+        name = dataset_name("syllabus", files, cases)
+        changed = _case("Q2")
+        changed.expected_output = "A new expected answer"
+
+        assert name.startswith("rag-eval-syllabus-x+y-")
+        assert dataset_name("syllabus", files, [_case("Q1"), _case("Q2")]) == name
+        assert dataset_name("syllabus", files, cases[:1]) != name
+        assert dataset_name("syllabus", files, [cases[0], changed]) != name
+
+    def test_item_leaves_out_the_expected_answer(self):
+        """The pairwise judge sees the item, so the expected answer isn't in it."""
+        case = _case("Q1")
+        case.expected_output = "Expected"
+        answer = _answer("model-a", "Q1")
+        answer.expected_output = "Expected"
+
+        assert dataset_item(case) == {
+            "question": "Q1",
+            "metadata": {"case_id": "f.json#Q1"},
+            "case_id": "f.json#Q1",
+        }
+        # The metrics get it from the task's output
+        assert answer_task([answer])(dataset_item(case)) == {
+            "output": "model-a answer",
+            "context": ["evidence"],
+            "expected_output": "Expected",
+        }
+        assert LLM_ERROR_FIELD in answer_task([answer])(dataset_item(_case("Q2")))
+
+    def test_a_follow_up_item_carries_the_conversation(self):
+        """The judges see a follow-up's earlier turns, and the answer still pairs."""
+        history = [
+            {"role": "user", "content": "I want to learn quantum computing."},
+            {"role": "assistant", "content": "What's your background?"},
         ]
-        assert set(available_bots) == set(expected_bots)
+        case = _case("Beginner.", "f.json#1")
+        case.metadata["history"] = history
+        answer = _answer("model-a", judge_input("Beginner.", history), "f.json#1")
 
-    def test_validate_bot_names_valid(self, orchestrator):
-        """Test validation of valid bot names."""
-        bot_names = ["recommendation", "syllabus"]
+        item = dataset_item(case)
 
-        valid_bots = orchestrator.validate_bot_names(bot_names)
+        assert item["question"] == judge_input("Beginner.", history)
+        assert answer_task([answer])(item)["output"] == "model-a answer"
 
-        assert valid_bots == bot_names
-
-    def test_validate_bot_names_invalid(self, orchestrator, mock_stdout):
-        """Test validation of invalid bot names."""
-        bot_names = ["recommendation", "invalid_bot", "syllabus"]
-
-        valid_bots = orchestrator.validate_bot_names(bot_names)
-
-        assert valid_bots == ["recommendation", "syllabus"]
-        # Check that warning was written to stdout
-        mock_stdout.write.assert_called()
-
-    def test_validate_bot_names_all_invalid(self, orchestrator):
-        """Test validation when all bot names are invalid."""
-        bot_names = ["invalid_bot1", "invalid_bot2"]
-
-        valid_bots = orchestrator.validate_bot_names(bot_names)
-
-        assert valid_bots == []
-
-    @pytest.mark.asyncio
-    async def test_run_evaluation_success(self, orchestrator, mock_evaluator, mocker):
-        """Test successful evaluation run."""
+    @pytest.mark.parametrize(
+        ("bot_name", "correctness_only", "context"),
+        [
+            ("syllabus", True, ["The user's question: Q1", "evidence"]),
+            # Not scored on hallucination, so its material is left alone
+            ("recommendation", True, ["evidence"]),
+            # The default metrics include others that read the material
+            ("syllabus", False, ["evidence"]),
+        ],
+    )
+    def test_hallucination_sees_the_question(
+        self, orchestrator, bot_name, correctness_only, context
+    ):
+        """Facts from the question count as supported by the retrieved material."""
         config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
+            ["model-a"], JUDGE, correctness_only=correctness_only
         )
-        config.confident_api_key = "test-key"
-
-        mock_evaluator_class, _ = mock_evaluator
-
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mock_evaluator_class)},
+        answer = _answer("model-a")
+        task = answer_task(
+            [answer], question_in_context=_question_in_context(config, bot_name)
         )
 
-        # Create a mock EvaluationResult
-        from deepeval.evaluate.types import EvaluationResult
+        assert task(dataset_item(_case("Q1")))["context"] == context
+        assert answer.retrieval_context == ["evidence"]
 
-        mock_results = mocker.Mock(spec=EvaluationResult)
-        mock_results.test_results = [
-            mocker.Mock(
-                metadata={"model": "gpt-4", "bot_name": "test_bot"},
-                metrics_data=[mocker.Mock()],
-            )
+
+class TestRunEvaluation:
+    """A run answers each side, then scores each side as an experiment."""
+
+    @pytest.mark.usefixtures("bot")
+    async def test_run_records_experiments(
+        self, orchestrator, backend, scripted, mock_stdout
+    ):
+        """Each model is an experiment on one dataset, and its scores are recorded."""
+        scripted(Correctness={"model-a answer": 0.9, "model-b answer": 0.4})
+        config = orchestrator.create_evaluation_config(
+            ["model-a", "model-b"], JUDGE, correctness_only=True
+        )
+
+        experiments = await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False
+        )
+
+        assert [e.side for e in experiments] == ["model-a", "model-b"]
+        (dataset,) = backend.datasets.values()
+        assert {
+            backend.experiment_dataset_version(e.result.experiment_id)
+            for e in experiments
+        } == {f"{dataset.id}@v1"}
+        scores = {
+            side: record["scores"]
+            for (_, _, side), record in orchestrator.answer_records.items()
+        }
+        assert scores == {
+            "model-a": {CORRECTNESS: 0.9},
+            "model-b": {CORRECTNESS: 0.4},
+        }
+        assert [(r["model"], r["success"]) for r in orchestrator.score_rows] == [
+            ("model-a", True),
+            ("model-b", False),
         ]
-        mock_results.confident_link = None
-        mock_results.test_run_id = None
-        mock_deepeval.evaluate.return_value = mock_results
-        orchestrator.reporter.generate_report = mocker.Mock()
+        output = _output(mock_stdout)
+        assert "Thresholds (advisory):" in output
+        assert "FAIL Correctness: mean 0.40, needs >= 0.70" in output
+        assert not orchestrator.failures
 
-        result = await orchestrator.run_evaluation(config, bot_names=["test_bot"])
-
-        mock_deepeval.evaluate.assert_called_once()
-        orchestrator.reporter.generate_report.assert_called_once_with(
-            mock_results,
-            ["gpt-4"],
-            ["test_bot"],
-            use_prompts=True,
-            metric_thresholds=config.metric_thresholds,
-            evaluation_model="gpt-4o",
-            metric_names=mocker.ANY,
-            failures=orchestrator.failures,
-            answer_records=list(orchestrator.answer_records.values()),
-        )
-        assert result == mock_results
-
-    @pytest.mark.asyncio
-    async def test_run_evaluation_default_bots(
-        self, orchestrator, mock_evaluator, mocker
-    ):
-        """Test evaluation run with default bot names."""
+    @pytest.mark.usefixtures("bot")
+    async def test_experiment_config(self, orchestrator, backend, scripted):
+        """An experiment records what was run, judged how, and where."""
+        scripted(Correctness={"model-a answer": 0.9})
         config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
+            ["model-a"], JUDGE, correctness_only=True
         )
-        config.confident_api_key = None
 
-        mock_evaluator_class, mock_evaluator_instance = mock_evaluator
-        mock_evaluator_instance.load_cases.return_value = []
-        mock_evaluator_instance.evaluate_model = AsyncMock(return_value=[])
+        (experiment,) = await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False
+        )
 
-        mock_evaluators = {}
-        for bot_name in ["recommendation", "syllabus", "video_gpt", "tutor"]:
-            mock_evaluators[bot_name] = (mocker.Mock(), mock_evaluator_class)
+        stored = backend.experiments[experiment.result.experiment_id]
+        assert {"app:learn-ai", "rag_evaluation", "bot:test_bot"} <= stored.tags
+        assert experiment.result.name == "rag_evaluation test_bot model-a"
 
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
+    @pytest.mark.usefixtures("scripted")
+    async def test_failed_answer_is_not_judged(self, orchestrator, bot, mocker):
+        """A case whose answer failed is unscored, and not also a judge error."""
+        bot.answers = {"Q1": "f.json#Q1", "Q2": "f.json#Q2"}
+        bot.evaluate_model = AsyncMock(return_value=[_answer("model-a", "Q1")])
+        metric = ScriptedMetric(CORRECTNESS, {"model-a answer": 0.9})
+        mocker.patch.object(metric, "score", wraps=metric.score)
         mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS", mock_evaluators
+            "ai_chatbots.evaluation.orchestrator.build_metrics",
+            return_value=[AnsweredOnly(metric)],
         )
-
-        # Create a mock EvaluationResult
-        from deepeval.evaluate.types import EvaluationResult
-
-        mock_deepeval.evaluate.return_value = EvaluationResult(
-            test_results=[], confident_link=None, test_run_id=None
-        )
-        orchestrator.reporter.generate_report = mocker.Mock()
-
-        await orchestrator.run_evaluation(config, bot_names=None)
-        assert len(mock_evaluators) == 4
-
-    @pytest.mark.asyncio
-    async def test_run_evaluation_unknown_bot(self, orchestrator, mock_stdout, mocker):
-        """Test evaluation run with unknown bot name."""
         config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
+            ["model-a"], JUDGE, correctness_only=True
         )
-        config.confident_api_key = None
 
-        # Mock external dependencies
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        mocker.patch("ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS", {})
-
-        from deepeval.evaluate.types import EvaluationResult
-
-        mock_deepeval.evaluate.return_value = EvaluationResult(
-            test_results=[], confident_link=None, test_run_id=None
+        (experiment,) = await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False
         )
-        orchestrator.reporter.generate_report = mocker.Mock()
 
-        await orchestrator.run_evaluation(config, bot_names=["unknown_bot"])
-        mock_stdout.write.assert_called()
+        assert metric.score.call_count == 1
+        failed = [
+            score.failed for item in experiment.result.items for score in item.scores
+        ]
+        assert sorted(failed) == [False, True]
+        assert not orchestrator.failures
 
-    @pytest.mark.asyncio
-    async def test_run_evaluation_evaluator_error(
-        self, orchestrator, mock_evaluator, mocker
-    ):
-        """Test evaluation run with evaluator error raises immediately."""
+    @pytest.mark.usefixtures("bot")
+    async def test_judge_error_is_a_failure(self, orchestrator, scripted):
+        """A metric that raises is a judge error, and no score."""
+        scripted(Correctness={"model-a answer": RuntimeError("throttled")})
         config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
-        )
-        config.confident_api_key = None
-
-        mock_evaluator_class, mock_evaluator_instance = mock_evaluator
-        mock_evaluator_instance.evaluate_model = AsyncMock(
-            side_effect=Exception("Test error")
+            ["model-a"], JUDGE, correctness_only=True
         )
 
-        mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mock_evaluator_class)},
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False
         )
+
+        assert [(f.kind, f.case_id) for f in orchestrator.failures.items] == [
+            ("judge error", "f.json#Q1")
+        ]
+        (record,) = orchestrator.answer_records.values()
+        assert record["scores"] == {}
+        assert orchestrator.score_rows[0]["score"] is None
+
+    async def test_disabled_backend_is_refused(self, orchestrator, backend, mocker):
+        """With no Opik to record experiments, the run stops before answering."""
+        mocker.patch.object(backend, "disabled_reason", return_value="Tracing is off")
+        config = orchestrator.create_evaluation_config(["model-a"], JUDGE)
+
+        with pytest.raises(ValueError, match="OL_LLM_EXPERIMENT_BACKEND=memory"):
+            await orchestrator.run_evaluation(config, bot_names=["test_bot"])
+
+    async def test_evaluator_error(self, orchestrator, bot, scripted):
+        """An evaluator that raises stops the run."""
+        scripted()
+        bot.evaluate_model = AsyncMock(side_effect=Exception("Test error"))
+        config = orchestrator.create_evaluation_config(["model-a"], JUDGE)
 
         with pytest.raises(RuntimeError, match="Test error"):
             await orchestrator.run_evaluation(config, bot_names=["test_bot"])
 
-    @pytest.mark.asyncio
-    async def test_run_evaluation_multiple_models(
-        self, orchestrator, mock_evaluator, mocker
+    async def test_unknown_bot(self, orchestrator, mock_stdout, mocker):
+        """An unknown bot is skipped with a warning."""
+        mocker.patch("ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS", {})
+        config = orchestrator.create_evaluation_config(["model-a"], JUDGE)
+
+        assert await orchestrator.run_evaluation(config, bot_names=["nope"]) == []
+        assert "Unknown bot 'nope'" in _output(mock_stdout)
+
+    @pytest.mark.parametrize(
+        ("prompt", "instructions"),
+        [
+            ({"name": "alt", "text": "my prompt"}, "my prompt"),
+            ({"name": "langsmith_prompt"}, "langsmith text"),
+        ],
+    )
+    async def test_prompts(  # noqa: PLR0913
+        self, orchestrator, bot, scripted, mocker, prompt, instructions
     ):
-        """Test evaluation processes multiple models correctly."""
-        config = orchestrator.create_evaluation_config(
-            models=["gpt-4", "gpt-3.5", "claude-3"], evaluation_model="gpt-4o"
-        )
-        config.confident_api_key = None
-
-        mock_evaluator_class, mock_evaluator_instance = mock_evaluator
-
-        # Track which models were called and return unique test cases for each
-        model_calls = []
-
-        async def track_evaluate_model(  # noqa: PLR0913
-            model,
-            test_cases,
-            instructions=None,
-            prompt_label="default",
-            max_concurrent=10,
-            failures=None,
-        ):
-            model_calls.append(model)
-            # Return unique test case for each model to verify they're all collected
-            # Tagged with its model, to check they're all collected
-            return [_answer(model)]
-
-        mock_evaluator_instance.evaluate_model = track_evaluate_model
-
-        # Mock external dependencies
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
+        """An alternative prompt's text is its own, or LangSmith's for its name."""
+        scripted()
         mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mock_evaluator_class)},
+            "ai_chatbots.evaluation.orchestrator.load_json_with_settings",
+            return_value={"test_bot": [prompt]},
+        )
+        langsmith = mocker.patch(
+            "ai_chatbots.evaluation.orchestrator.get_langsmith_prompt",
+            return_value="langsmith text",
+        )
+        config = orchestrator.create_evaluation_config(["model-a"], JUDGE)
+
+        experiments = await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=True
         )
 
-        from deepeval.evaluate.types import EvaluationResult
-
-        mock_deepeval.evaluate.return_value = EvaluationResult(
-            test_results=[], confident_link=None, test_run_id=None
-        )
-        orchestrator.reporter.generate_report = mocker.Mock()
-
-        await orchestrator.run_evaluation(config, bot_names=["test_bot"])
-        assert set(model_calls) == {"gpt-4", "gpt-3.5", "claude-3"}
-        mock_deepeval.evaluate.assert_called_once()
-        call_args = mock_deepeval.evaluate.call_args
-        test_cases_passed = call_args.kwargs["test_cases"]
-        assert len(test_cases_passed) == 3
-        models_in_test_cases = {tc.metadata["model"] for tc in test_cases_passed}
-        assert models_in_test_cases == {"gpt-4", "gpt-3.5", "claude-3"}
-
-    @pytest.fixture
-    def mock_prompts_data(self):
-        """Mock prompts data for testing."""
-        return [
-            {"name": "alt_prompt_1", "text": "my prompt"},
-            {"name": "langsmith_prompt_1"},
+        call = bot.evaluate_model.call_args_list[1]
+        assert call.kwargs["prompt_label"] == prompt["name"]
+        assert call.kwargs["instructions"] == instructions
+        assert langsmith.called is ("text" not in prompt)
+        assert [e.side for e in experiments] == [
+            "model-a",
+            f"model-a [{prompt['name']}]",
         ]
 
-    @pytest.mark.asyncio
-    async def test_prompt_with_name_and_text(
-        self, orchestrator, mock_prompts_data, mocker
-    ):
-        """Test prompt extraction when entry has both name and text."""
-        # Mock external dependencies only
-        mock_load_json = mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.load_json_with_settings"
-        )
-        mock_load_json.return_value = {"test_bot": mock_prompts_data}
-
-        mock_evaluator = mocker.Mock()
-        mock_evaluator.load_cases.return_value = []
-        mock_evaluator.evaluate_model = AsyncMock(return_value=[])
-
-        orchestrator.reporter.generate_report = mocker.Mock()
-
-        mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
+    async def test_data_file(self, orchestrator, bot, scripted, mocker):
+        """The data file goes to the evaluator."""
+        scripted()
+        config = orchestrator.create_evaluation_config(["gpt-4"], JUDGE)
         mocker.patch(
             "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mocker.Mock(return_value=mock_evaluator))},
+            {"recommendation": (ResourceRecommendationBot, bot.evaluator_class)},
         )
-
-        config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
-        )
-        config.confident_api_key = None
-
-        await orchestrator.run_evaluation(
-            config, bot_names=["test_bot"], use_prompts=True
-        )
-        calls = mock_evaluator.evaluate_model.call_args_list
-        call = next(c for c in calls if c.kwargs["prompt_label"] == "alt_prompt_1")
-        assert call.kwargs["instructions"] == "my prompt"
-
-    @pytest.mark.asyncio
-    async def test_prompt_with_name_only(self, orchestrator, mock_prompts_data, mocker):
-        """Test prompt extraction when entry has only name, reqeuiring a call to langsmith for text."""
-        # Mock external dependencies only
-        mock_load_json = mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.load_json_with_settings"
-        )
-        mock_get_langsmith = mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.get_langsmith_prompt"
-        )
-
-        mock_load_json.return_value = {"test_bot": mock_prompts_data}
-        mock_get_langsmith.return_value = "mocked langsmith text"
-
-        mock_evaluator = mocker.Mock()
-        mock_evaluator.load_cases.return_value = []
-        mock_evaluator.evaluate_model = AsyncMock(return_value=[])
-
-        orchestrator.reporter.generate_report = mocker.Mock()
-
-        mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mocker.Mock(return_value=mock_evaluator))},
-        )
-
-        config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
-        )
-        config.confident_api_key = None
-
-        await orchestrator.run_evaluation(
-            config, bot_names=["test_bot"], use_prompts=True
-        )
-
-        mock_get_langsmith.assert_called_with("langsmith_prompt_1")
-        calls = mock_evaluator.evaluate_model.call_args_list
-        call = next(
-            c for c in calls if c.kwargs["prompt_label"] == mock_prompts_data[1]["name"]
-        )
-        assert call.kwargs["instructions"] == mock_get_langsmith.return_value
-
-    @pytest.mark.asyncio
-    async def test_run_evaluation_with_data_file(self, orchestrator, mocker):
-        """Test evaluation run with data_file parameter."""
-        config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
-        )
-        config.confident_api_key = None
-
-        mock_evaluator_class = mocker.Mock()
-        mock_evaluator = mocker.Mock()
-        mock_evaluator.load_cases.return_value = []
-        mock_evaluator.evaluate_model = AsyncMock(return_value=[])
-        mock_evaluator_class.return_value = mock_evaluator
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"recommendation": (ResourceRecommendationBot, mock_evaluator_class)},
-        )
-        from deepeval.evaluate.types import EvaluationResult
-
-        mock_deepeval.evaluate.return_value = EvaluationResult(
-            test_results=[], confident_link=None, test_run_id=None
-        )
-        orchestrator.reporter.generate_report = mocker.Mock()
 
         await orchestrator.run_evaluation(
             config,
@@ -503,7 +535,7 @@ class TestEvaluationOrchestrator:
             data_file="/path/to/custom_data.json",
         )
 
-        mock_evaluator_class.assert_called_once_with(
+        bot.evaluator_class.assert_called_once_with(
             ResourceRecommendationBot,
             "recommendation",
             data_file="/path/to/custom_data.json",
@@ -511,530 +543,24 @@ class TestEvaluationOrchestrator:
             error_log_file=mocker.ANY,
         )
 
-
-class TestEvaluationConfigIntegration:
-    """Integration tests for evaluation configuration."""
-
-    @pytest.fixture
-    def mock_stdout(self, mocker):
-        """Create mock stdout for testing."""
-        return mocker.Mock()
-
-    @pytest.fixture
-    def orchestrator(self, mock_stdout):
-        """Create orchestrator for testing."""
-        return EvaluationOrchestrator(mock_stdout)
-
-    def test_config_creation(self, mocker):
-        """Test config creation with default reference-free metrics."""
-        mock_stdout = mocker.Mock()
-        orchestrator = EvaluationOrchestrator(mock_stdout)
-        config = orchestrator.create_evaluation_config(
-            models=["gpt-4o"], evaluation_model="judge-model"
-        )
-
-        assert isinstance(config, EvaluationConfig)
-        assert len(config.metrics) == NUM_METRICS
-
-        for metric in config.metrics:
-            assert isinstance(metric, TimeoutMetricWrapper)
-            # Verify the underlying metric is the expected reference-free type
-            underlying_metric_names = [
-                "FaithfulnessMetric",
-                "ContextualRelevancyMetric",
-                "HallucinationMetric",
-                "AnswerRelevancyMetric",
-                "GEval",
-            ]
-            assert metric.base_metric.__class__.__name__ in underlying_metric_names
-
-    def test_create_evaluation_config_with_timeout(self, orchestrator):
-        """Test evaluation config creation with timeout parameter."""
-        models = ["gpt-4o"]
-        evaluation_model = "judge-model"
-        timeout_seconds = 120
-
-        config = orchestrator.create_evaluation_config(
-            models, evaluation_model, timeout_seconds=timeout_seconds
-        )
-
-        # Verify that metrics are wrapped with timeout functionality
-        for metric in config.metrics:
-            assert isinstance(metric, TimeoutMetricWrapper)
-            assert metric.timeout_seconds == timeout_seconds
-
-    def test_create_evaluation_config_default_timeout(self, orchestrator):
-        """Test evaluation config creation uses default timeout."""
-        models = ["gpt-4o"]
-        evaluation_model = "judge-model"
-
-        config = orchestrator.create_evaluation_config(models, evaluation_model)
-
-        # Verify that metrics are wrapped with default timeout
-        for metric in config.metrics:
-            assert isinstance(metric, TimeoutMetricWrapper)
-            assert metric.timeout_seconds == 360  # Default timeout
-
-    @pytest.mark.asyncio
-    async def test_run_evaluation_with_max_concurrent(
-        self, orchestrator, mock_stdout, mock_evaluator, mocker
-    ):
-        """Test evaluation run with max_concurrent parameter."""
-        config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
-        )
-        config.confident_api_key = None
-
-        mock_evaluator_class, _ = mock_evaluator
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mock_evaluator_class)},
-        )
-
-        from deepeval.evaluate.types import EvaluationResult
-
-        mock_results = mocker.Mock(spec=EvaluationResult)
-        mock_results.test_results = [
-            mocker.Mock(
-                metadata={"model": "gpt-4", "bot_name": "test_bot"},
-                metrics_data=[mocker.Mock()],
-            )
-        ]
-        mock_results.confident_link = None
-        mock_results.test_run_id = None
-        mock_deepeval.evaluate.return_value = mock_results
-        orchestrator.reporter.generate_report = mocker.Mock()
-        await orchestrator.run_evaluation(
-            config, bot_names=["test_bot"], max_concurrent=5
-        )
-        mock_deepeval.evaluate.assert_called_once()
-        call_args = mock_deepeval.evaluate.call_args
-        assert "async_config" in call_args.kwargs
-        async_config = call_args.kwargs["async_config"]
-        assert async_config.max_concurrent == 5
-        mock_stdout.write.assert_called()
-        calls = [call[0][0] for call in mock_stdout.write.call_args_list]
-        output_text = " ".join(str(call) for call in calls)
-        assert "max_concurrent=5" in output_text
-
-    @pytest.mark.asyncio
-    async def test_run_evaluation_with_error_config(
-        self, orchestrator, mock_evaluator, mocker
-    ):
-        """Test evaluation run includes ErrorConfig with ignore_errors=True."""
-        config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
-        )
-        config.confident_api_key = None
-
-        mock_evaluator_class, _ = mock_evaluator
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mock_evaluator_class)},
-        )
-        from deepeval.evaluate.types import EvaluationResult
-
-        mock_results = mocker.Mock(spec=EvaluationResult)
-        mock_results.test_results = [
-            mocker.Mock(
-                metadata={"model": "gpt-4", "bot_name": "test_bot"},
-                metrics_data=[mocker.Mock()],
-            )
-        ]
-        mock_results.confident_link = None
-        mock_results.test_run_id = None
-        mock_deepeval.evaluate.return_value = mock_results
-        orchestrator.reporter.generate_report = mocker.Mock()
-
-        await orchestrator.run_evaluation(config, bot_names=["test_bot"])
-        mock_deepeval.evaluate.assert_called_once()
-        call_args = mock_deepeval.evaluate.call_args
-        assert "error_config" in call_args.kwargs
-        error_config = call_args.kwargs["error_config"]
-        assert error_config.ignore_errors is True
-
-    @pytest.mark.asyncio
-    async def test_run_evaluation_empty_test_cases(
-        self, orchestrator, mock_stdout, mock_evaluator, mocker
-    ):
-        """Test evaluation handles empty test cases gracefully."""
-        config = orchestrator.create_evaluation_config(
-            models=["gpt-4"], evaluation_model="gpt-4o"
-        )
-        config.confident_api_key = None
-
-        mock_evaluator_class, mock_evaluator_instance = mock_evaluator
-        mock_evaluator_instance.load_cases.return_value = []
-        mock_evaluator_instance.evaluate_model = AsyncMock(return_value=[])
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mock_evaluator_class)},
-        )
-
-        from deepeval.evaluate.types import EvaluationResult
-
-        # This should not be called, but set it just in case
-        mock_deepeval.evaluate.return_value = EvaluationResult(
-            test_results=[], confident_link=None, test_run_id=None
-        )
-        orchestrator.reporter.generate_report = mocker.Mock()
-
-        result = await orchestrator.run_evaluation(config, bot_names=["test_bot"])
-        mock_deepeval.evaluate.assert_not_called()
-        assert result.test_results == []
-        assert result.confident_link is None
-        mock_stdout.write.assert_called()
-        # Note: With the new implementation, empty test cases don't trigger "No test cases available"
-        # since the bot itself returns empty results
-
-
-class TestPairwise:
-    """Test cases for the --pairwise judge."""
-
-    @pytest.fixture
-    def orchestrator(self, mock_stdout):
-        """Create orchestrator for testing."""
-        return EvaluationOrchestrator(mock_stdout)
-
-    @pytest.fixture
-    def config(self, orchestrator):
-        """Config comparing two models."""
-        return orchestrator.create_evaluation_config(
-            models=["model-a", "model-b"],
-            evaluation_model="judge",
-            timeout_seconds=30,
-            max_retries=1,
-            retry_delay=0.5,
-        )
-
-    @pytest.fixture
-    def arena(self, mocker):
-        """Patch the judge; it picks whichever winner the test sets."""
-        arena_class = mocker.patch("ai_chatbots.evaluation.orchestrator.ArenaGEval")
-        metric = mocker.Mock(reason="because", error=None)
-        wrapper_class = mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.TimeoutMetricWrapper",
-            return_value=metric,
-        )
-        return arena_class, metric, wrapper_class
-
-    def test_run_pairwise_counts_wins(self, orchestrator, config, arena, mock_stdout):
-        """Answers to the same question are grouped, and wins are tallied."""
-        arena_class, metric, wrapper_class = arena
-        metric.measure.side_effect = ["model-b", "model-a", "model-b"]
-        cases = [
-            _answer("model-a", "Q1"),
-            _answer("model-b", "Q1"),
-            _answer("model-a", "Q2"),
-            _answer("model-b", "Q2"),
-            # Same question for a different course is judged separately
-            _answer("model-a", "Q1", case_id="Q1@c2"),
-            _answer("model-b", "Q1", case_id="Q1@c2"),
-        ]
-
-        orchestrator._run_pairwise("syllabus", cases, config)  # noqa: SLF001
-
-        assert metric.measure.call_count == 3
-        arenas = [call.args[0] for call in metric.measure.call_args_list]
-        assert [sorted(c.name for c in arena.contestants) for arena in arenas] == [
-            ["model-a", "model-b"]
-        ] * 3
-        assert orchestrator.pairwise_wins == {"syllabus": {"model-a": 1, "model-b": 2}}
-        assert arena_class.call_args.kwargs["model"] == "judge"
-        # The judge gets the run's timeout and retries, and its steps once
-        assert (config.timeout_seconds, config.max_retries, config.retry_delay) == (
-            30,
-            1,
-            0.5,
-        )
-        wrapper_class.assert_called_once_with(
-            arena_class.return_value,
-            timeout_seconds=config.timeout_seconds,
-            max_retries=config.max_retries,
-            retry_base_delay=config.retry_delay,
-        )
-        metric.prepare.assert_called_once_with()
-        assert arena_class.call_args.kwargs["evaluation_params"] == [
-            LLMTestCaseParams.INPUT,
-            LLMTestCaseParams.ACTUAL_OUTPUT,
-            LLMTestCaseParams.RETRIEVAL_CONTEXT,
-        ]
-        output = " ".join(str(c.args[0]) for c in mock_stdout.write.call_args_list)
-        assert "Pairwise wins for syllabus: {'model-a': 1, 'model-b': 2}" in output
-
     @pytest.mark.parametrize(
-        ("bot", "has_rule"), [("recommendation", True), ("syllabus", False)]
+        ("named", "recorded"), [(["test_bot"], True), (None, False)]
     )
-    def test_run_pairwise_ask_first_rule(
-        self, orchestrator, config, arena, bot, has_rule
-    ):
-        """Only the recommendation judge is told when asking first is right."""
-        arena_class, metric, _ = arena
-        metric.measure.return_value = "model-a"
-
-        orchestrator._run_pairwise(  # noqa: SLF001
-            bot, [_answer("model-a"), _answer("model-b")], config
-        )
-
-        criteria = arena_class.call_args.kwargs["criteria"]
-        assert (RECOMMENDATION_PAIRWISE_CRITERIA in criteria) is has_rule
-
-    def test_run_pairwise_by_side(self, orchestrator, config, arena):
-        """A baseline run's contestants and winners are sides: model plus prompt."""
-        metric = arena[1]
-        metric.measure.return_value = "model-b [short]"
-        cases = [_answer("model-a"), _answer("model-b")]
-        cases[1].metadata["prompt_label"] = "short"
-
-        orchestrator._run_pairwise("syllabus", cases, config, by_side=True)  # noqa: SLF001
-
-        contestants = metric.measure.call_args.args[0].contestants
-        assert [c.name for c in contestants] == ["model-a", "model-b [short]"]
-        assert orchestrator.pairwise_results == {
-            ("syllabus", "f.json#Q1", None): "model-b [short]"
-        }
-
-    def test_run_pairwise_same_model_sides(self, orchestrator, arena):
-        """One model with two prompts is still two contestants."""
-        metric = arena[1]
-        metric.measure.return_value = "model-a [new]"
-        cases = [_answer("model-a"), _answer("model-a")]
-        for case, label in zip(cases, ("old", "new"), strict=True):
-            case.metadata["prompt_label"] = label
-        config = orchestrator.create_evaluation_config(["model-a"], "judge")
-
-        orchestrator._run_pairwise("syllabus", cases, config, by_side=True)  # noqa: SLF001
-
-        contestants = metric.measure.call_args.args[0].contestants
-        assert [c.name for c in contestants] == ["model-a [old]", "model-a [new]"]
-        assert orchestrator.pairwise_results == {
-            ("syllabus", "f.json#Q1", None): "model-a [new]"
-        }
-        assert orchestrator.pairwise_wins["syllabus"]["model-a [new]"] == 1
-
-    def test_run_pairwise_skips_unmatched_and_judge_errors(
-        self, orchestrator, config, arena, mock_stdout
-    ):
-        """A question only one model answered is skipped; judge errors don't stop
-        the run.
-        """
-        _, metric, _ = arena
-        outcomes = iter([None, "model-a", "model-b"])
-
-        def measure(_arena):
-            # The wrapper returns 0.0 and sets error once its retries run out
-            winner = next(outcomes)
-            metric.error = None if winner else "judge down"
-            return winner or 0.0
-
-        metric.measure.side_effect = measure
-        reprompted = [_answer(m, "Q2") for m in ("model-a", "model-b")]
-        for case in reprompted:
-            case.metadata["prompt_label"] = "#1"
-        cases = [
-            _answer("model-a", "Q1"),
-            _answer("model-b", "Q1"),
-            _answer("model-a", "Q2"),
-            _answer("model-b", "Q2"),
-            *reprompted,
-            _answer("model-a", "Only one"),
-        ]
-
-        orchestrator._run_pairwise("syllabus", cases, config)  # noqa: SLF001
-
-        assert orchestrator.pairwise_wins == {"syllabus": {"model-a": 1, "model-b": 1}}
-        assert orchestrator.pairwise_results == {
-            ("syllabus", "f.json#Q1", "default"): None,
-            ("syllabus", "f.json#Q2", "default"): "model-a",
-            ("syllabus", "f.json#Q2", "#1"): "model-b",
-        }
-        assert [(f.kind, f.case_id) for f in orchestrator.failures.items] == [
-            ("pairwise judge error", "f.json#Q1"),
-            ("pairwise skipped: an answer is missing", "f.json#Only one"),
-        ]
-        output = " ".join(str(c.args[0]) for c in mock_stdout.write.call_args_list)
-        assert "judge error: judge down" in output
-
-    def test_run_pairwise_skipped(self, orchestrator, arena, mock_stdout):
-        """Single-model runs are skipped."""
-        _, metric, _ = arena
+    async def test_no_cases_loaded(self, orchestrator, bot, named, recorded):
+        """A bot asked for by name that loads no cases is a failure."""
+        bot.answers = {}
         config = orchestrator.create_evaluation_config(
-            models=["model-a"], evaluation_model="judge"
-        )
-
-        orchestrator._run_pairwise("syllabus", [_answer("model-a", "Q1")], config)  # noqa: SLF001
-
-        metric.measure.assert_not_called()
-        assert orchestrator.pairwise_wins == {}
-        output = " ".join(str(c.args[0]) for c in mock_stdout.write.call_args_list)
-        assert "--pairwise needs two or more models" in output
-
-    @pytest.mark.parametrize("pairwise", [True, False])
-    @pytest.mark.asyncio
-    async def test_run_evaluation_pairwise_flag(
-        self, orchestrator, config, mock_stdout, mocker, pairwise
-    ):
-        """run_evaluation passes every model's cases to the judge only when
-        asked.
-        """
-        cases = {m: _answer(m, "Q1") for m in config.models}
-        evaluator = mocker.Mock()
-        evaluator.load_cases.return_value = [mocker.Mock()]
-        evaluator.evaluate_model = AsyncMock(
-            side_effect=lambda model, *_args, **_kwargs: [cases[model]]
-        )
-        mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mocker.Mock(return_value=evaluator))},
-        )
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        from deepeval.evaluate.types import EvaluationResult
-
-        mock_deepeval.evaluate.return_value = EvaluationResult(
-            test_results=[], confident_link=None, test_run_id=None
-        )
-        orchestrator.reporter.generate_report = mocker.Mock()
-
-        def fake_pairwise(bot_name, _test_cases, _config, **_kwargs):
-            orchestrator.pairwise_wins[bot_name] = {"model-a": 1, "model-b": 0}
-
-        run_pairwise = mocker.patch.object(
-            orchestrator, "_run_pairwise", side_effect=fake_pairwise
+            ["model-a", "model-b"], JUDGE, pairwise_only=True
         )
 
         await orchestrator.run_evaluation(
-            config, bot_names=["test_bot"], use_prompts=False, pairwise=pairwise
+            config, bot_names=named, data_file="x.json", use_prompts=False
         )
 
-        output = " ".join(str(c.args[0]) for c in mock_stdout.write.call_args_list)
-        if pairwise:
-            run_pairwise.assert_called_once_with(
-                "test_bot", list(cases.values()), config, by_side=False
-            )
-            assert "PAIRWISE WINS" in output
-        else:
-            run_pairwise.assert_not_called()
-            assert "PAIRWISE WINS" not in output
-
-    def test_evaluate_prepares_metrics(
-        self, orchestrator, config, mock_prepare, mocker
-    ):
-        """Every metric is prepared (GEval steps generated) before scoring."""
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        mock_deepeval.evaluate.return_value = mocker.Mock(test_results=[1])
-
-        orchestrator._run_deepeval_evaluation(  # noqa: SLF001
-            [_answer("model-a", "Q1")], config, 2
+        found = [(f.bot, f.kind, f.detail) for f in orchestrator.failures.items]
+        assert found == (
+            [("test_bot", "no cases loaded", "x.json")] if recorded else []
         )
-
-        assert mock_prepare.call_count == len(config.metrics)
-
-    def test_evaluate_warns_when_deepeval_drops_cases(
-        self, orchestrator, config, mock_stdout, mocker
-    ):
-        """A warning is printed when deepeval returns fewer results than cases."""
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-        mock_deepeval.evaluate.return_value = mocker.Mock(test_results=[1])
-
-        orchestrator._run_deepeval_evaluation(  # noqa: SLF001
-            [_answer("model-a", "Q1"), _answer("model-a", "Q2")], config, 2
-        )
-
-        output = " ".join(str(c.args[0]) for c in mock_stdout.write.call_args_list)
-        assert "deepeval returned 1 of 2 test cases" in output
-
-
-class TestFailuresAndBaseline:
-    """Failures are recorded in every run; a baseline adds a verdict."""
-
-    MODELS = ["model-a", "model-b"]
-
-    @pytest.fixture
-    def orchestrator(self, mock_stdout):
-        """Create orchestrator for testing."""
-        return EvaluationOrchestrator(mock_stdout)
-
-    @pytest.fixture
-    def bot(self, mocker):
-        """Register "test_bot"; each model answers the cases in bot.answers."""
-        evaluator = mocker.Mock()
-        evaluator.answers = {"Q1": "f.json#Q1"}
-        evaluator.load_cases.side_effect = lambda **_: (
-            [mocker.Mock()] * len(evaluator.answers)
-        )
-
-        def answers(model, *_args, prompt_label="default", **_kwargs):
-            found = [_answer(model, q, c) for q, c in evaluator.answers.items()]
-            for answer in found:
-                answer.metadata["prompt_label"] = prompt_label
-            return found
-
-        evaluator.evaluate_model = AsyncMock(side_effect=answers)
-        mocker.patch(
-            "ai_chatbots.evaluation.orchestrator.BOT_EVALUATORS",
-            {"test_bot": (mocker.Mock(), mocker.Mock(return_value=evaluator))},
-        )
-        return evaluator
-
-    @pytest.fixture
-    def deepeval_returns(self, mocker):
-        """Make deepeval.evaluate return results for the given answers."""
-        mock_deepeval = mocker.patch("ai_chatbots.evaluation.orchestrator.deepeval")
-
-        def returns(*results):
-            mock_deepeval.evaluate.return_value = mocker.Mock(
-                test_results=[
-                    mocker.Mock(metadata=dict(case.metadata), metrics_data=metrics)
-                    for case, metrics in results
-                ]
-            )
-            return mock_deepeval
-
-        return returns
-
-    def _config(self, orchestrator, **kwargs):
-        return orchestrator.create_evaluation_config(self.MODELS, "judge", **kwargs)
-
-    @staticmethod
-    def _metric(mocker, score, error=None, name="Correctness [GEval]"):
-        metric = mocker.Mock(score=score, error=error)
-        metric.name = name
-        return metric
-
-    @pytest.mark.parametrize(
-        ("judge", "models"),
-        [
-            ("gpt-6-sol", ["openai/gpt-6-sol", "openai/gpt-4o-mini"]),
-            ("openai/gpt-6-sol", ["gpt-6-sol"]),
-            ("GPT-6-SOL", ["openai/gpt-6-sol"]),
-        ],
-    )
-    def test_judge_under_test_is_refused(self, orchestrator, judge, models):
-        """The judge can't be a model under test, with or without its prefix."""
-        with pytest.raises(ValueError, match="is one of the models under test"):
-            orchestrator.create_evaluation_config(models, judge)
-
-    @pytest.mark.usefixtures("bot")
-    async def test_pairwise_only(self, orchestrator, deepeval_returns, mocker):
-        """--pairwise-only builds no metric and never calls deepeval.evaluate."""
-        config = self._config(orchestrator, pairwise_only=True)
-        mock_deepeval = deepeval_returns()
-        mocker.patch.object(orchestrator, "_run_pairwise")
-        orchestrator.reporter.generate_report = mocker.Mock()
-
-        await orchestrator.run_evaluation(
-            config, bot_names=["test_bot"], use_prompts=False, pairwise=True
-        )
-
-        assert (config.metrics, config.pairwise_only, config.correctness_only) == (
-            [],
-            True,
-            False,
-        )
-        mock_deepeval.evaluate.assert_not_called()
 
     def test_record_answers(self, orchestrator):
         """Empty answers, search errors and blocked account calls are recorded."""
@@ -1060,92 +586,216 @@ class TestFailuresAndBaseline:
         assert saved.startswith("ANSWER_JSON ")
         assert '"context": ["evidence"]' in saved
 
-    @pytest.mark.parametrize(
-        ("bot_name", "correctness_only", "context"),
-        [
-            ("syllabus", True, ["The user's question: Q1", "evidence"]),
-            # Not scored on Faithfulness, so its material is left alone
-            ("recommendation", True, ["evidence"]),
-            # The default metrics include others that read the material
-            ("syllabus", False, ["evidence"]),
-        ],
+
+def _comparison(candidate, reference, outcomes, **skipped):
+    """Build ol-llm's comparison of two experiments, one verdict per item."""
+    return PairwiseComparison(
+        metric="win_rate_vs_baseline",
+        candidate=candidate.result.experiment_id,
+        reference=reference.result.experiment_id,
+        verdicts=tuple(
+            PairVerdict(
+                dataset_item_id=item.dataset_item_id,
+                trace_id=item.trace_id,
+                outcome=outcome,
+                reason="because",
+                orders_agreed=True,
+            )
+            for item, outcome in zip(candidate.result.items, outcomes, strict=False)
+        ),
+        **{
+            kind: tuple(
+                SkippedItem(dataset_item_id=item.dataset_item_id, reason="why")
+                for item in candidate.result.items[len(outcomes) :]
+            )
+            for kind in skipped
+        },
     )
-    def test_faithfulness_sees_the_question(
-        self, orchestrator, deepeval_returns, bot_name, correctness_only, context
+
+
+@pytest.fixture
+def pairwise_returns(orchestrator, mocker):
+    """Make ol-llm's pairwise judge give these outcomes, item by item."""
+    sides = []
+    record_scores = orchestrator._record_scores  # noqa: SLF001
+
+    def record(bot_name, config, experiment):
+        sides.append(experiment)
+        record_scores(bot_name, config, experiment)
+
+    mocker.patch.object(orchestrator, "_record_scores", side_effect=record)
+
+    def returns(outcomes, **skipped):
+        def compare(candidate, reference, **_kwargs):
+            return _comparison(
+                next(e for e in sides if e.result is candidate),
+                next(e for e in sides if e.result.experiment_id == reference),
+                outcomes,
+                **skipped,
+            )
+
+        return mocker.patch(
+            "ai_chatbots.evaluation.orchestrator.judge_pairwise", side_effect=compare
+        )
+
+    return returns
+
+
+class TestPairwise:
+    """The pairwise judge is ol-llm's, comparing two sides' experiments."""
+
+    async def test_pairwise_counts_wins(
+        self, orchestrator, bot, scripted, pairwise_returns
     ):
-        """Facts from the question count as supported, on a copy of the case."""
-        config = self._config(orchestrator, correctness_only=correctness_only)
-        case = _answer("model-a")
-        mock_deepeval = deepeval_returns()
+        """Each other model is judged against the first, per prompt."""
+        scripted()
+        bot.answers = {f"Q{i}": f"f#{i}" for i in range(3)}
+        judged = pairwise_returns(["win", "loss", "tie"])
+        config = orchestrator.create_evaluation_config(
+            ["model-a", "model-b"], JUDGE, pairwise_only=True
+        )
 
-        orchestrator._run_deepeval_evaluation([case], config, 2, bot_name=bot_name)  # noqa: SLF001
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False, pairwise=True
+        )
 
-        (judged,) = mock_deepeval.evaluate.call_args.kwargs["test_cases"]
-        assert judged.retrieval_context == context
-        assert case.retrieval_context == ["evidence"]
+        assert judged.call_args.kwargs["answer_fields"] == ("output", "context")
+        assert judged.call_args.kwargs["judge"] is config.judge
+        assert orchestrator.pairwise_wins["test_bot"] == {
+            "model-a": 1,
+            "model-b": 1,
+            "tie": 1,
+        }
+        # Only a baseline run keeps per-case winners
+        assert orchestrator.pairwise_results == {}
 
-    def test_scores_recorded_under_threshold_names(
-        self, orchestrator, deepeval_returns, mocker
+    async def test_pairwise_skips_are_failures(
+        self, orchestrator, bot, scripted, pairwise_returns
     ):
-        """Deepeval's "Answer Relevancy" is scored as the threshold's AnswerRelevancy."""
-        config = self._config(orchestrator, require_expected=True)
-        case = _answer("model-a")
-        orchestrator._record_answers("test_bot", [case])  # noqa: SLF001
-        names = [metric.__name__ for metric in config.metrics]
-        deepeval_returns((case, [self._metric(mocker, 0.9, name=n) for n in names]))
+        """An unjudged item is a failure, named by its case."""
+        scripted()
+        bot.answers = {f"Q{i}": f"f#{i}" for i in range(3)}
+        pairwise_returns(["win"], unjudged=True)
+        config = orchestrator.create_evaluation_config(
+            ["model-a", "model-b"], JUDGE, pairwise_only=True
+        )
 
-        orchestrator._run_deepeval_evaluation([case], config, 2, bot_name="test_bot")  # noqa: SLF001
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False, pairwise=True
+        )
 
-        (record,) = orchestrator.answer_records.values()
-        assert set(record["scores"]) == set(config.metric_thresholds)
+        assert sorted((f.kind, f.case_id) for f in orchestrator.failures.items) == [
+            ("pairwise judge error", "f#1"),
+            ("pairwise judge error", "f#2"),
+        ]
 
+    async def test_missing_candidate_answer(
+        self, orchestrator, bot, scripted, pairwise_returns
+    ):
+        """A candidate answer that failed is a missing answer, not a judge error."""
+        scripted()
+        bot.answers = {f"Q{i}": f"f#{i}" for i in range(2)}
+
+        def answers(model, *_args, prompt_label="default", **_kwargs):
+            found = [_answer(model, "Q0", "f#0", prompt_label)]
+            if model == "model-a":
+                found.append(_answer(model, "Q1", "f#1", prompt_label))
+            return found
+
+        bot.evaluate_model.side_effect = answers
+        pairwise_returns(["win"], unjudged=True)
+        config = orchestrator.create_evaluation_config(
+            ["model-a", "model-b"], JUDGE, pairwise_only=True
+        )
+
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False, pairwise=True
+        )
+
+        assert [(f.kind, f.case_id) for f in orchestrator.failures.items] == [
+            ("pairwise skipped: an answer is missing", "f#1")
+        ]
+
+    @pytest.mark.usefixtures("bot")
+    async def test_one_model_with_prompts_has_no_pairs(
+        self, orchestrator, scripted, mocker
+    ):
+        """One model with two prompts has no other model to be judged against."""
+        scripted()
+        mocker.patch(
+            "ai_chatbots.evaluation.orchestrator.load_json_with_settings",
+            return_value={"test_bot": [{"name": "alt", "text": "Alt."}]},
+        )
+        judged = mocker.patch("ai_chatbots.evaluation.orchestrator.judge_pairwise")
+        config = orchestrator.create_evaluation_config(
+            ["model-a"], JUDGE, pairwise_only=True
+        )
+
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=True, pairwise=True
+        )
+
+        judged.assert_not_called()
+        assert [f.kind for f in orchestrator.failures.items] == [
+            "pairwise skipped: needs two or more models"
+        ]
+
+    @pytest.mark.usefixtures("bot")
+    async def test_pairwise_needs_two_sides(self, orchestrator, scripted):
+        """One model has nothing to be judged against."""
+        scripted()
+        config = orchestrator.create_evaluation_config(
+            ["model-a"], JUDGE, pairwise_only=True
+        )
+
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False, pairwise=True
+        )
+
+        assert [f.kind for f in orchestrator.failures.items] == [
+            "pairwise skipped: needs two or more models"
+        ]
+
+    @pytest.mark.usefixtures("bot")
     @pytest.mark.parametrize(
-        ("metric", "kinds"),
-        [
-            ((0.9, None), ["deepeval returned no result"]),  # model-b's is lost
-            ((None, "timed out"), ["judge error", "deepeval returned no result"]),
-            ((0.0, "timed out"), ["judge error", "deepeval returned no result"]),
-            ((None, None), ["judge error", "deepeval returned no result"]),
-            (None, ["judge returned no score", "deepeval returned no result"]),
-        ],
+        ("bot_name", "has_rule"), [("recommendation", True), ("test_bot", False)]
     )
-    def test_deepeval_failures_recorded(
-        self, orchestrator, deepeval_returns, mocker, metric, kinds
+    async def test_ask_first_rule(
+        self, orchestrator, scripted, pairwise_returns, bot_name, has_rule
     ):
-        """A missing result or score and a judge error are failures, not scores."""
-        config = self._config(orchestrator, correctness_only=True)
-        cases = [_answer(model) for model in self.MODELS]
-        deepeval_returns((cases[0], [self._metric(mocker, *metric)] if metric else []))
+        """Only the recommendation judge is told when asking first is right."""
+        scripted()
+        # The bot fixture's registry, with the same evaluator as recommendation
+        registry = orchestration.BOT_EVALUATORS
+        registry["recommendation"] = registry["test_bot"]
+        judged = pairwise_returns(["win"])
+        config = orchestrator.create_evaluation_config(
+            ["model-a", "model-b"], JUDGE, pairwise_only=True
+        )
 
-        orchestrator._run_deepeval_evaluation(cases, config, 2, bot_name="test_bot")  # noqa: SLF001
+        await orchestrator.run_evaluation(
+            config, bot_names=[bot_name], use_prompts=False, pairwise=True
+        )
 
-        assert [f.kind for f in orchestrator.failures.items] == kinds
+        criteria = judged.call_args.kwargs["criteria"]
+        assert (RECOMMENDATION_PAIRWISE_CRITERIA in criteria) is has_rule
+
+
+class TestBaseline:
+    """A baseline run compares a candidate side with the baseline, case by case."""
 
     async def test_baseline_comparison(
-        self, orchestrator, bot, deepeval_returns, mock_stdout, mocker
+        self, orchestrator, bot, scripted, pairwise_returns, mock_stdout
     ):
         """A baseline run answers once per side, with its prompt, then compares."""
         bot.answers = {f"Q{i}": f"f#{i}" for i in range(8)}
-        sides = [("model-a", "default", 0.9), ("model-b", "short", 0.4)]
-        deepeval_returns(
-            *(
-                (answer, [self._metric(mocker, score)])
-                for model, label, score in sides
-                for answer in bot.evaluate_model.side_effect(model, prompt_label=label)
-            )
-        )
-
-        def baseline_wins(bot_name, _cases, _config, **_kwargs):
-            for case_id in bot.answers.values():
-                orchestrator.pairwise_results[(bot_name, case_id, "default")] = (
-                    "model-a"
-                )
-
-        mocker.patch.object(orchestrator, "_run_pairwise", side_effect=baseline_wins)
-        orchestrator.reporter.generate_report = mocker.Mock()
+        scripted(Correctness={"model-a answer": 0.9, "model-b answer": 0.4})
+        pairwise_returns(["loss"] * 8)
 
         await orchestrator.run_evaluation(
-            self._config(orchestrator, correctness_only=True),
+            orchestrator.create_evaluation_config(
+                ["model-a", "model-b"], JUDGE, correctness_only=True
+            ),
             bot_names=["test_bot"],
             baseline="model-a",
             candidate_prompt={"name": "short", "text": "Be short."},
@@ -1157,7 +807,7 @@ class TestFailuresAndBaseline:
             ("model-a", None),
             ("model-b", "Be short."),
         ]
-        output = " ".join(str(c.args[0]) for c in mock_stdout.write.call_args_list)
+        output = _output(mock_stdout)
         for text in (
             "model-b [short] versus baseline model-a, 8 cases compared (loaded ",
             "pairwise: better 0, worse 8, same 0; p=0.008; 🚩 CLEARLY WORSE",
@@ -1168,32 +818,20 @@ class TestFailuresAndBaseline:
             assert text in output
         assert "INCOMPLETE RUN" not in output
 
-    async def test_baseline_same_model_two_prompts(
-        self, orchestrator, bot, deepeval_returns, mock_stdout, mocker
+    async def test_baseline_ties_are_the_same(
+        self, orchestrator, bot, scripted, pairwise_returns, mock_stdout
     ):
-        """A model can be its own baseline when only the prompts differ."""
+        """A model can be its own baseline, and a tie counts as the same."""
         bot.answers = {f"Q{i}": f"f#{i}" for i in range(8)}
-        deepeval_returns(
-            *(
-                (answer, [self._metric(mocker, score)])
-                for label, score in (("old", 0.9), ("new", 0.4))
-                for answer in bot.evaluate_model.side_effect(
-                    "model-a", prompt_label=label
-                )
-            )
-        )
-        mocker.patch.object(orchestrator, "_run_pairwise")
-        orchestrator.reporter.generate_report = mocker.Mock()
+        scripted()
+        pairwise_returns(["tie"] * 8)
 
         await orchestrator.run_evaluation(
-            orchestrator.create_evaluation_config(
-                ["model-a"], "judge", correctness_only=True
-            ),
+            orchestrator.create_evaluation_config(["model-a"], JUDGE),
             bot_names=["test_bot"],
             baseline="model-a",
             baseline_prompt={"name": "old", "text": "Old."},
             candidate_prompt={"name": "new", "text": "New."},
-            sample=0,
         )
 
         calls = bot.evaluate_model.call_args_list
@@ -1201,30 +839,55 @@ class TestFailuresAndBaseline:
             ("model-a", "Old."),
             ("model-a", "New."),
         ]
-        output = " ".join(str(c.args[0]) for c in mock_stdout.write.call_args_list)
-        for text in (
-            "model-a [new] versus baseline model-a [old], 8 cases compared",
-            "Correctness: better 0, worse 8, same 0",
-        ):
-            assert text in output
+        output = _output(mock_stdout)
+        assert "model-a [new] versus baseline model-a [old], 8 cases" in output
+        assert "pairwise: better 0, worse 0, same 8" in output
 
-    @pytest.mark.parametrize(
-        ("named", "recorded"), [(["test_bot"], True), (None, False)]
+
+def _judge(messages, info: AgentInfo) -> ModelResponse:
+    """Stand in for the judge: GEval steps as text, then each verdict."""
+    if not info.output_tools:
+        return ModelResponse(parts=[TextPart("Steps.")])
+    tool = info.output_tools[0]
+    properties = tool.parameters_json_schema["properties"]
+    if "better" in properties:
+        args = {"reason": "A is better.", "better": "A"}
+    elif properties["reason"].get("type") == "array":
+        args = {"score": 0.1, "reason": ["supported"]}
+    else:
+        args = {"score": 9, "reason": "matches"}
+    return ModelResponse(parts=[ToolCallPart(tool.name, args)])
+
+
+@pytest.mark.usefixtures("bot")
+async def test_judged_through_ol_llm(orchestrator, mock_stdout):
+    """With the real metrics and pairwise judge, every verdict is an ol-llm call."""
+    config = orchestrator.create_evaluation_config(
+        ["model-a", "model-b"], JUDGE, correctness_only=True
     )
-    async def test_no_cases_loaded(self, orchestrator, bot, mocker, named, recorded):
-        """A bot asked for by name that loads no cases is a failure."""
-        bot.answers = {}
-        mocker.patch.object(orchestrator, "_run_pairwise")
-        orchestrator.reporter.generate_report = mocker.Mock()
 
-        await orchestrator.run_evaluation(
-            self._config(orchestrator, pairwise_only=True),
-            bot_names=named,
-            data_file="x.json",
-            use_prompts=False,
+    shown = []
+
+    def judge(messages, info):
+        shown.append(str(messages))
+        return _judge(messages, info)
+
+    with override_models(FunctionModel(judge)):
+        experiments = await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False, pairwise=True
         )
 
-        found = [(f.bot, f.kind, f.detail) for f in orchestrator.failures.items]
-        assert found == (
-            [("test_bot", "no cases loaded", "x.json")] if recorded else []
-        )
+    assert [
+        {s.name: s.value for s in item.scores}
+        for e in experiments
+        for item in e.result.items
+    ] == [{CORRECTNESS: 0.9}] * 2
+    assert not orchestrator.failures
+    # "A" in both orders: the orders disagree, so a tie
+    assert orchestrator.pairwise_wins["test_bot"]["tie"] == 1
+    assert "All thresholds met." in _output(mock_stdout)
+    # Correctness is shown the expected answer; the pairwise judge is not
+    assert any("Expected answer (a rubric)" in s for s in shown)
+    pairwise = [s for s in shown if "Answer A" in s]
+    assert pairwise
+    assert not any("expected_output" in s for s in pairwise)

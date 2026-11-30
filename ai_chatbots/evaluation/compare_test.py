@@ -1,6 +1,7 @@
 """Tests for comparing a candidate with the baseline."""
 
 import pytest
+from ol_llm.evaluation import Threshold
 
 from ai_chatbots.evaluation.compare import (
     measure_outcomes,
@@ -59,7 +60,12 @@ def test_measure_outcomes():
         if (key := (record["case_id"], record["side"])) in scores:
             record["scores"]["Correctness"] = scores[key]
     outcomes, questions = measure_outcomes(
-        records, {"Correctness": 0.7}, winners, BASE, CAND, skip={"f#4"}
+        records,
+        {"Correctness": Threshold(metric="Correctness", minimum=0.7)},
+        winners,
+        BASE,
+        CAND,
+        skip={"f#4"},
     )
     assert outcomes == {
         "pairwise": {"f#0": "worse", "f#1": "better"},
@@ -124,3 +130,27 @@ def test_print_comparison_incomplete(mocker, questions, failed, why):
     assert f"Incomplete ({why})" in output
     assert "Clearly worse so far on pairwise" in output
     assert "Regression found" not in output
+
+
+def test_lower_is_better_threshold():
+    """A score above a maximum fails, so a rise in hallucination is worse."""
+    records = [
+        {
+            "case_id": "f#0",
+            "side": side,
+            "question": "Q",
+            "scores": {"hallucination_metric": score},
+            "checks": {},
+        }
+        for side, score in ((BASE, 0.1), (CAND, 0.6))
+    ]
+    outcomes, _ = measure_outcomes(
+        records,
+        {"hallucination_metric": Threshold(metric="hallucination_metric", maximum=0.3)},
+        {},
+        BASE,
+        CAND,
+        skip=set(),
+    )
+
+    assert outcomes["hallucination_metric"] == {"f#0": "worse"}

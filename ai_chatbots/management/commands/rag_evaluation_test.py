@@ -1,11 +1,13 @@
 """Tests for the rag_evaluation command's flag rules."""
 
+from pathlib import Path
+
 import pytest
 from django.core.management import CommandError, call_command
 
-# Imported at collection, as the evaluation tests do: the orchestrator uses
-# deepeval's LLMTestCaseParams, which warns (an error inside a test) on import
-from ai_chatbots.management.commands import rag_evaluation  # noqa: F401
+from ai_chatbots.evaluation.gates import GATES
+from ai_chatbots.evaluation.metrics import DEFAULT_JUDGE_MODEL, MetricMode
+from ai_chatbots.evaluation.orchestrator import EvaluationOrchestrator, _bot_metrics
 
 pytestmark = pytest.mark.django_db
 
@@ -60,14 +62,15 @@ def test_refused_flags(run_evaluation, args, message):
     ],
 )
 def test_defaults(run_evaluation, args, sample):
-    """Every case runs unless --sample says; the judge is gpt-5.5."""
+    """Every case runs unless --sample says; the judge is the default judge."""
     call_command("rag_evaluation", "--models", "a,b", *args.split())
     kwargs = run_evaluation.call_args.kwargs
     assert kwargs["sample"] == sample
     # A baseline run always judges pairwise
     assert kwargs["pairwise"] or kwargs["baseline"]
     config = run_evaluation.call_args.args[0]
-    assert config.evaluation_model == "gpt-5.5"
+    assert config.evaluation_model == DEFAULT_JUDGE_MODEL
+    assert config.judge.use_case.name == "eval-judge"
     assert ("TutoringQuality" in config.metric_thresholds) == ("tutor" in args)
     # A comparison with no metric flag judges pairwise only, tutor aside
     assert config.pairwise_only == ("syllabus" in args)
@@ -113,4 +116,55 @@ def test_tutor_side_prompt_refused(run_evaluation, tmp_path, text, message):
             "rag_evaluation",
             *f"--models a,b --baseline a --bots tutor --candidate-prompt {tmp_path}/p.txt".split(),
         )
+    run_evaluation.assert_not_called()
+
+
+@pytest.mark.parametrize("bot_name", sorted(GATES))
+def test_gate_declarations(mock_stdout, bot_name):
+    """A gate has one threshold per metric its bot is scored on, and its files."""
+    gate = GATES[bot_name]
+    config = EvaluationOrchestrator(mock_stdout).create_evaluation_config(
+        [gate.model(bot_name)],
+        gate.judge_model,
+        correctness_only=gate.metric_mode == MetricMode.correctness,
+        require_expected=gate.metric_mode == MetricMode.require_expected,
+        tutor_rubric=gate.metric_mode == MetricMode.tutor_rubric,
+    )
+
+    assert {m.name for m in _bot_metrics(config, bot_name)} == {
+        t.metric for t in gate.thresholds
+    }
+    assert gate.mode == "advisory"
+    assert all(Path(f).exists() for f in gate.data_files)
+
+
+def test_gate_runs_each_bot(run_evaluation):
+    """--gate runs each bot's declared cases and metrics on its default model."""
+    run_evaluation.return_value = []
+    call_command("rag_evaluation", "--gate", "--bots", "syllabus,tutor")
+
+    (syllabus, tutor) = run_evaluation.call_args_list
+    assert syllabus.kwargs["bot_names"] == ["syllabus"]
+    assert syllabus.kwargs["data_file"] == list(GATES["syllabus"].data_files)
+    assert syllabus.kwargs["use_prompts"] is False
+    assert syllabus.args[0].metric_mode == MetricMode.correctness
+    assert set(syllabus.args[0].metric_thresholds) == {
+        t.metric for t in GATES["syllabus"].thresholds
+    }
+    assert tutor.args[0].metric_mode == MetricMode.tutor_rubric
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ("--gate --models a", "takes only --bots"),
+        ("--gate --correctness-only", "takes only --bots"),
+        ("--gate --eval_model openai:gpt-5.4", "takes only --bots"),
+        ("--gate --bots nope", "No gate is declared for nope"),
+    ],
+)
+def test_gate_refused_flags(run_evaluation, args, message):
+    """A gate declares what it runs, so other choices are refused."""
+    with pytest.raises(CommandError, match=message):
+        call_command("rag_evaluation", *args.split())
     run_evaluation.assert_not_called()
