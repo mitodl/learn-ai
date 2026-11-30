@@ -199,6 +199,19 @@ def test_thread_messages_view_403(client, test_session_w_messages):
     assert response.status_code == 403
 
 
+def test_thread_messages_view_403_anon_with_thread_cookie(
+    client, test_anonymous_session
+):
+    """Test ChatMessageViewSet returns a 403 for an anonymous user"""
+    session = test_anonymous_session.session
+    cookie_value = urlsafe_base64_encode(force_bytes(session.thread_id))
+    response = client.get(
+        reverse("ai:v0:chat_session_messages-list", args=[session.thread_id]),
+        HTTP_COOKIE=f"{session.agent}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}={cookie_value}",
+    )
+    assert response.status_code == 403
+
+
 def test_rate_agent_message_success(client, user_session, agent_checkpoint):
     """Test successfully rating an agent message"""
     # Use direct ViewSet approach since URL routing has issues

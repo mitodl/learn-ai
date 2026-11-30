@@ -38,6 +38,9 @@ from main.factories import UserFactory
 
 pytestmark = pytest.mark.django_db
 
+# The consumers only accept a session key in the form they issue
+SESSION_KEY = "5f1c0de7a9b24c6e8d3f1a2b4c6d8e0f"
+
 
 @pytest.fixture
 def recommendation_consumer(async_user, django_session):
@@ -45,7 +48,7 @@ def recommendation_consumer(async_user, django_session):
     consumer = consumers.RecommendationBotHttpConsumer()
     consumer.scope = {
         "user": async_user,
-        "cookies": {AI_SESSION_COOKIE_KEY: "test_session_key"},
+        "cookies": {AI_SESSION_COOKIE_KEY: SESSION_KEY},
         "session": django_session,
     }
     consumer.channel_name = "test_channel"
@@ -58,7 +61,7 @@ def syllabus_consumer(async_user, django_session):
     consumer = consumers.SyllabusBotHttpConsumer()
     consumer.scope = {
         "user": async_user,
-        "cookies": {AI_SESSION_COOKIE_KEY: "test_session_key"},
+        "cookies": {AI_SESSION_COOKIE_KEY: SESSION_KEY},
         "session": django_session,
     }
     consumer.channel_name = "test_syllabus_channel"
@@ -71,7 +74,7 @@ def canvas_syllabus_consumer(async_user, django_session):
     consumer = consumers.CanvasSyllabusBotHttpConsumer()
     consumer.scope = {
         "user": async_user,
-        "cookies": {AI_SESSION_COOKIE_KEY: "test_session_key"},
+        "cookies": {AI_SESSION_COOKIE_KEY: SESSION_KEY},
         "session": django_session,
     }
     consumer.channel_name = "test_syllabus_canvas_channel"
@@ -84,7 +87,7 @@ def tutor_consumer(async_user, django_session):
     consumer = consumers.TutorBotHttpConsumer()
     consumer.scope = {
         "user": async_user,
-        "cookies": {AI_SESSION_COOKIE_KEY: "test_session_key"},
+        "cookies": {AI_SESSION_COOKIE_KEY: SESSION_KEY},
         "session": django_session,
     }
     consumer.channel_name = "test_tutor_channel"
@@ -97,7 +100,7 @@ def canvas_tutor_consumer(async_user, django_session):
     consumer = consumers.CanvasTutorBotHttpConsumer()
     consumer.scope = {
         "user": async_user,
-        "cookies": {AI_SESSION_COOKIE_KEY: "test_session_key"},
+        "cookies": {AI_SESSION_COOKIE_KEY: SESSION_KEY},
         "session": django_session,
     }
     consumer.channel_name = "test_tutor_channel"
@@ -110,7 +113,7 @@ def video_gpt_consumer(async_user, django_session):
     consumer = consumers.VideoGPTBotHttpConsumer()
     consumer.scope = {
         "user": async_user,
-        "cookies": {AI_SESSION_COOKIE_KEY: "test_session_key"},
+        "cookies": {AI_SESSION_COOKIE_KEY: SESSION_KEY},
         "session": django_session,
     }
     consumer.channel_name = "test_video_gpt_channel"
@@ -123,7 +126,7 @@ def support_consumer(async_user, django_session):
     consumer = consumers.SupportBotHttpConsumer()
     consumer.scope = {
         "user": async_user,
-        "cookies": {AI_SESSION_COOKIE_KEY: "test_session_key"},
+        "cookies": {AI_SESSION_COOKIE_KEY: SESSION_KEY},
         "session": django_session,
     }
     consumer.channel_name = "test_support_channel"
@@ -135,7 +138,7 @@ def test_session_key():
     """Return a unique test session key."""
     from uuid import uuid4
 
-    return f"test_session_{uuid4().hex}"
+    return uuid4().hex
 
 
 @pytest.fixture(autouse=True)
@@ -162,7 +165,7 @@ def anonymous_consumer_setup(mocker):
 
         consumer.scope = {
             "user": AnonymousUser(),
-            "cookies": cookies or {},
+            "cookies": cookies or {AI_SESSION_COOKIE_KEY: session_key},
             "session": mock_session,
         }
         consumer.channel_name = "test_channel"
@@ -281,12 +284,12 @@ async def test_clear_history(  # noqa: PLR0913
         thread_id=unique_thread_id,
         user=(None if is_anon else async_user),
         agent=recommendation_consumer.ROOM_NAME,
-        dj_session_key="test_session_key",
+        dj_session_key=SESSION_KEY,
     )
     thread_id_bytes = urlsafe_base64_encode(force_bytes(session.thread_id))
     recommendation_consumer.scope["cookies"] = {
         bot_cookie: thread_id_bytes,
-        AI_SESSION_COOKIE_KEY: "test_session_key",
+        AI_SESSION_COOKIE_KEY: SESSION_KEY,
     }
     recommendation_consumer.scope["user"] = AnonymousUser() if is_anon else async_user
     await recommendation_consumer.handle(
@@ -332,7 +335,7 @@ async def test_search_summary_agent_handle(
     consumer = consumers.SearchSummaryBotHttpConsumer()
     consumer.scope = {
         "user": AnonymousUser() if is_anon else async_user,
-        "cookies": {AI_SESSION_COOKIE_KEY: "test_session_key"},
+        "cookies": {AI_SESSION_COOKIE_KEY: SESSION_KEY},
         "session": django_session,
     }
     consumer.channel_name = "test_channel"
@@ -702,7 +705,7 @@ async def test_assign_thread_cookie(  # noqa: PLR0913
     syllabus_consumer.scope["cookies"] = {
         user_cookie_name: encoded_user_cookie,
         anon_cookie_name: encoded_anon_cookie,
-        AI_SESSION_COOKIE_KEY: "test_session_key",
+        AI_SESSION_COOKIE_KEY: SESSION_KEY,
     }
 
     user = AnonymousUser() if is_anon else async_user
@@ -718,7 +721,7 @@ async def test_assign_thread_cookie(  # noqa: PLR0913
             thread_id=user_cookie,
             user=(None if is_anon else user),
             agent=SyllabusBot.__name__,
-            dj_session_key="test_session_key",
+            dj_session_key=SESSION_KEY,
         )
     elif anon_cookie:
         for thread in anon_cookie.split(","):
@@ -727,7 +730,7 @@ async def test_assign_thread_cookie(  # noqa: PLR0913
                 thread_id=thread,
                 user=None,
                 agent=SyllabusBot.__name__,
-                dj_session_key="test_session_key",
+                dj_session_key=SESSION_KEY,
             )
 
     thread_id, cookies = await syllabus_consumer.assign_thread_cookies(user)
@@ -780,7 +783,7 @@ async def test_assign_thread_cookie_changed_account(syllabus_consumer, async_use
 
     syllabus_consumer.scope["cookies"] = {
         user_cookie_name: encoded_user_cookie,
-        AI_SESSION_COOKIE_KEY: "test_session_key",
+        AI_SESSION_COOKIE_KEY: SESSION_KEY,
     }
 
     syllabus_consumer.scope["user"] = async_user
@@ -819,7 +822,7 @@ async def test_assign_thread_cookie_ignores_a_signed_in_users_thread(
     user_cookie_name = f"{syllabus_consumer.ROOM_NAME}_{AI_THREAD_COOKIE_KEY}"
     syllabus_consumer.scope["cookies"] = {
         user_cookie_name: urlsafe_base64_encode(force_bytes(owned_thread_id)),
-        AI_SESSION_COOKIE_KEY: "a_passing_session_key",
+        AI_SESSION_COOKIE_KEY: SESSION_KEY,
     }
     syllabus_consumer.scope["user"] = AnonymousUser()
 
@@ -852,7 +855,7 @@ async def test_assign_thread_cookie_ignores_another_sessions_anon_thread(
     )
     syllabus_consumer.scope["cookies"] = {
         anon_cookie_name: urlsafe_base64_encode(force_bytes(other_thread_id)),
-        AI_SESSION_COOKIE_KEY: "my_session_key",
+        AI_SESSION_COOKIE_KEY: SESSION_KEY,
     }
     syllabus_consumer.scope["user"] = AnonymousUser()
 
@@ -879,7 +882,7 @@ async def test_assign_thread_cookie_logged_back_in(syllabus_consumer, async_user
     syllabus_consumer.scope["cookies"] = {
         user_cookie_name: urlsafe_base64_encode(force_bytes(user_thread_id)),
         anon_cookie_name: urlsafe_base64_encode(force_bytes(anon_thread_id)),
-        AI_SESSION_COOKIE_KEY: "test_session_key",
+        AI_SESSION_COOKIE_KEY: SESSION_KEY,
     }
     syllabus_consumer.scope["user"] = async_user
     for thread, owner in ((user_thread_id, async_user), (anon_thread_id, None)):
@@ -887,7 +890,7 @@ async def test_assign_thread_cookie_logged_back_in(syllabus_consumer, async_user
             thread_id=thread,
             user=owner,
             agent=SyllabusBot.__name__,
-            dj_session_key="test_session_key",
+            dj_session_key=SESSION_KEY,
         )
 
     thread_id, cookies = await syllabus_consumer.assign_thread_cookies(async_user)
@@ -918,7 +921,7 @@ async def test_assign_thread_cookie_falls_back_to_anon(
         anon_cookie_name: urlsafe_base64_encode(
             force_bytes(f"{anon_thread_id}|this_course")
         ),
-        AI_SESSION_COOKIE_KEY: "test_session_key",
+        AI_SESSION_COOKIE_KEY: SESSION_KEY,
     }
     syllabus_consumer.scope["user"] = async_user
     await UserChatSession.objects.acreate(
@@ -933,7 +936,7 @@ async def test_assign_thread_cookie_falls_back_to_anon(
     await UserChatSession.objects.acreate(
         thread_id=anon_thread_id,
         agent=SyllabusBot.__name__,
-        dj_session_key="test_session_key",
+        dj_session_key=SESSION_KEY,
     )
 
     thread_id, _ = await syllabus_consumer.assign_thread_cookies(
@@ -954,15 +957,13 @@ async def test_assign_thread_cookie_anon_thread_needs_its_session(
     )
     syllabus_consumer.scope["cookies"] = {
         anon_cookie_name: urlsafe_base64_encode(force_bytes(anon_thread_id)),
-        AI_SESSION_COOKIE_KEY: (
-            "test_session_key" if same_session else "other_session_key"
-        ),
+        AI_SESSION_COOKIE_KEY: (SESSION_KEY if same_session else uuid4().hex),
     }
     syllabus_consumer.scope["user"] = AnonymousUser()
     await UserChatSession.objects.acreate(
         thread_id=anon_thread_id,
         agent=SyllabusBot.__name__,
-        dj_session_key="test_session_key",
+        dj_session_key=SESSION_KEY,
     )
 
     thread_id, cookies = await syllabus_consumer.assign_thread_cookies(AnonymousUser())
@@ -970,6 +971,131 @@ async def test_assign_thread_cookie_anon_thread_needs_its_session(
     assert (thread_id == anon_thread_id) is same_session
     # Lasts as long as the thread cookie, so the thread survives a browser restart
     assert cookies[2].max_age == settings.AI_CHATBOTS_COOKIE_MAX_AGE
+
+
+def canvas_request(consumer_class, thread_id):
+    """Build a Canvas xblock request: anonymous, with only the thread cookie."""
+    consumer = consumer_class()
+    consumer.scope = {
+        "user": AnonymousUser(),
+        "cookies": {
+            f"{consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}": (
+                urlsafe_base64_encode(force_bytes(thread_id))
+            )
+        },
+    }
+    return consumer
+
+
+@pytest.mark.parametrize(
+    "consumer_class",
+    [consumers.CanvasSyllabusBotHttpConsumer, consumers.CanvasTutorBotHttpConsumer],
+)
+async def test_canvas_consumer_continues_its_anonymous_thread(
+    consumer_class, django_session
+):
+    """The xblock sends no session key, so its thread continues without one."""
+    thread_id = uuid4().hex
+    consumer = canvas_request(consumer_class, thread_id)
+    consumer.scope["session"] = django_session
+    await UserChatSession.objects.acreate(
+        thread_id=thread_id, agent=consumer.ROOM_NAME, dj_session_key=uuid4().hex
+    )
+
+    assigned, _ = await consumer.assign_thread_cookies(AnonymousUser())
+
+    assert assigned == thread_id
+
+
+@pytest.mark.parametrize("owner", ["signed_in_user", "other_agent"])
+@pytest.mark.parametrize(
+    "consumer_class",
+    [consumers.CanvasSyllabusBotHttpConsumer, consumers.CanvasTutorBotHttpConsumer],
+)
+async def test_canvas_consumer_needs_the_key_for_other_threads(
+    consumer_class, owner, async_user, django_session
+):
+    """Signed-in users' threads and other bots' threads still need their owner."""
+    thread_id = uuid4().hex
+    consumer = canvas_request(consumer_class, thread_id)
+    consumer.scope["session"] = django_session
+    await UserChatSession.objects.acreate(
+        thread_id=thread_id,
+        user=async_user if owner == "signed_in_user" else None,
+        agent=(consumer.ROOM_NAME if owner == "signed_in_user" else "SupportBot"),
+        dj_session_key=uuid4().hex,
+    )
+
+    assigned, _ = await consumer.assign_thread_cookies(AnonymousUser())
+
+    assert assigned != thread_id
+
+
+@pytest.mark.parametrize(
+    "consumer_class",
+    [
+        consumers.DemoCanvasSyllabusBotHttpConsumer,
+        consumers.DemoCanvasTutorBotHttpConsumer,
+    ],
+)
+async def test_demo_canvas_consumer_needs_the_session_key(
+    consumer_class, django_session
+):
+    """The browser calls the demo consumers, so they keep the session-key rule."""
+    thread_id = uuid4().hex
+    consumer = canvas_request(consumer_class, thread_id)
+    consumer.scope["session"] = django_session
+    await UserChatSession.objects.acreate(
+        thread_id=thread_id, agent=consumer.ROOM_NAME, dj_session_key=uuid4().hex
+    )
+
+    assigned, _ = await consumer.assign_thread_cookies(AnonymousUser())
+
+    assert assigned != thread_id
+
+
+@pytest.mark.parametrize(
+    "cookie_key", [None, "", "e30-1v2x3y", "5F1C0DE7A9B24C6E8D3F1A2B4C6D8E0F"]
+)
+async def test_session_key_is_random_unless_well_formed(syllabus_consumer, cookie_key):
+    """A missing or malformed key is replaced, and each replacement is new."""
+    syllabus_consumer.scope["user"] = AnonymousUser()
+    syllabus_consumer.scope["cookies"] = (
+        {} if cookie_key is None else {AI_SESSION_COOKIE_KEY: cookie_key}
+    )
+
+    await syllabus_consumer.assign_thread_cookies(AnonymousUser())
+    first = syllabus_consumer.session_key
+    await syllabus_consumer.assign_thread_cookies(AnonymousUser())
+
+    assert first != cookie_key
+    assert len(first) == 32
+    assert syllabus_consumer.session_key != first
+
+
+async def test_old_format_session_key_is_replaced_at_login(
+    syllabus_consumer, async_user
+):
+    """Session keys in an older format are not reused at sign-in."""
+    old_key = "e30-1v2x3y"
+    anon_thread_id = uuid4().hex
+    anon_cookie_name = (
+        f"{syllabus_consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
+    )
+    syllabus_consumer.scope["cookies"] = {
+        anon_cookie_name: urlsafe_base64_encode(force_bytes(anon_thread_id)),
+        AI_SESSION_COOKIE_KEY: old_key,
+    }
+    syllabus_consumer.scope["user"] = async_user
+    await UserChatSession.objects.acreate(
+        thread_id=anon_thread_id, agent=SyllabusBot.__name__, dj_session_key=old_key
+    )
+
+    thread_id, _ = await syllabus_consumer.assign_thread_cookies(async_user)
+
+    assert thread_id != anon_thread_id
+    session = await UserChatSession.objects.aget(thread_id=anon_thread_id)
+    assert session.user_id is None
 
 
 @pytest.mark.parametrize(
@@ -992,12 +1118,12 @@ async def test_assign_thread_cookie_passed_thread(
     encoded_original_id = urlsafe_base64_encode(force_bytes(original_thread_id))
     requested_thread_id = uuid4().hex
     encoded_requested_id = urlsafe_base64_encode(force_bytes(requested_thread_id))
-    session_key = "abc123"
+    session_key = uuid4().hex
 
     user_cookie_name = f"{syllabus_consumer.ROOM_NAME}_{AI_THREAD_COOKIE_KEY}"
     syllabus_consumer.scope["cookies"] = {
         user_cookie_name: encoded_original_id,
-        AI_SESSION_COOKIE_KEY: session_key if same_key else "other_key",
+        AI_SESSION_COOKIE_KEY: session_key if same_key else uuid4().hex,
     }
 
     user = AnonymousUser() if is_anon else async_user
@@ -1200,7 +1326,7 @@ async def test_rate_limit_message(mocker, wait_time, formatted_time, django_sess
     consumer.scope = {
         "user": AnonymousUser(),
         "session": django_session,
-        "cookies": {AI_SESSION_COOKIE_KEY: "test_session_key"},
+        "cookies": {AI_SESSION_COOKIE_KEY: SESSION_KEY},
     }
     await consumer.handle('{"message": "hello", "course_id": "MITx+6.00.1x"}')
     mock_send_chunk.assert_any_call(
@@ -1545,7 +1671,7 @@ async def test_anonymous_user_login_session_association(  # noqa: PLR0913
         )
 
     # Create 1 anonymous session with a different session key
-    different_session_key = f"different_session_{test_session_key}_different"
+    different_session_key = uuid4().hex
     different_anon_consumer = anonymous_consumer_setup(different_session_key)
     different_payload = {
         "message": "Different session anonymous question",
@@ -1631,7 +1757,7 @@ async def test_anonymous_user_login_session_association(  # noqa: PLR0913
     ("dj_session_key", "should_be_updated"),
     [
         ("", False),  # empty string session key should be excluded
-        ("user_session_key_value", True),  # valid session key should be updated
+        (SESSION_KEY, True),  # valid session key should be updated
     ],
 )
 async def test_assign_thread_cookies_session_key_filtering(
@@ -1641,7 +1767,7 @@ async def test_assign_thread_cookies_session_key_filtering(
     Test that anon user login associations exclude sessions with empty dj_session_key.
 
     """
-    test_session_key = "user_session_key_value"
+    test_session_key = SESSION_KEY
     anon_thread_id = uuid4().hex
     anon_cookie_name = (
         f"{syllabus_consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"

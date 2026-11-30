@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from abc import ABC, abstractmethod
 from contextlib import aclosing
 from http.cookies import SimpleCookie
@@ -155,6 +156,8 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
     session_key = ""
     # Opt in per consumer.
     account_tools_allowed = False
+    # Continue an anonymous thread of this agent without its session key.
+    continue_anonymous_threads = False
 
     @abstractmethod
     def create_chatbot(self, serializer):
@@ -240,6 +243,12 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             return True
         if user and not user.is_anonymous:
             return session.user_id == user.id
+        if (
+            self.continue_anonymous_threads
+            and session.user_id is None
+            and session.agent == self.ROOM_NAME
+        ):
+            return True
         return bool(
             session.user_id is None
             and self.session_key
@@ -285,10 +294,12 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         current_thread_id = None
         self.ident = self.get_ident()
         self.user_id = self.get_trace_ident()
+        # A random key in the format we issue, independent of the Django session
+        cookie_session_key = self.scope["cookies"].get(AI_SESSION_COOKIE_KEY) or ""
         self.session_key = (
-            self.scope["cookies"].get(AI_SESSION_COOKIE_KEY)
-            or self.ident
-            or uuid4().hex
+            cookie_session_key
+            if re.fullmatch(r"[0-9a-f]{32}", cookie_session_key)
+            else uuid4().hex
         )
         if clear_history:
             # Create a new random thread id
@@ -713,6 +724,9 @@ class CanvasSyllabusBotHttpConsumer(SyllabusBotHttpConsumer):
     throttle_scope = "canvas_syllabus_bot"
     # The LMS calls this for every Canvas learner (ol_openedx_chat_xblock).
     throttle_anonymous_by_address = False
+    # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
+    # could not continue. Remove once it sends its own key (mitodl/hq#14614).
+    continue_anonymous_threads = True
     bot_class = CanvasSyllabusBot
     # Canvas requests don't come from a learner's MIT Learn session
     account_tools_allowed = False
@@ -733,6 +747,7 @@ class DemoCanvasSyllabusBotHttpConsumer(CanvasSyllabusBotHttpConsumer):
 
     # Called from the browser, so the address is the learner's.
     throttle_anonymous_by_address = True
+    continue_anonymous_threads = False
 
     def create_chatbot(
         self,
@@ -813,6 +828,9 @@ class CanvasTutorBotHttpConsumer(BaseBotHttpConsumer):
     throttle_scope = "tutor_bot"
     # The LMS calls this for every Canvas learner (ol_openedx_chat_xblock).
     throttle_anonymous_by_address = False
+    # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
+    # could not continue. Remove once it sends its own key (mitodl/hq#14614).
+    continue_anonymous_threads = True
 
     def create_chatbot(
         self,
@@ -866,6 +884,7 @@ class DemoCanvasTutorBotHttpConsumer(CanvasTutorBotHttpConsumer):
 
     # Called from the browser, so the address is the learner's.
     throttle_anonymous_by_address = True
+    continue_anonymous_threads = False
 
     def create_chatbot(
         self,
