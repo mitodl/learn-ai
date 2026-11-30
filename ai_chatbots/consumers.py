@@ -156,8 +156,8 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
     session_key = ""
     # Opt in per consumer.
     account_tools_allowed = False
-    # Continue an anonymous thread of this agent without its session key.
-    continue_anonymous_threads = False
+    # One session key for every request to this consumer, for callers that send none
+    shared_session_key = None
 
     @abstractmethod
     def create_chatbot(self, serializer):
@@ -243,12 +243,6 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             return True
         if user and not user.is_anonymous:
             return session.user_id == user.id
-        if (
-            self.continue_anonymous_threads
-            and session.user_id is None
-            and session.agent == self.ROOM_NAME
-        ):
-            return True
         return bool(
             session.user_id is None
             and self.session_key
@@ -296,11 +290,10 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         self.user_id = self.get_trace_ident()
         # A random key in the format we issue, independent of the Django session
         cookie_session_key = self.scope["cookies"].get(AI_SESSION_COOKIE_KEY) or ""
-        self.session_key = (
-            cookie_session_key
-            if re.fullmatch(r"[0-9a-f]{32}", cookie_session_key)
-            else uuid4().hex
-        )
+        if not re.fullmatch(r"[0-9a-f]{32}", cookie_session_key):
+            cookie_session_key = uuid4().hex
+        shared_key = self.shared_session_key if user.is_anonymous else None
+        self.session_key = shared_key or cookie_session_key
         if clear_history:
             # Create a new random thread id
             current_thread_id = uuid4().hex
@@ -349,7 +342,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             ),
             ChatbotCookie(
                 name=AI_SESSION_COOKIE_KEY,
-                value=self.session_key,
+                value=cookie_session_key,
                 # An anonymous thread resumes only while this key still matches,
                 # so it has to outlive the browser session like the thread cookies.
                 max_age=max_age,
@@ -726,7 +719,7 @@ class CanvasSyllabusBotHttpConsumer(SyllabusBotHttpConsumer):
     throttle_anonymous_by_address = False
     # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
     # could not continue. Remove once it sends its own key (mitodl/hq#14614).
-    continue_anonymous_threads = True
+    shared_session_key = "canvas-syllabus"
     bot_class = CanvasSyllabusBot
     # Canvas requests don't come from a learner's MIT Learn session
     account_tools_allowed = False
@@ -747,7 +740,7 @@ class DemoCanvasSyllabusBotHttpConsumer(CanvasSyllabusBotHttpConsumer):
 
     # Called from the browser, so the address is the learner's.
     throttle_anonymous_by_address = True
-    continue_anonymous_threads = False
+    shared_session_key = None
 
     def create_chatbot(
         self,
@@ -830,7 +823,7 @@ class CanvasTutorBotHttpConsumer(BaseBotHttpConsumer):
     throttle_anonymous_by_address = False
     # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
     # could not continue. Remove once it sends its own key (mitodl/hq#14614).
-    continue_anonymous_threads = True
+    shared_session_key = "canvas-tutor"
 
     def create_chatbot(
         self,
@@ -884,7 +877,7 @@ class DemoCanvasTutorBotHttpConsumer(CanvasTutorBotHttpConsumer):
 
     # Called from the browser, so the address is the learner's.
     throttle_anonymous_by_address = True
-    continue_anonymous_threads = False
+    shared_session_key = None
 
     def create_chatbot(
         self,

@@ -1,6 +1,7 @@
 """Tests for ai_chatbots consumers"""
 
 import json
+import re
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -994,20 +995,26 @@ def canvas_request(consumer_class, thread_id):
 async def test_canvas_consumer_continues_its_anonymous_thread(
     consumer_class, django_session
 ):
-    """The xblock sends no session key, so its thread continues without one."""
+    """The xblock sends no session key, so its threads share the consumer's."""
     thread_id = uuid4().hex
     consumer = canvas_request(consumer_class, thread_id)
     consumer.scope["session"] = django_session
     await UserChatSession.objects.acreate(
-        thread_id=thread_id, agent=consumer.ROOM_NAME, dj_session_key=uuid4().hex
+        thread_id=thread_id,
+        agent=consumer.ROOM_NAME,
+        dj_session_key=consumer_class.shared_session_key,
     )
 
-    assigned, _ = await consumer.assign_thread_cookies(AnonymousUser())
+    assigned, cookies = await consumer.assign_thread_cookies(AnonymousUser())
 
     assert assigned == thread_id
+    assert consumer.session_key == consumer_class.shared_session_key
+    # The browser-facing cookie never carries the shared key
+    session_cookie = next(c for c in cookies if c.name == AI_SESSION_COOKIE_KEY)
+    assert re.fullmatch(r"[0-9a-f]{32}", session_cookie.value)
 
 
-@pytest.mark.parametrize("owner", ["signed_in_user", "other_agent"])
+@pytest.mark.parametrize("owner", ["signed_in_user", "other_agent", "browser"])
 @pytest.mark.parametrize(
     "consumer_class",
     [consumers.CanvasSyllabusBotHttpConsumer, consumers.CanvasTutorBotHttpConsumer],
@@ -1015,20 +1022,64 @@ async def test_canvas_consumer_continues_its_anonymous_thread(
 async def test_canvas_consumer_needs_the_key_for_other_threads(
     consumer_class, owner, async_user, django_session
 ):
-    """Signed-in users' threads and other bots' threads still need their owner."""
+    """Only threads started through the same Canvas consumer continue."""
     thread_id = uuid4().hex
     consumer = canvas_request(consumer_class, thread_id)
     consumer.scope["session"] = django_session
     await UserChatSession.objects.acreate(
         thread_id=thread_id,
         user=async_user if owner == "signed_in_user" else None,
-        agent=(consumer.ROOM_NAME if owner == "signed_in_user" else "SupportBot"),
-        dj_session_key=uuid4().hex,
+        agent=("SupportBot" if owner == "other_agent" else consumer.ROOM_NAME),
+        dj_session_key=(
+            consumer_class.shared_session_key
+            if owner == "signed_in_user"
+            else uuid4().hex
+        ),
     )
 
     assigned, _ = await consumer.assign_thread_cookies(AnonymousUser())
 
     assert assigned != thread_id
+
+
+async def test_canvas_consumer_keeps_a_valid_session_cookie(django_session):
+    """The session cookie a Canvas response sets is the caller's own key."""
+    consumer = canvas_request(consumers.CanvasSyllabusBotHttpConsumer, uuid4().hex)
+    consumer.scope["session"] = django_session
+    consumer.scope["cookies"][AI_SESSION_COOKIE_KEY] = SESSION_KEY
+
+    _, cookies = await consumer.assign_thread_cookies(AnonymousUser())
+
+    session_cookie = next(c for c in cookies if c.name == AI_SESSION_COOKIE_KEY)
+    assert session_cookie.value == SESSION_KEY
+
+
+@pytest.mark.parametrize(
+    "consumer_class",
+    [consumers.CanvasSyllabusBotHttpConsumer, consumers.CanvasTutorBotHttpConsumer],
+)
+async def test_canvas_consumer_shared_key_is_only_for_anonymous_requests(
+    consumer_class, async_user, django_session
+):
+    """A signed-in request gets its own key, so sign-in leaves Canvas threads alone."""
+    thread_ids = [uuid4().hex, uuid4().hex]
+    consumer = canvas_request(consumer_class, thread_ids[0])
+    consumer.scope["session"] = django_session
+    consumer.scope["user"] = async_user
+    consumer.scope["cookies"][AI_SESSION_COOKIE_KEY] = consumer_class.shared_session_key
+    for thread_id in thread_ids:
+        await UserChatSession.objects.acreate(
+            thread_id=thread_id,
+            agent=consumer.ROOM_NAME,
+            dj_session_key=consumer_class.shared_session_key,
+        )
+
+    await consumer.assign_thread_cookies(async_user)
+
+    assert consumer.session_key != consumer_class.shared_session_key
+    assert not await UserChatSession.objects.filter(
+        thread_id__in=thread_ids, user__isnull=False
+    ).aexists()
 
 
 @pytest.mark.parametrize(
@@ -1055,7 +1106,8 @@ async def test_demo_canvas_consumer_needs_the_session_key(
 
 
 @pytest.mark.parametrize(
-    "cookie_key", [None, "", "e30-1v2x3y", "5F1C0DE7A9B24C6E8D3F1A2B4C6D8E0F"]
+    "cookie_key",
+    [None, "", "e30-1v2x3y", "5F1C0DE7A9B24C6E8D3F1A2B4C6D8E0F", "canvas-syllabus"],
 )
 async def test_session_key_is_random_unless_well_formed(syllabus_consumer, cookie_key):
     """A missing or malformed key is replaced, and each replacement is new."""
