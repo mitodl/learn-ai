@@ -154,6 +154,24 @@ def test_gate_runs_each_bot(run_evaluation):
     assert tutor.args[0].metric_mode == MetricMode.tutor_rubric
 
 
+def test_gates_log_errors_to_their_own_files(run_evaluation):
+    """Each run starts its error log afresh, so each gate logs to its own file."""
+    run_evaluation.return_value = []
+    call_command(
+        "rag_evaluation",
+        "--gate",
+        "--bots",
+        "syllabus,tutor",
+        "--error-log-file",
+        "logs/errors.log",
+    )
+
+    assert [c.kwargs["error_log_file"] for c in run_evaluation.call_args_list] == [
+        "logs/errors_syllabus.log",
+        "logs/errors_tutor.log",
+    ]
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [

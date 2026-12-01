@@ -309,7 +309,7 @@ The command takes the following optional parameters:
 - `sample`: Judge a seeded random sample of this many cases per bot. Default: every case.
 - `seed`: The sample's seed. The default is fixed, so two runs judge the same cases.
 - `baseline`: Compare the other model in `models` (which may name just that one) with this one and give a verdict (see below). Judged pairwise, plus Correctness (and hallucination, for the syllabus and video bots) with `correctness-only`; `--bots tutor` alone is judged on TutoringQuality, against the problem, its solution and the conversation so far.
-- `gate`: Run each bot's evaluation gate instead (see below). Takes `bots` to pick the gates, and `max-concurrent`, `output-file` and `error-log-file`.
+- `gate`: Run each bot's evaluation gate instead (see below). Takes `bots` to pick the gates, and `max-concurrent`, `output-file` and `error-log-file`. Each gate logs its errors to its own file, named with the bot after the `error-log-file` stem (e.g. `rag_evaluation_errors_syllabus.log`).
 - `baseline-prompt`, `candidate-prompt`: A text file with that side's prompt (default: the bot's own); the file name, without its extension, labels it. Need `baseline` and a single bot. Both sides can use the same model if their prompts' labels differ.
 
 Make sure that you have the `LEARN_ACCESS_TOKEN` env variable set, otherwise most bots will not return valid contentfile search results.

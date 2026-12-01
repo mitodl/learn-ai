@@ -248,6 +248,7 @@ class Command(BaseCommand):
         if unknown := sorted(set(bot_names) - GATES.keys()):
             msg = f"No gate is declared for {', '.join(unknown)}"
             raise CommandError(msg)
+        error_log = Path(options["error_log_file"])
         for bot_name in bot_names:
             gate = GATES[bot_name]
             stdout.write(
@@ -270,7 +271,10 @@ class Command(BaseCommand):
                     data_file=list(gate.data_files),
                     use_prompts=False,
                     max_concurrent=options["max_concurrent"],
-                    error_log_file=options["error_log_file"],
+                    # Each run starts its log afresh, so each gate gets its own
+                    error_log_file=str(
+                        error_log.with_stem(f"{error_log.stem}_{bot_name}")
+                    ),
                 )
                 # The run printed each advisory report; a blocking miss fails
                 if gate.mode == "blocking":
