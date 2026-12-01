@@ -674,8 +674,13 @@ class EvaluationOrchestrator:
         each answer first, and calls it a tie when the two orders disagree, so
         a judge that favors a position can't decide a case.
         """
-        pairs = self._pairs(experiments, by_side=by_side)
-        if len(experiments) < MIN_CONTESTANTS or not pairs:
+        # Before _pairs, which needs a baseline run's two sides
+        pairs = (
+            self._pairs(experiments, by_side=by_side)
+            if len(experiments) >= MIN_CONTESTANTS
+            else []
+        )
+        if not pairs:
             self.stdout.write("⚠️  --pairwise needs two or more models; skipping")
             self.failures.add(bot_name, "pairwise skipped: needs two or more models")
             return
