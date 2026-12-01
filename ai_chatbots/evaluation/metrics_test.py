@@ -10,6 +10,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from ai_chatbots.evaluation.metrics import (
     DEFAULT_JUDGE_MODEL,
     METRICS_BY_MODE,
+    SCORE_SCALE,
     THRESHOLDS,
     AnsweredOnly,
     GEvalMetric,
@@ -84,6 +85,8 @@ def test_first_metric_scores_through_the_judge(judge, mode, output_args, expecte
     assert score == Score(name=metric.name, value=expected, reason=score.reason)
     # GEval's steps are fixed, so it asks the judge once, for the verdict
     assert len(calls) == 1
+    if mode == MetricMode.correctness:
+        assert SCORE_SCALE in str(calls[0])
 
 
 def test_geval_shows_its_fields(judge, mocker):

@@ -178,6 +178,12 @@ def _text(value: Any) -> str:
     return str(value) if value else "(none)"
 
 
+SCORE_SCALE = (
+    "FINAL SCORE: an integer from 0 to 10, where 0 fails the criteria entirely "
+    "and 10 meets them fully."
+)
+
+
 class FixedStepsGEval(GEval):
     """
     Opik's GEval with fixed evaluation steps.
@@ -194,7 +200,9 @@ class FixedStepsGEval(GEval):
 
     def llm_chain_of_thought(self) -> str:
         """Return the fixed steps instead of asking the judge for them."""
-        return f"*** EVALUATION STEPS:\n{self.steps}"
+        # Opik puts the 0 to 10 scale only in its prompt for writing the steps,
+        # and divides the verdict's score by 10
+        return f"*** EVALUATION STEPS:\n{self.steps}\n\n{SCORE_SCALE}"
 
     async def allm_chain_of_thought(self) -> str:
         """Return the fixed steps instead of asking the judge for them."""

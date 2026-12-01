@@ -272,8 +272,12 @@ class Command(BaseCommand):
                     max_concurrent=options["max_concurrent"],
                     error_log_file=options["error_log_file"],
                 )
-                for experiment in experiments:
-                    check_thresholds(experiment.result, gate.thresholds, mode=gate.mode)
+                # The run printed each advisory report; a blocking miss fails
+                if gate.mode == "blocking":
+                    for experiment in experiments:
+                        check_thresholds(
+                            experiment.result, gate.thresholds, mode=gate.mode
+                        )
             except (ValueError, EvaluationGateError) as error:
                 raise CommandError(str(error)) from error
 
