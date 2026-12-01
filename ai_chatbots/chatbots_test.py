@@ -5882,6 +5882,38 @@ async def test_the_filed_reply_carries_the_reply_to_for_the_next_thread(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "between",
+    [
+        pytest.param(["wait"], id="unclear"),
+        pytest.param(["cancel", "my certificate has not arrived"], id="cancel"),
+    ],
+)
+async def test_a_correction_outlasts_the_widget_resending_the_filed_address(
+    mocker, mock_checkpointer, between
+):
+    """
+    The widget sends the last ticket's address on every turn of the next
+    thread. A turn that doesn't store an address of its own must not let that
+    one replace the learner's correction.
+    """
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 913}),
+    )
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    resent = ["typed@example.com"]
+
+    await _say(chatbot, SUPPORT_PROBLEM, user_email=resent)
+    await _say(chatbot, "fixed@example.com", user_email=resent)
+    for message in between:
+        await _say(chatbot, message, user_email=resent)
+    await _say(chatbot, "send", user_email=resent)
+
+    assert mock_file.call_args.kwargs["email"] == "fixed@example.com"
+
+
+@pytest.mark.asyncio
 async def test_a_rejected_request_does_not_carry_the_reply_to(
     mocker, mock_checkpointer
 ):

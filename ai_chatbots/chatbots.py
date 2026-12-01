@@ -2432,6 +2432,11 @@ class SupportBot(TruncatingChatbot):
             thread_id=self.thread_id
         ).afirst()
         prior_state = await self._prior_state()
+        # A host may resend the body's address on every turn. Once the thread
+        # has one, storing the resent copy would undo the learner's correction
+        # on any turn that doesn't store an address of its own.
+        if _accumulated(prior_state, {}, "user_email"):
+            extra_state.pop("user_email", None)
 
         if session and session.support_ticket_reference:
             reply, updates = (
