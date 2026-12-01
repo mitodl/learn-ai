@@ -13,6 +13,10 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from ol_llm.evaluation import JudgeModel, Metric, Threshold
+from open_learning_ai_tutor.prompts import get_system_prompt
+
+from ai_chatbots.prompts import SYSTEM_PROMPT_MAPPING
+from ai_chatbots.utils import get_django_cache
 
 log = logging.getLogger(__name__)
 
@@ -275,6 +279,12 @@ class BaseBotEvaluator(ABC):
             for reason, count in dropped.items():
                 self.stdout.write(f"Skipped {count} {self.bot_name} cases: {reason}")
         return cases
+
+    def default_prompt(self) -> str:
+        """Return the system prompt the bot uses when a run gives it none."""
+        return get_system_prompt(
+            self.bot_class.PROMPT_TEMPLATE, SYSTEM_PROMPT_MAPPING, get_django_cache
+        )
 
     @abstractmethod
     def validate_test_case(self, test_case: TestCaseSpec) -> bool:

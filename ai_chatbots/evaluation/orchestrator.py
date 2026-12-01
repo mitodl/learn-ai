@@ -389,7 +389,7 @@ class EvaluationOrchestrator:
                 "scores": {}
             }
 
-    async def _collect_and_evaluate_bot(  # noqa: C901, PLR0913
+    async def _collect_and_evaluate_bot(  # noqa: PLR0913
         self,
         bot_name: str,
         config: EvaluationConfig,
@@ -442,11 +442,14 @@ class EvaluationOrchestrator:
             if prompt is None:
                 prompt_label = "default"
                 prompt_text = None
+                # The bot builds this itself; it's hashed to say which version ran
+                hashed_text = evaluator.default_prompt()
                 source = "bot default"
             else:
                 prompt_label = prompt["name"]
                 source = "prompts file" if prompt.get("text") else "LangSmith"
                 prompt_text = prompt.get("text") or get_langsmith_prompt(prompt_label)
+                hashed_text = prompt_text
 
             if prompt_label != "default" and not prompt_text:
                 self.stdout.write(f"No prompt text for '{prompt_label}', skipping")
@@ -458,10 +461,8 @@ class EvaluationOrchestrator:
                 )
                 continue
 
-            digest = None
-            if prompt_text:
-                digest = hashlib.sha256(prompt_text.encode()).hexdigest()[:12]
-                source += f", sha256 {digest}"
+            digest = hashlib.sha256(hashed_text.encode()).hexdigest()[:12]
+            source += f", sha256 {digest}"
             self.stdout.write(
                 f"Evaluating {bot_name} with {model} using {prompt_label} ({source})"
             )

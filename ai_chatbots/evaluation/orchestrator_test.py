@@ -1,5 +1,6 @@
 """Unit tests for evaluation orchestrator."""
 
+import hashlib
 from unittest.mock import AsyncMock
 
 import pytest
@@ -122,6 +123,7 @@ def bot(mocker):
     """Register "test_bot"; each model answers the cases in bot.answers."""
     evaluator = mocker.Mock()
     evaluator.data_files = ["f.json"]
+    evaluator.default_prompt.return_value = "the bot's own prompt"
     evaluator.answers = {"Q1": "f.json#Q1"}
     evaluator.load_cases.side_effect = lambda **_: [
         _case(q, c) for q, c in evaluator.answers.items()
@@ -414,6 +416,24 @@ class TestRunEvaluation:
         stored = backend.experiments[experiment.result.experiment_id]
         assert {"app:learn-ai", "rag_evaluation", "bot:test_bot"} <= stored.tags
         assert experiment.result.name == "rag_evaluation test_bot model-a"
+
+    async def test_default_prompt_is_hashed(
+        self, orchestrator, bot, backend, scripted, mocker
+    ):
+        """The bot's own prompt is hashed, so its experiment says which version ran."""
+        scripted()
+        run_experiment = mocker.spy(backend, "run_experiment")
+        config = orchestrator.create_evaluation_config(["model-a"], JUDGE)
+
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False
+        )
+
+        (call,) = run_experiment.call_args_list
+        digest = hashlib.sha256(b"the bot's own prompt").hexdigest()[:12]
+        assert call.args[0].config["prompt_sha256"] == digest
+        # The bot still builds its own prompt
+        assert bot.evaluate_model.call_args.kwargs["instructions"] is None
 
     @pytest.mark.usefixtures("scripted")
     async def test_failed_answer_is_not_judged(self, orchestrator, bot, mocker):

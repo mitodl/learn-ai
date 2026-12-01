@@ -834,3 +834,44 @@ def test_syllabus_canvas_uses_the_syllabus_cases(mocker):
         data_file="test_json/evaluation_sets/qa_15_515.json",
     )
     assert len(evaluator.load_cases()) == 84
+
+
+@pytest.mark.parametrize(
+    ("bot_name", "template"),
+    [
+        ("recommendation", "recommendation"),
+        ("syllabus", "syllabus"),
+        ("syllabus_canvas", "syllabus_canvas"),
+        ("video_gpt", "video_gpt"),
+        # Its cases all have the account tools, so the bot uses this prompt
+        ("support", "support"),
+    ],
+)
+def test_default_prompt(monkeypatch, bot_name, template):
+    """A bot's default prompt is the system prompt a prompt under test replaces."""
+    from ai_chatbots.prompts import SYSTEM_PROMPT_MAPPING
+
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    bot_class, evaluator_class = BOT_EVALUATORS[bot_name]
+
+    assert (
+        evaluator_class(bot_class, bot_name).default_prompt()
+        == SYSTEM_PROMPT_MAPPING[template]
+    )
+
+
+def test_tutor_default_prompt(monkeypatch):
+    """The tutor's default prompt is every prompt it uses, by name."""
+    from open_learning_ai_tutor import prompts
+
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    bot_class, evaluator_class = BOT_EVALUATORS["tutor"]
+
+    default = json.loads(evaluator_class(bot_class, "tutor").default_prompt())
+
+    assert default.keys() == prompts.PROMPT_NAMES
+    assert default["tutor_problem"] == prompts.PROBLEM_PROMPT_TEMPLATE
+    assert (
+        default["tutor_intent_S_HINT"]
+        == prompts.intent_prompt_mapping["tutor_intent_S_HINT"]
+    )
