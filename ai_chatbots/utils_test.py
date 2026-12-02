@@ -2,20 +2,115 @@
 
 import asyncio
 import json
+from uuid import uuid4
 
 import httpx
 import pytest
 from channels.db import database_sync_to_async
 from django.conf import settings
+from django.core.signing import TimestampSigner
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
+from freezegun import freeze_time
 from langchain_core.messages import AIMessage
 from named_enum import ExtendedEnum
 
 from ai_chatbots import utils
+from ai_chatbots.constants import AI_THREAD_COOKIE_SALT
 from ai_chatbots.factories import (
     CheckpointFactory,
     HumanMessageFactory,
     SystemMessageFactory,
 )
+
+
+@pytest.mark.parametrize("sign", [True, False])
+@pytest.mark.parametrize(
+    "object_id", ["", "1000", "course-v1:MITx+6.00x+1T2026 - Set | A: one"]
+)
+def test_thread_cookie_round_trip(sign, object_id):
+    """A cookie value reads back as the thread and object it was built for."""
+    thread_id = uuid4().hex
+
+    value = utils.encode_thread_cookie(thread_id, object_id, sign=sign)
+
+    assert utils.parse_thread_cookie(value) == utils.ThreadCookie(
+        thread_id=thread_id, object_id=object_id, signed=sign
+    )
+
+
+def test_unsigned_thread_cookie_is_the_legacy_format():
+    """An unsigned value is plain base64, so cookies issued before still read."""
+    thread_id = uuid4().hex
+
+    value = utils.encode_thread_cookie(thread_id, "1000", sign=False)
+
+    assert value == urlsafe_base64_encode(force_bytes(f"{thread_id}|1000"))
+
+
+def test_parse_thread_cookie_never_unsigns_a_legacy_value(mocker):
+    """A value with no signature takes the base64 path only."""
+    unsign = mocker.spy(TimestampSigner, "unsign")
+
+    utils.parse_thread_cookie(utils.encode_thread_cookie("abc", "", sign=False))
+
+    unsign.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "!!not-base64!!",
+        # Not utf-8
+        urlsafe_base64_encode(b"\xff\xfe"),
+        # No thread id
+        urlsafe_base64_encode(b"|1000"),
+        # Base64 decoding skips these, so the value would read as "abc"
+        "YWJj\r\n",
+        "YWJj;Path=/",
+        '"YWJj"',
+        # Looks signed, isn't
+        "abc:def",
+        "abc:def:ghi",
+        # Signed values hold a timestamp, so give them fixed ids: every xdist
+        # worker has to collect the same test names
+        pytest.param(
+            TimestampSigner(salt="other").sign(urlsafe_base64_encode(b"abc")),
+            id="signed-with-another-salt",
+        ),
+        pytest.param(
+            TimestampSigner(salt=AI_THREAD_COOKIE_SALT).sign(
+                urlsafe_base64_encode(b"\xff\xfe")
+            ),
+            id="signed-not-utf-8",
+        ),
+    ],
+)
+def test_parse_thread_cookie_unusable_values(value):
+    """A value that holds no usable thread gives None, never an exception."""
+    assert utils.parse_thread_cookie(value) is None
+
+
+def test_parse_thread_cookie_tampered():
+    """Changing the thread inside a signed value breaks the signature."""
+    value = utils.encode_thread_cookie(uuid4().hex, "", sign=True)
+    _, signature = value.split(":", 1)
+    forged = f"{urlsafe_base64_encode(force_bytes(uuid4().hex))}:{signature}"
+
+    assert utils.parse_thread_cookie(forged) is None
+
+
+def test_parse_thread_cookie_expires_with_the_cookie(settings):
+    """A signed value is good for as long as the cookie's max age, and no longer."""
+    settings.AI_CHATBOTS_COOKIE_MAX_AGE = 60
+    with freeze_time("2026-12-01 12:00:00"):
+        value = utils.encode_thread_cookie("abc", "", sign=True)
+    with freeze_time("2026-12-01 12:01:00"):
+        assert utils.parse_thread_cookie(value) is not None
+    with freeze_time("2026-12-01 12:01:01"):
+        assert utils.parse_thread_cookie(value) is None
 
 
 def test_enum_zip():
