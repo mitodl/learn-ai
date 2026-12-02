@@ -4,7 +4,8 @@ from collections.abc import Iterator
 
 import ol_llm
 from django.conf import settings
-from django.core.checks import Error, register
+from django.core.checks import Error, Warning, register  # noqa: A004
+from ol_llm.catalog import load_catalog
 
 from ai_chatbots.chatbots import BaseChatbot
 
@@ -40,3 +41,32 @@ def check_default_models(app_configs, **kwargs):  # noqa: ARG001
                 )
             )
     return errors
+
+
+@register()
+def check_decision_model(app_configs, **kwargs):  # noqa: ARG001
+    """
+    Refuse an AI_SUPPORT_DECISION_MODEL that ol-llm won't build.
+
+    A failed reading falls back to the phrase lists, so a bad id only shows up
+    as a log warning on every reply.
+    """
+    model = settings.AI_SUPPORT_DECISION_MODEL
+    if not model:
+        return []
+    try:
+        entry = load_catalog().buildable(model, kind="decision")
+    except ValueError as error:
+        return [
+            Error(
+                f"AI_SUPPORT_DECISION_MODEL={model!r}: {error}", id="ai_chatbots.E002"
+            )
+        ]
+    if entry is None:
+        return [
+            Warning(
+                f"AI_SUPPORT_DECISION_MODEL={model!r} is not in ol-llm's model catalog",
+                id="ai_chatbots.W001",
+            )
+        ]
+    return []
