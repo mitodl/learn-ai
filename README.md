@@ -90,7 +90,7 @@ To check the login and the role assignment without going through a chatbot:
 docker compose exec web python manage.py shell -c "import litellm; from ai_chatbots.utils import get_azure_openai_kwargs; kw = get_azure_openai_kwargs(); print(litellm.completion(model='azure/gpt-4o', api_base=kw['api_base'], messages=[{'role': 'user', 'content': 'Reply with OK'}], **kw['model_kwargs']).choices[0].message.content)"
 ```
 
-A 401 `PermissionDenied` means the login worked but your account is not in the group yet. Group membership is read when the token is issued, so run `az login` again after being added.
+A 401 `PermissionDenied` means the login worked but your account is not in the group yet. If you were added recently, run `az login` again.
 
 ### Frontend Configuration & EdX integration
 
