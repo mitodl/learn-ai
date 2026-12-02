@@ -18,7 +18,7 @@ mitol-django-observability = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S"
 mitol-drf-lint = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
 ol-llm = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
 open-learning-ai-tutor = { timestamp = "0001-01-01T00:00:00Z", span = "PT0S" }
-opik = "2026-11-24T12:00:00Z"
+opik = "2026-11-25T18:00:00Z"
 
 [manifest]
 constraints = [{ name = "certifi", specifier = ">=2026.10.19" }]
@@ -3000,7 +3000,7 @@ requires-dist = [
     { name = "markdown2", specifier = ">=2.5.2,<3" },
     { name = "mitol-django-observability", specifier = ">=2026.8.19" },
     { name = "named-enum", specifier = ">=1.4.0,<2" },
-    { name = "ol-llm", extras = ["langchain", "memory", "pydantic-ai"], specifier = ">=0.0.18,<0.1" },
+    { name = "ol-llm", extras = ["langchain", "memory", "pydantic-ai"], specifier = ">=0.0.19,<0.1" },
     { name = "open-learning-ai-tutor", specifier = "==0.2.18" },
     { name = "opentelemetry-instrumentation-asgi", specifier = ">=0.52b0" },
     { name = "opentelemetry-instrumentation-celery", specifier = ">=0.52b0" },
@@ -3009,7 +3009,7 @@ requires-dist = [
     { name = "opentelemetry-instrumentation-psycopg", specifier = ">=0.52b0" },
     { name = "opentelemetry-instrumentation-redis", specifier = ">=0.52b0" },
     { name = "opentelemetry-instrumentation-requests", specifier = ">=0.52b0" },
-    { name = "opik", specifier = "==2.3.0" },
+    { name = "opik", specifier = "==2.3.4" },
     { name = "posthog", specifier = ">=7.0.1,<8" },
     { name = "psycopg", extras = ["c"], specifier = ">=3.2.4,<4" },
     { name = "psycopg-pool", specifier = ">=3.2.4,<4" },
@@ -3622,7 +3622,7 @@ wheels = [
 
 [[package]]
 name = "ol-llm"
-version = "0.0.18"
+version = "0.0.19"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -3636,9 +3636,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ba/ea/d6911088ab02c765359f266b76180e2da191259066da422f95e9d68342ff/ol_llm-0.0.18.tar.gz", hash = "sha256:13b8eef376c1fa5e00bc5aba4a1a67f295dc55a8d7ce040d23d203da5910ba98", size = 441582, upload-time = "2026-12-01T16:16:52.301Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/29/9d/b5ece4fc9ecd231248cec9a34eff570262eaaaac822f9c7b4dbf6eca336e/ol_llm-0.0.19.tar.gz", hash = "sha256:04c7eac4908c42eb52d97fa399f8172f4c38e70e063ccdb23e37020feab390f8", size = 453223, upload-time = "2026-12-02T20:39:27.42Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/89/87/4d62f1b63ee411619a4cab6a863ef600c4f327a05a6bc2fae8dd39be1462/ol_llm-0.0.18-py3-none-any.whl", hash = "sha256:186adc1b471eaa6e5992c4acf09c83f55c27937a79f141aec83ccfe6c26bb8d3", size = 246529, upload-time = "2026-12-01T16:16:50.465Z" },
+    { url = "https://files.pythonhosted.org/packages/05/41/a6d0bf2d2a2629c1ecd7fe28ec5d812a57392eef765c8b82d94408813b06/ol_llm-0.0.19-py3-none-any.whl", hash = "sha256:3b3c866d27b8890a52a7e4afe3d0c57c4a151b72adaea628eef5889037e8d83a", size = 254636, upload-time = "2026-12-02T20:39:26.135Z" },
 ]
 
 [package.optional-dependencies]
@@ -4013,7 +4013,7 @@ wheels = [
 
 [[package]]
 name = "opik"
-version = "2.3.0"
+version = "2.3.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3-stubs", extra = ["bedrock-runtime"] },
@@ -4037,9 +4037,9 @@ dependencies = [
     { name = "uuid6" },
     { name = "watchfiles" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b9/99/e39fc9b66f99faf0643debb9a947edaa3337961a74975ed7b3a1e3209291/opik-2.3.0.tar.gz", hash = "sha256:a9e564595714fcb896d9eeffce344353bccd22eeaeb7b7c2579cc97cb74a3c0f", size = 1454904, upload-time = "2026-11-24T07:34:52.675Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/df/cd/7bfc3c09f2478565472af96c19d744b079d51f86a43965dfb1c1896be9dd/opik-2.3.4.tar.gz", hash = "sha256:0df1b4ef9a6b62c0da36df5e9a61c4834d8949380a3d0620c3c1b7658e1692de", size = 1465025, upload-time = "2026-11-25T15:26:10.176Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/66/d194c004fe30ea8aca86121c631d861213f35431fdbacdcdfeebc62b9fd8/opik-2.3.0-py3-none-any.whl", hash = "sha256:c09240451959a9f826631de54a28f32bdb9c0774a9908efcd62f00dfe05950ee", size = 2227441, upload-time = "2026-11-24T07:34:50.748Z" },
+    { url = "https://files.pythonhosted.org/packages/82/3c/1245c42402e527f9af24af869e73ec4d8cec1c0f0265ffefdd1c20e5c187/opik-2.3.4-py3-none-any.whl", hash = "sha256:ea5c8894c019aa7210acc403e57fa00a16013466f027418b3103d035942c5243", size = 2248092, upload-time = "2026-11-25T15:26:07.874Z" },
 ]
 
 [[package]]
