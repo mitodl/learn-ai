@@ -41,6 +41,8 @@ AI_ANONYMOUS_USER = "anonymous"
 AI_THREAD_COOKIE_KEY = "ai_thread_auth"
 AI_THREADS_ANONYMOUS_COOKIE_KEY = "ai_threads_anon"
 AI_SESSION_COOKIE_KEY = "ai_odl_unique_id"
+# Salt for signing thread cookies, so the signature is valid for nothing else
+AI_THREAD_COOKIE_SALT = "ai_chatbots.thread"
 AZURE_MODEL_PREFIX = "azure/"
 # The application, as ol-llm and Opik name it.
 APP_NAME = "learn-ai"
