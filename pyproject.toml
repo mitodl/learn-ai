@@ -138,6 +138,9 @@ build-backend = "uv_build"
 [tool.ruff]
 target-version = "py311"
 line-length = 88
+# Vendored AskTIM tutor engine - a faithful copy kept byte-identical to its
+# canonical upstream; linting/formatting it here would drift the vendored copy.
+extend-exclude = ["asktim_engine"]
 lint.select = [
     "A",  # flake8-builtins
     # "AIR",  # Airflow

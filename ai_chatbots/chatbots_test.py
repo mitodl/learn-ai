@@ -92,6 +92,7 @@ from ai_chatbots.factories import (
     SystemMessageFactory,
     ToolMessageFactory,
 )
+from ai_chatbots.learn_api import LearnError, SearchResult
 from ai_chatbots.models import (
     DjangoCheckpoint,
     TutorBotOutput,
@@ -1757,6 +1758,134 @@ async def test_tutor_get_completion(posthog_settings, mocker, variant):
     assert history.thread_id == thread_id
     assert history.chat_json == expected_chat_json
     assert history.edx_module_id == (edx_module_id or "")
+
+
+# Prompt rendering of class_material is covered by the vendored
+# asktim_engine/tests/test_engine.py; these tests assert only on the call args
+# TutorBot passes to the (mocked) engines.
+ASKTIM_USER_MSG = "what should i try next?"
+ASKTIM_MATERIAL = [{"chunk_content": "Slide text", "content_title": "Lecture 1"}]
+
+
+async def _run_canvas_tutor(mocker, settings, *, engine, search):
+    """Run TutorBot.get_completion (canvas) with both engines mocked"""
+    settings.AI_TUTOR_ENGINE = engine
+    final = [
+        "values",
+        {"messages": [AIMessage(content="Think about the problem. ")]},
+    ]
+    chunk = [
+        "messages",
+        [AIMessageChunkFactory.create(content="Think about the problem. ")],
+        {"langgraph_node": "agent"},
+    ]
+
+    def _output():
+        return (MockAsyncIterator([chunk, final]), [[Intent.P_HYPOTHESIS]], [])
+
+    mock_asktim = mocker.patch(
+        "ai_chatbots.chatbots.asktim_message_tutor", return_value=_output()
+    )
+    mock_stock = mocker.patch(
+        "ai_chatbots.chatbots.message_tutor", return_value=_output()
+    )
+    mocker.patch(
+        "ai_chatbots.chatbots.get_canvas_problem_set",
+        new_callable=AsyncMock,
+        return_value="problem_set",
+    )
+    mock_search = mocker.patch(
+        "ai_chatbots.chatbots.learn_api.search_content_files",
+        new_callable=AsyncMock,
+    )
+    if isinstance(search, Exception):
+        mock_search.side_effect = search
+    else:
+        mock_search.return_value = SearchResult(search, "http://x", {})
+    mocker.patch.object(TutorBot, "get_latest_history", return_value=None)
+    thread_id = "87654321-4321-8765-cba9-987654321def"
+    checkpointer = await AsyncDjangoSaver.create_with_session(
+        thread_id=thread_id,
+        message=ASKTIM_USER_MSG,
+        user=None,
+        dj_session_key="anonymous",
+        agent=TutorBotHttpConsumer.ROOM_NAME,
+        object_id=None,
+    )
+    chatbot = await sync_to_async(TutorBot)(
+        "anonymous",
+        checkpointer=checkpointer,
+        problem_set_title="Problem Set Title",
+        run_readable_id="Run Readable ID",
+        thread_id=thread_id,
+    )
+    results = ""
+    async for chunk_text in chatbot.get_completion(ASKTIM_USER_MSG):
+        results += str(chunk_text)
+    return results, mock_asktim, mock_stock, mock_search
+
+
+@pytest.mark.asyncio
+async def test_tutor_asktim_engine_call_args(posthog_settings, mocker, settings):
+    """AI_TUTOR_ENGINE=asktim routes to the vendored engine with the right args"""
+    results, mock_asktim, mock_stock, mock_search = await _run_canvas_tutor(
+        mocker,
+        settings,
+        engine="asktim",
+        search=ASKTIM_MATERIAL,
+    )
+    mock_stock.assert_not_called()
+    mock_asktim.assert_called_once()
+    args = mock_asktim.call_args.args
+    kwargs = mock_asktim.call_args.kwargs
+    # latest message is not dropped: it is the last chat_history element
+    chat_history = args[4]
+    assert isinstance(chat_history[-1], HumanMessage)
+    assert chat_history[-1].content == ASKTIM_USER_MSG
+    # exercise and variant reach the engine
+    assert args[1] == "problem_set"
+    assert kwargs["variant"] == "canvas"
+    # class material passes through; the vendored engine has no prompt_overrides
+    assert kwargs["class_material"] == ASKTIM_MATERIAL
+    assert "prompt_overrides" not in kwargs
+    mock_search.assert_awaited_once_with(ASKTIM_USER_MSG, "Run Readable ID")
+    assert "Think about the problem. " in results
+
+
+@pytest.mark.parametrize("search", [LearnError("boom"), []])
+@pytest.mark.asyncio
+async def test_tutor_asktim_failed_or_empty_search(
+    posthog_settings, mocker, settings, search
+):
+    """A failed or empty class-material search still yields a full response"""
+    results, mock_asktim, _, _ = await _run_canvas_tutor(
+        mocker, settings, engine="asktim", search=search
+    )
+    assert mock_asktim.call_args.kwargs["class_material"] == []
+    assert "Think about the problem. " in results
+    assert _metadata_of(results)["thread_id"] == "87654321-4321-8765-cba9-987654321def"
+
+
+@pytest.mark.parametrize("engine", [None, "something-else"])
+@pytest.mark.asyncio
+async def test_tutor_non_asktim_engine_uses_stock(
+    posthog_settings, mocker, settings, engine
+):
+    """The default and any unknown engine value take the stock open_learning path"""
+    if engine is None:
+        # leave AI_TUTOR_ENGINE at its default
+        engine = settings.AI_TUTOR_ENGINE
+        assert engine == "open_learning"
+    results, mock_asktim, mock_stock, mock_search = await _run_canvas_tutor(
+        mocker, settings, engine=engine, search=ASKTIM_MATERIAL
+    )
+    mock_asktim.assert_not_called()
+    mock_search.assert_not_called()
+    mock_stock.assert_called_once()
+    assert "prompt_overrides" in mock_stock.call_args.kwargs
+    assert mock_stock.call_args.kwargs["prompt_overrides"] is None
+    assert "class_material" not in mock_stock.call_args.kwargs
+    assert "Think about the problem. " in results
 
 
 @pytest.mark.asyncio

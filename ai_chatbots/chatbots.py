@@ -85,6 +85,7 @@ from ai_chatbots.zendesk import (
     file_support_ticket,
     max_filing_seconds,
 )
+from asktim_engine import message_tutor as asktim_message_tutor
 
 log = logging.getLogger(__name__)
 
@@ -866,23 +867,43 @@ class TutorBot(BaseChatbot):
                 # Set on the model, not the graph: message_tutor builds and runs
                 # its own graph.
                 self.llm.callbacks = [*posthog_callbacks, *chat.callbacks]
-                (
-                    generator,
-                    new_intent_history,
-                    new_assessment_history,
-                ) = await asyncio.to_thread(
-                    message_tutor,
-                    self.problem,
-                    self.problem_set,
-                    self.llm,
-                    [HumanMessage(content=message, id=message_id)],
-                    chat_history,
-                    assessment_history,
-                    intent_history,
-                    tools=tutor_tools,
-                    variant=self.variant,
-                    prompt_overrides=self.prompt_overrides,
-                )
+                if settings.AI_TUTOR_ENGINE == "asktim":
+                    class_material = await self.search_class_material(message)
+                    (
+                        generator,
+                        new_intent_history,
+                        new_assessment_history,
+                    ) = await asyncio.to_thread(
+                        asktim_message_tutor,
+                        self.problem,
+                        self.problem_set,
+                        self.llm,
+                        [HumanMessage(content=message, id=message_id)],
+                        chat_history,
+                        assessment_history,
+                        intent_history,
+                        tools=tutor_tools,
+                        variant=self.variant,
+                        class_material=class_material,
+                    )
+                else:
+                    (
+                        generator,
+                        new_intent_history,
+                        new_assessment_history,
+                    ) = await asyncio.to_thread(
+                        message_tutor,
+                        self.problem,
+                        self.problem_set,
+                        self.llm,
+                        [HumanMessage(content=message, id=message_id)],
+                        chat_history,
+                        assessment_history,
+                        intent_history,
+                        tools=tutor_tools,
+                        variant=self.variant,
+                        prompt_overrides=self.prompt_overrides,
+                    )
 
                 async with aclosing(generator) as stream:
                     async for chunk in stream:
@@ -924,6 +945,16 @@ class TutorBot(BaseChatbot):
         except Exception:
             yield '<!-- {"error":{"message":"An error occurred, please try again"}} -->'
             log.exception("Error running AI agent")
+
+    async def search_class_material(self, message: str) -> list[dict]:
+        """Fetch class-material chunks to ground the asktim tutor's answer"""
+        if not self.run_readable_id:
+            return []
+        try:
+            result = await learn_api.search_content_files(message, self.run_readable_id)
+        except learn_api.LearnError:
+            return []
+        return result.results
 
     async def load_problem_data(self) -> None:
         """Fetch problem content if it has not already been loaded."""

@@ -141,6 +141,19 @@ class TestSettings(TestCase):
             self.reload_settings()
             assert os.environ["OPIK_SENTRY_ENABLE"] == "true"
 
+    def test_ai_tutor_engine_defaults_to_open_learning(self):
+        """AI_TUTOR_ENGINE is open_learning unless explicitly overridden."""
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AI_TUTOR_ENGINE", None)
+            settings_vars = self.reload_settings()
+        assert settings_vars["AI_TUTOR_ENGINE"] == "open_learning"
+
+    def test_ai_tutor_engine_env_override(self):
+        """AI_TUTOR_ENGINE can be switched to asktim via the environment."""
+        with mock.patch.dict(os.environ, {"AI_TUTOR_ENGINE": "asktim"}):
+            settings_vars = self.reload_settings()
+        assert settings_vars["AI_TUTOR_ENGINE"] == "asktim"
+
     def test_opik_analytics_disabled_by_default(self):
         """OPIK_ANALYTICS_ENABLE defaults to false so the Opik SDK doesn't send
         usage events to Comet's stats collector.
