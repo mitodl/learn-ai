@@ -299,7 +299,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         clear_history: bool | None = False,
         thread_id: str | None = None,
         object_id: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """
         Extract and update separate cookie values for logged in vs anonymous users.
         Each chatbot should have its own thread_id cookies.
@@ -375,7 +375,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
 
     async def prepare_response(
         self, serializer: ChatRequestSerializer, object_id_field: str | None = None
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Prepare consumer for the API response"""
         if object_id_field:
             object_id = f"{serializer.validated_data.get(object_id_field, '')}"
@@ -713,7 +713,7 @@ class SyllabusBotHttpConsumer(BaseBotHttpConsumer):
         self,
         serializer: SyllabusChatRequestSerializer,
         object_id_field: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Set the course id as the default object id field"""
         object_id_field = object_id_field or "course_id"
         return super().prepare_response(serializer, object_id_field=object_id_field)
@@ -817,7 +817,7 @@ class TutorBotHttpConsumer(BaseBotHttpConsumer):
         self,
         serializer: TutorChatRequestSerializer,
         object_id_field: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Set the edx_module_id as the default object id field"""
         object_id_field = object_id_field or "edx_module_id"
         return super().prepare_response(serializer, object_id_field=object_id_field)
@@ -875,7 +875,7 @@ class CanvasTutorBotHttpConsumer(BaseBotHttpConsumer):
         self,
         serializer: TutorChatRequestSerializer,
         object_id_field: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Set the edx_module_id as the default object id field"""
         object_id_field = "object_id"
         return super().prepare_response(serializer, object_id_field=object_id_field)
@@ -958,7 +958,7 @@ class VideoGPTBotHttpConsumer(BaseBotHttpConsumer):
         self,
         serializer: VideoGPTRequestSerializer,
         object_id_field: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Set the problem code as the default object id field"""
         object_id_field = object_id_field or "transcript_asset_id"
         return super().prepare_response(serializer, object_id_field=object_id_field)

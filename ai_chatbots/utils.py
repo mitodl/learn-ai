@@ -177,7 +177,8 @@ def parse_thread_cookie(value: str | None) -> ThreadCookie | None:
         return None
     # Thread ids are hex, so the first '|' ends one; object ids may hold more
     thread_id, _, object_id = decoded.partition("|")
-    if not thread_id:
+    # Postgres rejects a NUL in the thread lookup, which would fail every message
+    if not thread_id or "\x00" in thread_id:
         return None
     return ThreadCookie(thread_id=thread_id, object_id=object_id, signed=signed)
 

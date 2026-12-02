@@ -1034,7 +1034,13 @@ async def test_assign_thread_cookie_object_id_with_a_separator(syllabus_consumer
 
 @pytest.mark.parametrize(
     "cookie_value",
-    ["!!not-base64!!", "abc:def", urlsafe_base64_encode(b"\xff\xfe")],
+    [
+        "!!not-base64!!",
+        "abc:def",
+        urlsafe_base64_encode(b"\xff\xfe"),
+        # Postgres can't store or look up a NUL
+        urlsafe_base64_encode(b"abc\x00def"),
+    ],
 )
 async def test_unreadable_thread_cookie_starts_a_new_thread(
     mock_http_consumer_send, syllabus_consumer, cookie_value

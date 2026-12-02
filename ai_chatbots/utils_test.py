@@ -67,6 +67,8 @@ def test_parse_thread_cookie_never_unsigns_a_legacy_value(mocker):
         urlsafe_base64_encode(b"\xff\xfe"),
         # No thread id
         urlsafe_base64_encode(b"|1000"),
+        # A NUL, which Postgres rejects in a lookup
+        urlsafe_base64_encode(b"abc\x00def|1000"),
         # Base64 decoding skips these, so the value would read as "abc"
         "YWJj\r\n",
         "YWJj;Path=/",
