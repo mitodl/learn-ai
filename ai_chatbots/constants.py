@@ -122,6 +122,14 @@ ZENDESK_DEVICE_DESKTOP_TAG = "tim_device_desktop"
 # nobody has proved belongs to whoever typed it.
 ZENDESK_UNVERIFIED_SUBJECT = "Support request from MIT Open Learning"
 
+# Ticket routing configuration, as edited in the admin. Provisional limits until
+# the Azure decision-model probe measures the real option and token limits.
+TICKET_ROUTING_MAX_OPTIONS = 10
+TICKET_ROUTING_MAX_MEANING_LENGTH = 200
+# Bump the suffix when the cached shape changes, so a deploy never unpickles
+# an old one.
+TICKET_ROUTING_CACHE_KEY = "support_ticket_routing_config_v1"
+
 # Zendesk help center category ids, as listed by the public category endpoint:
 #   curl -sL https://support.learn.mit.edu/api/v2/help_center/categories.json
 #     41249004008859  About MIT Learn

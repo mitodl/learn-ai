@@ -4,6 +4,7 @@ import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from asgiref.sync import sync_to_async
 
 from ai_chatbots import utils
 from ai_chatbots.checkpointers import AsyncDjangoSaver
+from ai_chatbots.constants import TICKET_ROUTING_CACHE_KEY
 from ai_chatbots.factories import (
     HumanMessageFactory,
     SyllabusAgentStateFactory,
@@ -20,7 +22,14 @@ from ai_chatbots.factories import (
     ToolMessageFactory,
     VideoGPTAgentStateFactory,
 )
-from ai_chatbots.models import SupportWidgetText
+from ai_chatbots.models import (
+    SupportRoutingRule,
+    SupportTeam,
+    SupportTicketSubtype,
+    SupportTicketType,
+    SupportWidgetText,
+)
+from ai_chatbots.utils import get_django_cache
 from main.factories import UserFactory
 
 
@@ -323,7 +332,8 @@ def fake_decision_model():
     """
     Return a context manager in which every ol-llm model call is answered by a
     real PydanticAI decision model whose server is faked: each of ``choices`` is
-    picked at 0.9, each of ``yes`` answered with that probability of yes, and
+    picked at 0.9, each of ``yes`` answered with that probability of yes (each
+    only when a request asks it), and
     any other ``status`` fails the request. It yields the list the request
     bodies are collected in. Entered in the test, since the override is a
     context variable.
@@ -344,10 +354,15 @@ def fake_decision_model():
             sent.append(body)
             if status != 200:  # noqa: PLR2004
                 return httpx2.Response(status)
+            asked = body["questions"]
             answers = {
-                name: {"type": "noul", "noul": p} for name, p in (yes or {}).items()
+                name: {"type": "noul", "noul": p}
+                for name, p in (yes or {}).items()
+                if name in asked
             }
             for name, pick in (choices or {}).items():
+                if name not in asked:
+                    continue
                 options = list(body["questions"][name]["criteria"])
                 rest = 0.1 / (len(options) - 1)
                 answers[name] = {
@@ -376,3 +391,35 @@ def fake_decision_model():
             yield sent
 
     return _fake_decision_model
+
+
+@pytest.fixture(autouse=True)
+def _clear_ticket_routing_cache():
+    """Drop cached routing config: a test's rows roll back without a save."""
+    get_django_cache().delete(TICKET_ROUTING_CACHE_KEY)
+
+
+@pytest.fixture
+def routing_rows():
+    """
+    Replace the routing configuration with one type, one subtype, two teams and
+    a catch-all rule. Transactional tests elsewhere flush the tables, so tests
+    can't rely on the seeded rows.
+    """
+    for model in (
+        SupportRoutingRule,
+        SupportTicketSubtype,
+        SupportTicketType,
+        SupportTeam,
+    ):
+        model.objects.all().delete()
+    bug = SupportTicketType.objects.create(key="bug", label="Bug", meaning="Broken")
+    video = SupportTicketSubtype.objects.create(
+        type=bug, key="video", label="Video", meaning="A video won't play"
+    )
+    triage = SupportTeam.objects.create(key="general_triage", label="General triage")
+    web = SupportTeam.objects.create(key="web", label="Web", zendesk_group_id=123)
+    catch_all = SupportRoutingRule.objects.create(order=100, team=triage)
+    return SimpleNamespace(
+        bug=bug, video=video, triage=triage, web=web, catch_all=catch_all
+    )

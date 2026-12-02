@@ -26,6 +26,7 @@ from ai_chatbots.constants import (
     ZENDESK_UNVERIFIED_REQUESTER_NOTE,
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
 )
+from ai_chatbots.ticket_routing import Routing
 from ai_chatbots.utils import get_django_cache
 from ai_chatbots.zendesk import (
     MAX_USER_AGENT_LENGTH,
@@ -1115,19 +1116,34 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
     )
     route = mocker.patch(
         "ai_chatbots.zendesk.route_ticket",
-        mocker.AsyncMock(return_value=(["tim_type_bug"], "urgent")),
+        mocker.AsyncMock(
+            return_value=Routing(
+                tags=["tim_type_bug", "tim_subtype_video"],
+                priority="urgent",
+                group_id=123,
+                type="bug",
+                type_value="technical_issue",
+                subtype="video",
+            )
+        ),
     )
+    zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
+    zendesk_ticket_settings.AI_ZENDESK_SUBTYPE_FIELD_ID = 702
     await file_support_ticket(**_ticket_args(name="Ada", username="ada"))
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert "tim_type_bug" in ticket["tags"]
+    assert {"tim_type_bug", "tim_subtype_video"} <= set(ticket["tags"])
     assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
     assert ticket["priority"] == "urgent"
+    assert ticket["group_id"] == 123
+    # The dropdown takes the option's value, not our key.
+    assert {"id": 701, "value": "technical_issue"} in ticket["custom_fields"]
+    assert {"id": 702, "value": "video"} in ticket["custom_fields"]
     route.assert_awaited_once_with(
         "The week 3 video just spins.", name="Ada", username="ada"
     )
 
 
-async def test_file_support_ticket_omits_priority_when_routing_gives_none(
+async def test_file_support_ticket_omits_routing_fields_when_routing_gives_none(
     zendesk_ticket_settings, mocker
 ):
     client = _mock_zendesk_client(
@@ -1135,12 +1151,15 @@ async def test_file_support_ticket_omits_priority_when_routing_gives_none(
     )
     mocker.patch(
         "ai_chatbots.zendesk.route_ticket",
-        mocker.AsyncMock(return_value=(["tim_unclassified"], None)),
+        mocker.AsyncMock(return_value=Routing(tags=["tim_unclassified"])),
     )
+    zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
     result = await file_support_ticket(**_ticket_args())
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
     assert result["reference"] == 7
     assert "priority" not in ticket
+    assert "group_id" not in ticket
+    assert all(field["id"] != 701 for field in ticket.get("custom_fields", []))
 
 
 def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
@@ -1203,3 +1222,21 @@ async def test_a_ticket_still_files_when_the_decision_model_is_down(
     assert "tim_unclassified" in ticket["tags"]
     assert not any(tag.startswith("tim_team_") for tag in ticket["tags"])
     assert "priority" not in ticket
+
+
+async def test_a_type_with_no_zendesk_value_leaves_the_type_field_off(
+    zendesk_ticket_settings, mocker
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    mocker.patch(
+        "ai_chatbots.zendesk.route_ticket",
+        mocker.AsyncMock(
+            return_value=Routing(tags=["tim_type_certificate"], type="certificate")
+        ),
+    )
+    zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
+    await file_support_ticket(**_ticket_args())
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert not [f for f in ticket.get("custom_fields", []) if f["id"] == 701]

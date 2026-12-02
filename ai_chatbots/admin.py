@@ -2,7 +2,15 @@
 
 from django.contrib import admin
 
-from ai_chatbots.models import LLMModel, SupportWidgetText, UserChatSession
+from ai_chatbots.models import (
+    LLMModel,
+    SupportRoutingRule,
+    SupportTeam,
+    SupportTicketSubtype,
+    SupportTicketType,
+    SupportWidgetText,
+    UserChatSession,
+)
 
 
 @admin.register(UserChatSession)
@@ -48,3 +56,63 @@ class SupportWidgetTextAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):  # noqa: ARG002
         return False
+
+
+class RoutingOptionAdmin(admin.ModelAdmin):
+    """
+    Keys end up in tags on filed tickets and rules point at them, so a key never
+    changes once saved, and an option is deactivated rather than deleted.
+    """
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = tuple(super().get_readonly_fields(request, obj))
+        return (*fields, "key") if obj else fields
+
+    def has_delete_permission(self, request, obj=None):  # noqa: ARG002
+        return False
+
+
+@admin.register(SupportTicketType)
+class SupportTicketTypeAdmin(RoutingOptionAdmin):
+    list_display = ("label", "key", "active", "order")
+    list_filter = ("active",)
+
+
+@admin.register(SupportTicketSubtype)
+class SupportTicketSubtypeAdmin(RoutingOptionAdmin):
+    list_display = ("label", "key", "type", "active", "order")
+    list_filter = ("active", "type")
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        return (*fields, "type") if obj else fields
+
+
+@admin.register(SupportTeam)
+class SupportTeamAdmin(RoutingOptionAdmin):
+    list_display = ("label", "key", "zendesk_group_id")
+
+
+@admin.register(SupportRoutingRule)
+class SupportRoutingRuleAdmin(admin.ModelAdmin):
+    """Tried in order; the first match picks the team."""
+
+    list_display = ("order", "type", "subtype", "team", "min_priority")
+    ordering = ("order", "id")
+
+    def get_actions(self, request):
+        # Bulk delete could remove the last catch-all.
+        actions = super().get_actions(request)
+        actions.pop("delete_selected", None)
+        return actions
+
+    def has_delete_permission(self, request, obj=None):
+        if (
+            obj
+            and obj.is_catch_all
+            and not SupportRoutingRule.objects.filter(type=None, subtype=None)
+            .exclude(pk=obj.pk)
+            .exists()
+        ):
+            return False
+        return super().has_delete_permission(request, obj)

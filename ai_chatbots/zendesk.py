@@ -26,7 +26,7 @@ from ai_chatbots.constants import (
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
     ZENDESK_UNVERIFIED_SUBJECT,
 )
-from ai_chatbots.ticket_routing import route_ticket
+from ai_chatbots.ticket_routing import Routing, route_ticket
 from ai_chatbots.utils import get_async_http_client, get_django_cache
 
 log = logging.getLogger(__name__)
@@ -180,7 +180,9 @@ async def _post_ticket(
     )
 
 
-def _custom_fields(page_url: str, name: str, username: str) -> list[dict]:
+def _custom_fields(
+    page_url: str, name: str, username: str, routing: Routing
+) -> list[dict]:
     """
     Pair each value with the field id configured for this Zendesk instance.
 
@@ -196,6 +198,8 @@ def _custom_fields(page_url: str, name: str, username: str) -> list[dict]:
             (settings.AI_ZENDESK_URL_FIELD_ID, page_url),
             (settings.AI_ZENDESK_NAME_FIELD_ID, name),
             (settings.AI_ZENDESK_USERNAME_FIELD_ID, username),
+            (settings.AI_ZENDESK_TYPE_FIELD_ID, routing.type_value),
+            (settings.AI_ZENDESK_SUBTYPE_FIELD_ID, routing.subtype),
         )
         if field_id and value
     ]
@@ -318,11 +322,9 @@ async def file_support_ticket(  # noqa: PLR0913
     if device_tag:
         tags.append(device_tag)
 
-    custom_fields = _custom_fields(page_url, name, username)
-    routing_tags, priority = await route_ticket(
-        description, name=name, username=username
-    )
-    tags.extend(routing_tags)
+    routing = await route_ticket(description, name=name, username=username)
+    tags.extend(routing.tags)
+    custom_fields = _custom_fields(page_url, name, username, routing)
 
     try:
         client = get_async_http_client()
@@ -337,7 +339,7 @@ async def file_support_ticket(  # noqa: PLR0913
         }
         if custom_fields:
             ticket_data["custom_fields"] = custom_fields
-        ticket_data.update({"priority": priority} if priority else {})
+        ticket_data.update(routing.ticket_fields())
         ticket_data.update(_brand_and_form())
         if thread_id:
             # Zendesk de-duplicates on the header; external_id is what lets a

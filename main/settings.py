@@ -797,6 +797,10 @@ AI_ZENDESK_USERNAME_FIELD_ID = get_int(name="AI_ZENDESK_USERNAME_FIELD_ID", defa
 # as the field ids: 0 leaves it off.
 AI_ZENDESK_BRAND_ID = get_int(name="AI_ZENDESK_BRAND_ID", default=0)
 AI_ZENDESK_TICKET_FORM_ID = get_int(name="AI_ZENDESK_TICKET_FORM_ID", default=0)
+# Custom fields for the routed type and subtype keys, minted per instance like the
+# field ids above.
+AI_ZENDESK_TYPE_FIELD_ID = get_int(name="AI_ZENDESK_TYPE_FIELD_ID", default=0)
+AI_ZENDESK_SUBTYPE_FIELD_ID = get_int(name="AI_ZENDESK_SUBTYPE_FIELD_ID", default=0)
 # The ol-llm decision model that tags and prioritises new support tickets, e.g.
 # azure-decision:Decision-1.1; "" leaves routing off.
 AI_TICKET_CLASSIFIER = get_string(name="AI_TICKET_CLASSIFIER", default="")
