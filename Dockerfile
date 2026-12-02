@@ -86,10 +86,9 @@ FROM runtime AS development
 RUN --mount=type=cache,target=/opt/uv-cache,uid=1000,gid=1000 \
     uv sync --frozen --no-install-project
 
-# ~/.azure is created so the named volume compose mounts over it is owned by
-# mitodl.
 COPY --from=azure-cli /opt/azure-cli /opt/azure-cli
 ENV PATH="${PATH}:/opt/azure-cli/bin"
+# So the named volume compose mounts over ~/.azure is owned by mitodl.
 USER root
 RUN install -d -o mitodl -g mitodl /home/mitodl/.azure
 USER mitodl
