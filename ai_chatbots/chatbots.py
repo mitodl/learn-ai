@@ -1887,15 +1887,10 @@ class SupportBot(TruncatingChatbot):
     # intake conversation to the model every turn.
     ANSWER_HISTORY_MESSAGES = 10
 
-    # A slow or failed reading falls back to the phrase lists, so it gets far less
-    # time than a model call the learner is waiting on. The policy timeout bounds
-    # each attempt, the Entra token fetch included; the deadline bounds the whole
-    # reading with its retries. A fetch the deadline cuts off finishes on its own
-    # thread.
+    # A slow or failed reading falls back to the phrase lists, so it gets one
+    # attempt and far less time than a model call the learner is waiting on.
+    # ol-llm bounds a decision attempt as a whole, the Entra token fetch included.
     DECISION_TIMEOUT_SECONDS = 3
-    DECISION_MAX_RETRIES = 1
-    DECISION_MAX_BACKOFF_SECONDS = 0.5
-    DECISION_DEADLINE_SECONDS = 4
 
     @classmethod
     def decision_use_case(cls) -> ol_llm.UseCase | None:
@@ -1913,8 +1908,7 @@ class SupportBot(TruncatingChatbot):
             profile="request",
             model=settings.AI_SUPPORT_DECISION_MODEL,
             timeout_seconds=cls.DECISION_TIMEOUT_SECONDS,
-            max_retries=cls.DECISION_MAX_RETRIES,
-            max_backoff_seconds=cls.DECISION_MAX_BACKOFF_SECONDS,
+            max_retries=0,
             policy_reason="the phrase lists read the reply when this call fails",
         )
 
@@ -1943,14 +1937,11 @@ class SupportBot(TruncatingChatbot):
         ):
             return None
         try:
-            result = await asyncio.wait_for(
-                ol_llm.complete(
-                    use_case,
-                    message,
-                    output_type=question,
-                    attribution=self.attribution,
-                ),
-                timeout=self.DECISION_DEADLINE_SECONDS,
+            result = await ol_llm.complete(
+                use_case,
+                message,
+                output_type=question,
+                attribution=self.attribution,
             )
             reply = result.output.reply
             # The option's own probability: each vendor computes `confidence`

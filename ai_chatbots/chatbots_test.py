@@ -6255,22 +6255,38 @@ async def test_an_unsure_or_failed_reading_leaves_the_reply_to_the_phrase_lists(
     assert SUPPORT_ANSWER_CLOSED not in reply
 
 
-@pytest.mark.usefixtures("decision_model")
-@pytest.mark.asyncio
-async def test_a_slow_reading_is_abandoned_at_the_deadline(mocker, mock_checkpointer):
-    async def stalls(*_args, **_kwargs):
-        await asyncio.sleep(5)
-
-    mocker.patch.object(ol_llm, "complete", stalls)
-    mocker.patch.object(SupportBot, "DECISION_DEADLINE_SECONDS", 0.01)
-    chatbot = await _answering_support_bot(
-        mocker, mock_checkpointer, ["first answer", "second answer"]
+def _system_one_model(answer) -> SystemOneModel:
+    """Return a decision model whose endpoint is the given httpx2 handler."""
+    return SystemOneModel(
+        "Decision-1.1",
+        provider=SystemOneProvider(
+            base_url="https://decision.test",
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
+        ),
     )
-    await _say(chatbot, "did my certificate come through?")
 
-    reply = await _say(chatbot, "thanks, that worked perfectly!")
 
-    assert "second answer" in reply
+@pytest.mark.usefixtures("decision_model")
+@pytest.mark.parametrize("failure", ["unavailable", "slow"])
+@pytest.mark.asyncio
+async def test_a_failed_reading_is_not_retried(mocker, mock_checkpointer, failure):
+    """One attempt, under ol-llm's own deadline, then the phrase lists."""
+    requests = []
+
+    async def answer(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if failure == "slow":
+            await asyncio.sleep(5)
+        return httpx2.Response(503)
+
+    mocker.patch.object(SupportBot, "DECISION_TIMEOUT_SECONDS", 0.05)
+    chatbot = await _answering_support_bot(mocker, mock_checkpointer, "")
+
+    with override_models(_system_one_model(answer)):
+        reading = await chatbot._read_the_reply(ReplyAfterAnAnswer, "some reply")  # noqa: SLF001
+
+    assert reading is None
+    assert len(requests) == 1
 
 
 @pytest.mark.usefixtures("decision_model")
@@ -6487,16 +6503,9 @@ async def test_a_reading_runs_through_a_real_decision_model(
             },
         )
 
-    model = SystemOneModel(
-        "Decision-1.1",
-        provider=SystemOneProvider(
-            base_url="https://decision.test",
-            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
-        ),
-    )
     chatbot = await _answering_support_bot(mocker, mock_checkpointer, "")
 
-    with override_models(model):
+    with override_models(_system_one_model(answer)):
         reading = await chatbot._read_the_reply(question, "some reply")  # noqa: SLF001
 
     assert reading == pick
