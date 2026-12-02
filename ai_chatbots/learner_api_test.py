@@ -16,6 +16,7 @@ from ai_chatbots.learner_api import (
     get_course_certificate,
     get_course_dates,
     get_enrollments,
+    get_profile,
     get_program_certificate,
     get_program_certificates,
     get_program_enrollments,
@@ -83,7 +84,7 @@ def signed_in_scope(mocker):
 
 @pytest.mark.parametrize(
     "operation",
-    [get_enrollments, get_program_enrollments, get_program_certificates],
+    [get_enrollments, get_program_enrollments, get_program_certificates, get_profile],
 )
 async def test_learn_calls_send_only_the_learn_session(
     requests_sent, signed_in_scope, operation
@@ -97,6 +98,15 @@ async def test_learn_calls_send_only_the_learn_session(
     assert (
         request.headers["Cookie"] == f"{LEARN_COOKIE}=learn-1; {LEARN_COOKIE}2=learn-2"
     )
+
+
+async def test_profile_reads_the_learners_own(requests_sent, signed_in_scope):
+    """The profile comes from MIT Learn's "me" route, never a named user."""
+    with forwarded_learner_session(signed_in_scope):
+        await get_profile()
+
+    (request,) = requests_sent
+    assert request.url.path == "/api/v0/profiles/me/"
 
 
 async def test_course_dates_send_only_the_edx_session(requests_sent, signed_in_scope):
