@@ -232,12 +232,17 @@ def memory_enabled(user, *, cached: bool = True) -> bool:
 
     cached=False asks PostHog rather than the flag cache, which can hold an
     answer for minutes after the flag changes. When PostHog can't answer, the
-    flag falls back to its settings default, as on every read.
+    flag is off unless settings.FEATURES turns it on: MITOL_FEATURES_DEFAULT must
+    not opt every learner in.
     """
     if not isinstance(user, get_user_model()) or not user.global_id:
         return False
     return is_enabled(
-        CHAT_MEMORY_FLAG, default=False, opt_unique_id=user.global_id, cached=cached
+        CHAT_MEMORY_FLAG,
+        default=False,
+        strict_default=True,
+        opt_unique_id=user.global_id,
+        cached=cached,
     )
 
 

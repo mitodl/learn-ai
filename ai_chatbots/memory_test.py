@@ -24,6 +24,7 @@ from ai_chatbots.memory import (
     open_learner_notes,
     session_token,
 )
+from main import features
 
 pytestmark = pytest.mark.django_db
 
@@ -402,6 +403,19 @@ async def test_remember_when_the_lock_expired(
     assert stored[ABOUT_KEY] == "new"
     assert "lock expired" in caplog.text
     assert "not revised" not in caplog.text
+
+
+async def test_memory_stays_off_without_a_flag_value(
+    mocker, settings, learn_ai_memory, async_user
+):
+    """With no PostHog answer, CHAT_MEMORY is off even where flags default on."""
+    mocker.patch("ai_chatbots.memory.is_enabled", features.is_enabled)
+    settings.MITOL_FEATURES_DEFAULT = True
+    settings.POSTHOG_PROJECT_API_KEY = None
+    settings.FEATURES = {}
+
+    assert not await sync_to_async(memory.memory_enabled)(async_user)
+    assert await open_notes(async_user) is None
 
 
 async def test_flag_lookup_failure(mocker, learn_ai_memory, async_user):
