@@ -12,6 +12,7 @@ from django.test import RequestFactory
 from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
+from freezegun import freeze_time
 from rest_framework import status
 from rest_framework.exceptions import ErrorDetail
 from rest_framework.test import APIClient
@@ -27,6 +28,7 @@ from ai_chatbots.factories import (
 from ai_chatbots.models import ChatResponseRating, LLMModel, SupportWidgetText
 from ai_chatbots.prompts import CHATBOT_PROMPT_MAPPING, parse_prompt
 from ai_chatbots.serializers import ChatMessageSerializer, UserChatSessionSerializer
+from ai_chatbots.utils import encode_thread_cookie
 from ai_chatbots.views import get_transcript_block_id
 from main.factories import UserFactory
 from main.middleware.configs import cors_middleware
@@ -236,10 +238,10 @@ def test_rate_agent_message_anon_success(client, test_anonymous_session, has_obj
     if has_object_id:
         test_anonymous_session.session.object_id = uuid4().hex
         test_anonymous_session.session.save()
-    cookie_value = urlsafe_base64_encode(
-        force_bytes(
-            f"{test_anonymous_session.session.thread_id}{f'|{test_anonymous_session.session.object_id}' if test_anonymous_session.session.object_id else ''}"
-        )
+    cookie_value = encode_thread_cookie(
+        test_anonymous_session.session.thread_id,
+        test_anonymous_session.session.object_id or "",
+        sign=True,
     )
     response = client.post(
         f"/api/v0/chat_sessions/{test_anonymous_session.session.thread_id}/messages/{test_anonymous_session.messages[2].id}/rate/",
@@ -257,6 +259,44 @@ def test_rate_agent_message_anon_success(client, test_anonymous_session, has_obj
     )
     assert rating.rating == "dislike"
     assert rating.rating_reason == "Partially inaccurate"
+
+
+def forged_thread_cookie(thread_id):
+    """Build a cookie for thread_id carrying another thread's signature."""
+    _, signature = encode_thread_cookie(uuid4().hex, "", sign=True).split(":", 1)
+    return f"{encode_thread_cookie(thread_id, '', sign=False)}:{signature}"
+
+
+@pytest.mark.parametrize("case", ["unsigned", "forged", "expired", "other_thread"])
+def test_rate_agent_message_anon_403_without_its_signed_cookie(
+    client, settings, test_anonymous_session, case
+):
+    """
+    Anyone can build an unsigned cookie for a thread id, so an anonymous rating
+    needs the cookie learn-ai signed for that thread.
+    """
+    session = test_anonymous_session.session
+    message = test_anonymous_session.messages[2]
+    settings.AI_CHATBOTS_COOKIE_MAX_AGE = 60
+    with freeze_time("2026-12-01 12:00:00"):
+        cookie_value = {
+            "unsigned": encode_thread_cookie(session.thread_id, "", sign=False),
+            "forged": forged_thread_cookie(session.thread_id),
+            "expired": encode_thread_cookie(session.thread_id, "", sign=True),
+            "other_thread": encode_thread_cookie(uuid4().hex, "", sign=True),
+        }[case]
+    with freeze_time(
+        "2026-12-01 12:00:30" if case != "expired" else "2026-12-01 12:01:01"
+    ):
+        response = client.post(
+            f"/api/v0/chat_sessions/{session.thread_id}/messages/{message.id}/rate/",
+            data={"rating": "dislike"},
+            content_type="application/json",
+            HTTP_COOKIE=f"{session.agent}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}={cookie_value}",
+        )
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert not ChatResponseRating.objects.filter(checkpoint=message).exists()
 
 
 def test_rate_agent_message_other_user_403_wrong_cookie(
