@@ -75,7 +75,7 @@ The `azure/` models (e.g. `azure/gpt-4o`, `azure/gpt-5.2`) authenticate with an 
 
    `AZURE_TOKEN_CREDENTIALS` sends `DefaultAzureCredential` straight to the CLI login instead of probing for a managed identity first.
 
-3. Start the stack and log in once. The login lives in the `azure_cli` volume, which `web` and `celery` share, so it survives container restarts. `docker compose down -v` deletes the volume and logs you out:
+3. Start the stack and log in once. The login lives in the `azure_cli` volume, which `web` and `celery` share, so it survives container restarts. To log out of both, run `docker compose exec web az logout` (`docker compose down -v` also deletes the database volume):
 
    ```
    docker compose up -d
