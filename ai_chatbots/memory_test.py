@@ -12,7 +12,11 @@ from pydantic import ValidationError
 from redis.exceptions import LockNotOwnedError
 
 from ai_chatbots import memory
-from ai_chatbots.chatbots import MemoryExtractionBot, MemoryGateBot
+from ai_chatbots.chatbots import (
+    MemoryAnswerMissingError,
+    MemoryExtractionBot,
+    MemoryGateBot,
+)
 from ai_chatbots.conftest import chat_completions_server
 from ai_chatbots.memory import (
     ABOUT_KEY,
@@ -313,9 +317,13 @@ def test_memory_use_cases():
 
 
 @pytest.fixture
-async def tool_call_provider(monkeypatch):
-    """Serve an OpenAI-compatible stream that answers with one tool call."""
+async def tool_call_provider(request, monkeypatch):
+    """
+    Serve an OpenAI-compatible stream that answers with one tool call, or with
+    text and no tool call when parametrized indirectly with "text".
+    """
     requests = []
+    text_only = getattr(request, "param", None) == "text"
 
     async def handle(request: web.Request) -> web.StreamResponse:
         body = await request.json()
@@ -323,10 +331,15 @@ async def tool_call_provider(monkeypatch):
         tool = body["tools"][0]["function"]["name"]
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
-        for delta in (
-            {"tool_calls": [_tool_call(tool, '{"durable": ')]},
-            {"tool_calls": [_tool_call(None, "true}")]},
-        ):
+        deltas = (
+            [{"content": "Nothing durable here."}]
+            if text_only
+            else [
+                {"tool_calls": [_tool_call(tool, '{"durable": ')]},
+                {"tool_calls": [_tool_call(None, "true}")]},
+            ]
+        )
+        for delta in deltas:
             chunk = {
                 "id": "chatcmpl-test",
                 "object": "chat.completion.chunk",
@@ -366,6 +379,16 @@ async def test_memory_bot_asks_for_structured_output(
     assert request["messages"][0] == {"role": "system", "content": "instructions"}
     assert request["messages"][1]["content"] == "the exchange"
     assert request["tool_choice"]["function"]["name"] == "GateDecision"
+
+
+@pytest.mark.parametrize("tool_call_provider", ["text"], indirect=True)
+async def test_memory_bot_without_a_tool_call(settings, tool_call_provider, async_user):
+    """A model that ignores the forced tool choice raises a named error."""
+    settings.AI_MEMORY_GATE_MODEL = "openai/gpt-4o-mini"
+    bot = await sync_to_async(MemoryGateBot)(async_user.global_id, thread_id="t1")
+    with pytest.raises(MemoryAnswerMissingError):
+        await bot.ask(GateDecision, "instructions", "the exchange")
+    assert len(tool_call_provider) == 1
 
 
 async def test_remember_keeps_a_section_another_turn_changed(

@@ -2547,6 +2547,10 @@ class SupportBot(TruncatingChatbot):
             yield chunk
 
 
+class MemoryAnswerMissingError(ValueError):
+    """The model answered without calling the tool it was made to call."""
+
+
 class LearnerMemoryBot(BaseChatbot):
     """
     One structured model call that maintains a learner's notes (ai_chatbots.memory).
@@ -2585,6 +2589,10 @@ class LearnerMemoryBot(BaseChatbot):
                 [SystemMessage(instructions), HumanMessage(prompt)],
                 config={"callbacks": [*chat.callbacks]},
             )
+            if answer is None:
+                # tool_choice forces the call, but a model can still answer in text.
+                msg = f"{self.USE_CASE_NAME} returned no {output_type.__name__}"
+                raise MemoryAnswerMissingError(msg)
             chat.record(answer.model_dump_json())
         return answer
 
