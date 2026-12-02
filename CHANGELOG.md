@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.2.1] - 2026-12-02
+
+### Changes
+
+- `ab4dff4` Update learn-ai default models (#181) by mrbertrand@gmail.com
+
 ## [2026.12.1.1] - 2026-12-01
 
 ### Changes

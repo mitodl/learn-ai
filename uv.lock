@@ -2807,7 +2807,7 @@ wheels = [
 
 [[package]]
 name = "learn-ai"
-version = "2026.12.1.1"
+version = "2026.12.2.1"
 source = { virtual = "." }
 default-groups = "all"
 dependencies = [
