@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -315,3 +316,63 @@ def support_widget_text():
     table, so tests can't rely on the migration's row.
     """
     return SupportWidgetText.objects.get_or_create(pk=1)[0]
+
+
+@pytest.fixture
+def fake_decision_model():
+    """
+    Return a context manager in which every ol-llm model call is answered by a
+    real PydanticAI decision model whose server is faked: each of ``choices`` is
+    picked at 0.9, each of ``yes`` answered with that probability of yes, and
+    any other ``status`` fails the request. It yields the list the request
+    bodies are collected in. Entered in the test, since the override is a
+    context variable.
+    """
+    # Imported here so that, without the pydantic-ai extra, only the tests
+    # using this fixture fail.
+    import httpx2
+    from ol_llm.testing import override_models
+    from pydantic_ai.models.system_one import SystemOneModel
+    from pydantic_ai.providers.system_one import SystemOneProvider
+
+    @contextmanager
+    def _fake_decision_model(*, choices=None, yes=None, status=200):
+        sent = []
+
+        def answer(request):
+            body = json.loads(request.content)
+            sent.append(body)
+            if status != 200:  # noqa: PLR2004
+                return httpx2.Response(status)
+            answers = {
+                name: {"type": "noul", "noul": p} for name, p in (yes or {}).items()
+            }
+            for name, pick in (choices or {}).items():
+                options = list(body["questions"][name]["criteria"])
+                rest = 0.1 / (len(options) - 1)
+                answers[name] = {
+                    "type": "choice",
+                    "choice": pick,
+                    "confidence": 0.85,
+                    "probabilities": {o: 0.9 if o == pick else rest for o in options},
+                }
+            return httpx2.Response(
+                200,
+                json={
+                    "model": "decision-1.1",
+                    "answers": answers,
+                    "usage": {"input_tokens": 40, "output_tokens": 0},
+                },
+            )
+
+        model = SystemOneModel(
+            "Decision-1.1",
+            provider=SystemOneProvider(
+                base_url="https://decision.test",
+                http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
+            ),
+        )
+        with override_models(model):
+            yield sent
+
+    return _fake_decision_model

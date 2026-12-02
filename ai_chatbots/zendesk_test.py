@@ -1105,3 +1105,101 @@ async def test_max_filing_seconds_covers_every_request_on_the_worst_path(
     spent = sum(call.kwargs["timeout"] for call in client.post.call_args_list)
     assert spent == zendesk_ticket_settings.REQUESTS_TIMEOUT * 4
     assert max_filing_seconds() >= spent
+
+
+async def test_file_support_ticket_adds_routing_tags_and_priority(
+    zendesk_ticket_settings, mocker
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    route = mocker.patch(
+        "ai_chatbots.zendesk.route_ticket",
+        mocker.AsyncMock(return_value=(["tim_type_bug"], "urgent")),
+    )
+    await file_support_ticket(**_ticket_args(name="Ada", username="ada"))
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert "tim_type_bug" in ticket["tags"]
+    assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
+    assert ticket["priority"] == "urgent"
+    route.assert_awaited_once_with(
+        "The week 3 video just spins.", name="Ada", username="ada"
+    )
+
+
+async def test_file_support_ticket_omits_priority_when_routing_gives_none(
+    zendesk_ticket_settings, mocker
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    mocker.patch(
+        "ai_chatbots.zendesk.route_ticket",
+        mocker.AsyncMock(return_value=(["tim_unclassified"], None)),
+    )
+    result = await file_support_ticket(**_ticket_args())
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert result["reference"] == 7
+    assert "priority" not in ticket
+
+
+def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
+    settings.AI_TICKET_CLASSIFIER = ""
+    off = max_filing_seconds()
+    settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
+    # Rounded up: the lock TTL built from this must outlast the classifier.
+    settings.AI_TICKET_CLASSIFIER_TIMEOUT = 4.5
+    assert max_filing_seconds() == off + 5
+
+
+@pytest.fixture
+def routing_on(settings):
+    settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
+    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
+
+
+@pytest.mark.usefixtures("routing_on")
+@pytest.mark.freeze_time("2026-12-02 15:00:00")
+async def test_a_filed_ticket_carries_what_the_decision_model_decided(
+    zendesk_ticket_settings, mocker, fake_decision_model
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    words = "Ada Lovelace here, ada@example.edu: the week 3 video just spins."
+
+    with fake_decision_model(
+        choices={"type": "bug"}, yes={"blocked": 0.95, "due_within_48h": 0.1}
+    ) as sent:
+        result = await file_support_ticket(
+            **_ticket_args(description=words, name="Ada Lovelace", username="ada")
+        )
+
+    assert result["reference"] == 7
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert {"tim_type_bug", "tim_team_learner_support"} <= set(ticket["tags"])
+    assert ticket["priority"] == "urgent"
+    # Support reads the learner's own words; only the model's copy is redacted.
+    assert words in ticket["comment"]["body"]
+    assert [body["state"] for body in sent] == [
+        "Today is Wednesday 2 December 2026.\n\n"
+        "[name] here, [email]: the week 3 video just spins."
+    ]
+
+
+@pytest.mark.usefixtures("routing_on")
+async def test_a_ticket_still_files_when_the_decision_model_is_down(
+    zendesk_ticket_settings, mocker, fake_decision_model
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    with fake_decision_model(status=503) as sent:
+        result = await file_support_ticket(**_ticket_args())
+
+    assert sent, "the model was never asked"
+    assert result["reference"] == 7
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert "tim_unclassified" in ticket["tags"]
+    assert not any(tag.startswith("tim_team_") for tag in ticket["tags"])
+    assert "priority" not in ticket

@@ -6,6 +6,7 @@ emit a tool call, so this returns a dict rather than tools.py's JSON string.
 """
 
 import logging
+import math
 from http import HTTPStatus
 from uuid import uuid4
 
@@ -25,6 +26,7 @@ from ai_chatbots.constants import (
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
     ZENDESK_UNVERIFIED_SUBJECT,
 )
+from ai_chatbots.ticket_routing import route_ticket
 from ai_chatbots.utils import get_async_http_client, get_django_cache
 
 log = logging.getLogger(__name__)
@@ -86,7 +88,10 @@ def max_filing_seconds() -> int:
     Longest a file_support_ticket call can run before every request has timed
     out. Read at call time so it tracks a changed REQUESTS_TIMEOUT.
     """
-    return settings.REQUESTS_TIMEOUT * HTTPX_TIMEOUT_PHASES * WORST_PATH_REQUESTS
+    budget = settings.REQUESTS_TIMEOUT * HTTPX_TIMEOUT_PHASES * WORST_PATH_REQUESTS
+    if settings.AI_TICKET_CLASSIFIER:
+        budget += math.ceil(settings.AI_TICKET_CLASSIFIER_TIMEOUT)
+    return budget
 
 
 def _outcome_is_unknown(exc: Exception) -> bool:
@@ -314,6 +319,10 @@ async def file_support_ticket(  # noqa: PLR0913
         tags.append(device_tag)
 
     custom_fields = _custom_fields(page_url, name, username)
+    routing_tags, priority = await route_ticket(
+        description, name=name, username=username
+    )
+    tags.extend(routing_tags)
 
     try:
         client = get_async_http_client()
@@ -328,6 +337,7 @@ async def file_support_ticket(  # noqa: PLR0913
         }
         if custom_fields:
             ticket_data["custom_fields"] = custom_fields
+        ticket_data.update({"priority": priority} if priority else {})
         ticket_data.update(_brand_and_form())
         if thread_id:
             # Zendesk de-duplicates on the header; external_id is what lets a
