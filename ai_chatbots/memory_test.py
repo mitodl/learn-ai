@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from aiohttp import web
@@ -18,14 +19,16 @@ from ai_chatbots.chatbots import (
     MemoryGateBot,
 )
 from ai_chatbots.conftest import chat_completions_server
+from ai_chatbots.learner_api import LearnerAPIError
 from ai_chatbots.memory import (
-    ABOUT_KEY,
-    INSTRUCTIONS_KEY,
+    BOT_INSTRUCTION,
+    STATED_PREFERENCE,
     TUTOR_RULES_WIN,
     GateDecision,
     MemoryRevision,
     fit_length,
     open_learner_notes,
+    profile_lines,
     session_token,
 )
 from main import features
@@ -33,6 +36,19 @@ from main import features
 pytestmark = pytest.mark.django_db
 
 TOKEN = "learner-session-token"  # noqa: S105 - the in-memory backend's learner id
+EARLIER = datetime(2026, 11, 1, tzinfo=UTC)
+ABOUT = (STATED_PREFERENCE, None)
+INSTRUCTIONS = (BOT_INSTRUCTION, None)
+# MIT Learn's api/v0/profiles/me/, trimmed to the fields that matter here
+PROFILE = {
+    "name": "Pat Learner",
+    "current_education": "Bachelor's degree",
+    "topic_interests": [{"id": 1, "name": "Data Science"}],
+    "goals": ["career-growth"],
+    "certificate_desired": "no",
+    "time_commitment": "5-to-10-hours",
+    "delivery": ["online", "hybrid"],
+}
 
 
 @pytest.fixture(autouse=True)
@@ -62,21 +78,38 @@ def learn_ai_memory(mocker, settings, store):
     return learn_ai
 
 
-@pytest.fixture
-async def seeded(learn_ai_memory, store):
-    """Seed mit-learn's profile notes and learn-ai's own notes for the learner."""
-    profile = await Memory(InMemoryBackend("mit-learn", store=store)).learner(
-        TOKEN, use_case="test"
+@pytest.fixture(autouse=True)
+def learn_profile(mocker):
+    """Serve the learner's MIT Learn profile from a stand-in for MIT Learn's API."""
+    mocker.patch(
+        "ai_chatbots.memory.learner_api.has_learner_session", return_value=True
     )
-    await profile.put("profile-current-education", "Education level: Bachelor's.")
-    await profile.put("profile-topic-interests", "Interested in: Data Science.")
-    await profile.put("profile-certificate-desired", "Wants a certificate: no.")
+    return mocker.patch(
+        "ai_chatbots.memory.learner_api.get_profile", return_value=dict(PROFILE)
+    )
+
+
+@pytest.fixture
+async def seeded(learn_ai_memory):
+    """Seed learn-ai's notes for the learner, said before this turn."""
     own = await learn_ai_memory.learner(TOKEN, use_case="test")
-    await own.put(ABOUT_KEY, "Working nurse")
-    await own.put(INSTRUCTIONS_KEY, "Plain English")
-    await own.put("instructions-recommendation", "Only advanced courses")
-    await own.put("instructions-syllabus", "Short answers")
+    await own.put(STATED_PREFERENCE, "Working nurse", event_time=EARLIER)
+    await own.put(BOT_INSTRUCTION, "Plain English", event_time=EARLIER)
+    await own.put(
+        BOT_INSTRUCTION,
+        "Only advanced courses",
+        event_time=EARLIER,
+        subject="recommendation",
+    )
+    await own.put(
+        BOT_INSTRUCTION, "Short answers", event_time=EARLIER, subject="syllabus"
+    )
     return own
+
+
+async def stored_notes(notes) -> dict[tuple[str, str | None], str]:
+    """Return learn-ai's stored notes by kind and subject."""
+    return {(note.kind, note.subject): note.text for note in await notes.list()}
 
 
 def scope_for(user, *, token=TOKEN):
@@ -135,25 +168,63 @@ async def test_context_for_the_recommendation_bot(seeded, async_user):
     context = notes.context
     assert context.startswith("# Learner context")
     for text in (
-        "Education level: Bachelor's.",
-        "Interested in: Data Science.",
+        "Education level: Bachelor's degree.",
+        "Interested in these topics: Data Science.",
+        "Learning goals: Career Growth.",
         "Wants a certificate: no.",
+        "Time available for learning: 5-10 hours/week.",
+        "Preferred learning formats: Hybrid, Online.",
         "Working nurse",
         "Plain English",
         "Only advanced courses",
     ):
         assert text in context
     assert "Short answers" not in context
+    assert "Pat" not in context
     assert TUTOR_RULES_WIN not in context
 
 
 async def test_context_for_other_bots(seeded, async_user):
     """Other bots see the education level only, and their own instructions."""
     context = (await open_notes(async_user, bot="syllabus")).context
-    assert "Education level: Bachelor's." in context
+    assert "Education level: Bachelor's degree." in context
     assert "Data Science" not in context
     assert "Short answers" in context
     assert "Only advanced courses" not in context
+
+
+def test_profile_lines_skip_empty_fields():
+    """Unanswered profile questions are left out, not shown empty."""
+    profile = {**PROFILE, "goals": [], "certificate_desired": "", "delivery": None}
+    lines = profile_lines("recommendation", profile)
+    assert not [line for line in lines if line.startswith(("Learning", "Wants"))]
+    assert "Education level: Bachelor's degree." in lines
+
+
+async def test_notes_without_a_learn_session(mocker, seeded, async_user):
+    """With no MIT Learn session, the bots get the notes and no profile."""
+    mocker.patch(
+        "ai_chatbots.memory.learner_api.has_learner_session", return_value=False
+    )
+    notes = await open_notes(async_user)
+    assert notes.profile == []
+    assert "Working nurse" in notes.context
+    assert "Education level" not in notes.context
+
+
+async def test_notes_when_the_profile_fails(mocker, learn_profile, seeded, async_user):
+    """A failed profile read keeps the notes; learner_api has logged it."""
+    learn_profile.side_effect = LearnerAPIError("get_profile failed")
+    notes = await open_notes(async_user)
+    assert notes.profile == []
+    assert "Working nurse" in notes.context
+
+
+async def test_profile_only_context(learn_ai_memory, async_user):
+    """A learner with a profile and no notes still gets the profile."""
+    context = (await open_notes(async_user, bot="syllabus")).context
+    assert context.startswith("# Learner context")
+    assert "Education level: Bachelor's degree." in context
 
 
 async def test_context_for_the_tutor(seeded, async_user):
@@ -161,8 +232,9 @@ async def test_context_for_the_tutor(seeded, async_user):
     assert (await open_notes(async_user, bot="tutor")).context.endswith(TUTOR_RULES_WIN)
 
 
-async def test_no_notes_no_context(learn_ai_memory, async_user):
-    """A learner with no notes gets no context block."""
+async def test_no_notes_no_context(learn_ai_memory, learn_profile, async_user):
+    """A learner with no notes and an empty profile gets no context block."""
+    learn_profile.return_value = {"name": "Pat Learner", "goals": []}
     assert (await open_notes(async_user)).context == ""
 
 
@@ -211,17 +283,38 @@ async def test_remember_writes_changed_notes(mocker, seeded, async_user):
         "Here are two courses <!-- {'metadata': 1} -->",
         ["earlier question"],
     )
-    stored = {note.key: note.text for note in await seeded.list()}
-    assert stored[ABOUT_KEY] == "Working nurse; wants a data science career"
-    assert stored[INSTRUCTIONS_KEY] == "Plain English"
-    assert "instructions-recommendation" not in stored
-    assert stored["instructions-syllabus"] == "Short answers"
+    stored = await stored_notes(seeded)
+    assert stored[ABOUT] == "Working nurse; wants a data science career"
+    assert stored[INSTRUCTIONS] == "Plain English"
+    assert (BOT_INSTRUCTION, "recommendation") not in stored
+    assert stored[BOT_INSTRUCTION, "syllabus"] == "Short answers"
     assert put.call_count == 1
+    assert put.call_args.kwargs["event_time"] == notes.said_at
     prompt = ask.prompts[0]
     assert "I want to move into data science" in prompt
     assert "earlier question" in prompt
-    assert "Education level: Bachelor's." in prompt
+    assert "Education level: Bachelor's degree." in prompt
     assert "metadata" not in prompt
+
+
+async def test_each_section_is_its_kind(mocker, learn_ai_memory, async_user):
+    """about, instructions and bot_instructions land as their kinds and subjects."""
+    answers(
+        mocker,
+        revision=MemoryRevision(
+            about="Working nurse",
+            instructions="Plain English",
+            bot_instructions="Brief",
+        ),
+    )
+    notes = await open_notes(async_user, bot="video-gpt")
+    await notes.remember("m", "r", [])
+    stored = await stored_notes(notes.notes)
+    assert stored == {
+        ABOUT: "Working nurse",
+        INSTRUCTIONS: "Plain English",
+        (BOT_INSTRUCTION, "video-gpt"): "Brief",
+    }
 
 
 async def test_remember_skips_when_the_gate_says_no(mocker, seeded, async_user):
@@ -230,8 +323,8 @@ async def test_remember_skips_when_the_gate_says_no(mocker, seeded, async_user):
     notes = await open_notes(async_user)
     await notes.remember("thanks!", "You're welcome", [])
     assert len(ask.prompts) == 1
-    stored = {note.key: note.text for note in await seeded.list()}
-    assert stored[ABOUT_KEY] == "Working nurse"
+    stored = await stored_notes(seeded)
+    assert stored[ABOUT] == "Working nurse"
 
 
 async def test_remember_keeps_a_section_over_the_limit(
@@ -246,8 +339,8 @@ async def test_remember_keeps_a_section_over_the_limit(
         ),
     )
     await (await open_notes(async_user)).remember("m", "r", [])
-    stored = {note.key: note.text for note in await seeded.list()}
-    assert stored[ABOUT_KEY] == "Working nurse"
+    stored = await stored_notes(seeded)
+    assert stored[ABOUT] == "Working nurse"
 
 
 async def test_remember_without_the_lock(mocker, redis_lock, seeded, async_user):
@@ -258,8 +351,8 @@ async def test_remember_without_the_lock(mocker, redis_lock, seeded, async_user)
     )
     redis_lock.acquire.return_value = False
     await (await open_notes(async_user)).remember("m", "r", [])
-    stored = {note.key: note.text for note in await seeded.list()}
-    assert stored[ABOUT_KEY] == "Working nurse"
+    stored = await stored_notes(seeded)
+    assert stored[ABOUT] == "Working nurse"
     redis_lock.release.assert_not_called()
 
 
@@ -272,8 +365,8 @@ async def test_remember_after_memory_is_turned_off(mocker, seeded, async_user):
     notes = await open_notes(async_user)
     mocker.patch("ai_chatbots.memory.is_enabled", return_value=False)
     await notes.remember("m", "r", [])
-    stored = {note.key: note.text for note in await seeded.list()}
-    assert stored[ABOUT_KEY] == "Working nurse"
+    stored = await stored_notes(seeded)
+    assert stored[ABOUT] == "Working nurse"
 
 
 async def test_remember_during_a_forget(mocker, seeded, async_user):
@@ -391,24 +484,42 @@ async def test_memory_bot_without_a_tool_call(settings, tool_call_provider, asyn
     assert len(tool_call_provider) == 1
 
 
-async def test_remember_keeps_a_section_another_turn_changed(
-    mocker, seeded, async_user
-):
-    """A section another turn rewrote since this request read it is left alone."""
+async def test_a_later_message_wins_over_a_slower_turn(mocker, seeded, async_user):
+    """A note from a later message stands when an earlier turn saves after it."""
     answers(
         mocker,
         revision=MemoryRevision(
             about="Working nurse; lives in Boston",
             instructions="Plain English; short answers",
-            bot_instructions="Only advanced courses",
+            bot_instructions="",
         ),
     )
     notes = await open_notes(async_user)
-    await seeded.put(ABOUT_KEY, "Working nurse; wants a data science career")
+    later = notes.said_at + timedelta(seconds=5)
+    await seeded.put(STATED_PREFERENCE, "Data scientist now", event_time=later)
+    await seeded.put(
+        BOT_INSTRUCTION, "Any level", event_time=later, subject="recommendation"
+    )
     await notes.remember("m", "r", [])
-    stored = {note.key: note.text for note in await seeded.list()}
-    assert stored[ABOUT_KEY] == "Working nurse; wants a data science career"
-    assert stored[INSTRUCTIONS_KEY] == "Plain English; short answers"
+    stored = await stored_notes(seeded)
+    assert stored[ABOUT] == "Data scientist now"
+    assert stored[INSTRUCTIONS] == "Plain English; short answers"
+    # The emptied section was said later, so it isn't deleted.
+    assert stored[BOT_INSTRUCTION, "recommendation"] == "Any level"
+
+
+async def test_an_emptied_section_is_deleted(mocker, seeded, async_user):
+    """A section the learner asked to drop is deleted when nothing newer is there."""
+    answers(
+        mocker,
+        revision=MemoryRevision(
+            about="Working nurse", instructions="", bot_instructions="Only advanced"
+        ),
+    )
+    await (await open_notes(async_user)).remember("m", "r", [])
+    stored = await stored_notes(seeded)
+    assert INSTRUCTIONS not in stored
+    assert stored[BOT_INSTRUCTION, "recommendation"] == "Only advanced"
 
 
 async def test_remember_when_the_lock_expired(
@@ -422,8 +533,8 @@ async def test_remember_when_the_lock_expired(
     redis_lock.release.side_effect = LockNotOwnedError("expired")
     with caplog.at_level(logging.WARNING):
         await (await open_notes(async_user)).remember("m", "r", [])
-    stored = {note.key: note.text for note in await seeded.list()}
-    assert stored[ABOUT_KEY] == "new"
+    stored = await stored_notes(seeded)
+    assert stored[ABOUT] == "new"
     assert "lock expired" in caplog.text
     assert "not revised" not in caplog.text
 
