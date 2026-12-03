@@ -45,6 +45,7 @@ CONFIG = RoutingConfig(
     groups={"mit_learn": 123},
     type_values={"technical_issue": "technical_issue", "refund": "refund"},
     low_priority=frozenset({"learner_feedback"}),
+    zendesk_types={"technical_issue": "incident"},
 )
 
 
@@ -165,6 +166,7 @@ async def test_route_ticket_tags_and_prioritises(mocker):
         group_id=123,
         type="technical_issue",
         type_value="technical_issue",
+        zendesk_type="incident",
     )
 
 
@@ -329,6 +331,7 @@ async def test_a_ticket_runs_through_a_real_decision_model(
         group_id=123,
         type="technical_issue",
         type_value="technical_issue",
+        zendesk_type="incident",
     )
     [body] = sent
     assert body["state"].endswith("\n\nMy exam page won't load, [name].")
@@ -485,11 +488,18 @@ def test_routing_starts_empty():
     assert load_routing_config() is None
 
 
-def test_low_priority_types_come_from_the_admin(routing_rows):
+def test_low_priority_and_zendesk_type_come_from_the_admin(routing_rows):
     SupportTicketType.objects.create(
-        key="learner_feedback", label="Learner Feedback", meaning="m", low_priority=True
+        key="learner_feedback",
+        label="Learner Feedback",
+        meaning="m",
+        low_priority=True,
+        zendesk_ticket_type="question",
     )
-    assert load_routing_config().low_priority == {"learner_feedback"}
+    config = load_routing_config()
+    assert config.low_priority == {"learner_feedback"}
+    # bug leaves Zendesk's Type unset.
+    assert config.zendesk_types == {"learner_feedback": "question"}
 
 
 def test_a_lone_subtype_is_not_asked(routing_rows):

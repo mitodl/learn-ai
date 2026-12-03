@@ -74,7 +74,15 @@ class RoutingOptionAdmin(admin.ModelAdmin):
 
 @admin.register(SupportTicketType)
 class SupportTicketTypeAdmin(RoutingOptionAdmin):
-    list_display = ("label", "key", "zendesk_value", "low_priority", "active", "order")
+    list_display = (
+        "label",
+        "key",
+        "zendesk_value",
+        "zendesk_ticket_type",
+        "low_priority",
+        "active",
+        "order",
+    )
     list_filter = ("active",)
 
 

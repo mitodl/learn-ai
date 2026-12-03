@@ -120,6 +120,21 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 (
+                    "zendesk_ticket_type",
+                    models.CharField(
+                        blank=True,
+                        choices=[
+                            ("", "Leave unset"),
+                            ("question", "Question"),
+                            ("incident", "Incident"),
+                            ("problem", "Problem"),
+                            ("task", "Task"),
+                        ],
+                        help_text="Zendesk's built-in Type field for these tickets.",
+                        max_length=10,
+                    ),
+                ),
+                (
                     "low_priority",
                     models.BooleanField(
                         default=False,

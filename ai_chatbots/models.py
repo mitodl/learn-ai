@@ -360,6 +360,19 @@ class SupportTicketType(RoutingConfigRow):
             "technical_issue. Blank leaves the field unset."
         ),
     )
+    ZENDESK_TICKET_TYPE_CHOICES = [
+        ("", "Leave unset"),
+        ("question", "Question"),
+        ("incident", "Incident"),
+        ("problem", "Problem"),
+        ("task", "Task"),
+    ]
+    zendesk_ticket_type = models.CharField(
+        max_length=10,
+        choices=ZENDESK_TICKET_TYPE_CHOICES,
+        blank=True,
+        help_text="Zendesk's built-in Type field for these tickets.",
+    )
     low_priority = models.BooleanField(
         default=False,
         help_text=(

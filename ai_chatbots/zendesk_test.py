@@ -1126,6 +1126,7 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
                 type="bug",
                 type_value="technical_issue",
                 subtype="video",
+                zendesk_type="incident",
             )
         ),
     )
@@ -1137,6 +1138,7 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
     assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
     assert ticket["priority"] == "urgent"
     assert ticket["group_id"] == 123
+    assert ticket["type"] == "incident"
     # The dropdown takes the option's value, not our key.
     assert {"id": 701, "value": "technical_issue"} in ticket["custom_fields"]
     assert {"id": 702, "value": "video"} in ticket["custom_fields"]
@@ -1161,6 +1163,7 @@ async def test_file_support_ticket_omits_routing_fields_when_routing_gives_none(
     assert result["reference"] == 7
     assert "priority" not in ticket
     assert "group_id" not in ticket
+    assert "type" not in ticket
     assert all(field["id"] != 701 for field in ticket.get("custom_fields", []))
 
 

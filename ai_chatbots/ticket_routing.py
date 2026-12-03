@@ -60,6 +60,8 @@ class RoutingConfig(NamedTuple):
     # leaves the field unset.
     type_values: dict[str, str]
     low_priority: frozenset[str] = frozenset()
+    # Each type's Zendesk built-in Type (question, incident...); left out = unset.
+    zendesk_types: dict[str, str] = {}
 
 
 class Routing(NamedTuple):
@@ -71,11 +73,17 @@ class Routing(NamedTuple):
     type: str | None = None
     type_value: str | None = None
     subtype: str | None = None
+    # Zendesk's built-in Type field.
+    zendesk_type: str | None = None
 
     def ticket_fields(self) -> dict:
         return {
             key: value
-            for key, value in (("priority", self.priority), ("group_id", self.group_id))
+            for key, value in (
+                ("priority", self.priority),
+                ("group_id", self.group_id),
+                ("type", self.zendesk_type),
+            )
             if value
         }
 
@@ -147,7 +155,14 @@ def _config_from_rows() -> RoutingConfig:
     )
     groups = {team.key: team.zendesk_group_id for team in SupportTeam.objects.all()}
     low_priority = frozenset(row.key for row in active_types if row.low_priority)
-    return RoutingConfig(types, subtypes, rules, groups, type_values, low_priority)
+    zendesk_types = {
+        row.key: row.zendesk_ticket_type
+        for row in active_types
+        if row.zendesk_ticket_type
+    }
+    return RoutingConfig(
+        types, subtypes, rules, groups, type_values, low_priority, zendesk_types
+    )
 
 
 def _usable(config: RoutingConfig) -> bool:
@@ -364,6 +379,7 @@ async def route_ticket(
         type=classification.type,
         type_value=config.type_values.get(classification.type),
         subtype=subtype,
+        zendesk_type=config.zendesk_types.get(classification.type),
     )
     log.info(
         "Ticket routed thread=%s %s subtype=%s team=%s priority=%s",
