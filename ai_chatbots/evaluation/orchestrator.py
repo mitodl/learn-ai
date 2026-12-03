@@ -589,7 +589,12 @@ class EvaluationOrchestrator:
     def _record_scores(
         self, bot_name: str, config: EvaluationConfig, experiment: SideExperiment
     ) -> None:
-        """Note each answer's scores, and every score the judge failed to give."""
+        """
+        Note each answer's scores, and every score the judge failed to give.
+
+        A score that is not applicable (ContextRelevance for an answer that
+        retrieved nothing) is neither a failure nor a score: its row says so.
+        """
         names = [m.name for m in _bot_metrics(config, bot_name)]
         for item in experiment.result.items:
             # Its answer failed to generate, which is already a failure
@@ -612,6 +617,7 @@ class EvaluationOrchestrator:
                     )
                     continue
                 failed = score.failed
+                measured = not (failed or score.not_applicable)
                 if failed:
                     self.failures.add(
                         bot_name,
@@ -619,7 +625,7 @@ class EvaluationOrchestrator:
                         detail=f"{name}: {score.reason or 'failed'}",
                         **where,
                     )
-                else:
+                elif measured:
                     record.setdefault("scores", {})[name] = score.value
                 self.score_rows.append(
                     {
@@ -629,13 +635,14 @@ class EvaluationOrchestrator:
                         "question": item.item["question"],
                         "case_id": case_id,
                         "metric": name,
-                        "score": None if failed else score.value,
-                        "success": not failed
+                        "score": score.value if measured else None,
+                        "success": measured
                         and meets_threshold(
                             config.metric_thresholds[name], score.value
                         ),
                         "reason": score.reason or "",
                         "error": (score.reason or "failed") if failed else None,
+                        "not_applicable": score.not_applicable,
                         "lower_is_better": config.metric_thresholds[name].better
                         == "lower",
                     }

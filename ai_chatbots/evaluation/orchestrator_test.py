@@ -25,6 +25,7 @@ from ai_chatbots.evaluation import base
 from ai_chatbots.evaluation import orchestrator as orchestration
 from ai_chatbots.evaluation.base import AnswerCase, EvaluationConfig, judge_input
 from ai_chatbots.evaluation.metrics import (
+    CONTEXT_RELEVANCE,
     CORRECTNESS,
     DEFAULT_JUDGE_MODEL,
     HALLUCINATION,
@@ -480,6 +481,40 @@ class TestRunEvaluation:
         (record,) = orchestrator.answer_records.values()
         assert record["scores"] == {}
         assert orchestrator.score_rows[0]["score"] is None
+
+    @pytest.mark.usefixtures("bot")
+    async def test_not_applicable_is_not_a_failure(self, orchestrator, mocker):
+        """A score that doesn't apply is no failure and no score, and says so."""
+        metric = ScriptedMetric(CONTEXT_RELEVANCE, {})
+        mocker.patch.object(
+            metric,
+            "score",
+            return_value=Score(
+                name=CONTEXT_RELEVANCE,
+                value=0.0,
+                reason="nothing was retrieved",
+                not_applicable=True,
+            ),
+        )
+        mocker.patch(
+            "ai_chatbots.evaluation.orchestrator.build_metrics",
+            return_value=[AnsweredOnly(metric)],
+        )
+        config = orchestrator.create_evaluation_config(["model-a"], JUDGE)
+
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False
+        )
+
+        assert not orchestrator.failures
+        (record,) = orchestrator.answer_records.values()
+        assert record["scores"] == {}
+        (row,) = orchestrator.score_rows
+        assert (row["score"], row["success"], row["error"]) == (None, False, None)
+        assert (row["not_applicable"], row["reason"]) == (
+            True,
+            "nothing was retrieved",
+        )
 
     async def test_disabled_backend_is_refused(self, orchestrator, backend, mocker):
         """With no Opik to record experiments, the run stops before answering."""

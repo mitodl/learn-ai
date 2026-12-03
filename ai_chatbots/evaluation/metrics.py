@@ -156,7 +156,7 @@ CONTEXT_RELEVANCE_STEPS = """\
 1. Note what the question asks.
 2. For each piece of retrieved material, decide whether it bears on that.
 3. Score the share of the material that does: 10 when all of it does, 0 when \
-none does, or when there is no material."""
+none does."""
 
 
 def build_judge(model: str) -> JudgeModel:
@@ -282,6 +282,35 @@ class AnsweredOnly(Metric):
             return Score(name=self.name, value=0.0, reason=reason, failed=True)
 
 
+class RetrievedOnly(Metric):
+    """
+    A metric that does not apply, without calling the judge, to an answer that
+    retrieved nothing.
+
+    A recommendation answer that asks the learner a clarifying question, or turns
+    down an off-topic one, searches nothing, and the pairwise criteria reward
+    that.  Judging no material would score it 0 and pull the mean down for a
+    good answer, so the item is not applicable instead: left out of the mean
+    without counting as unscored.
+    """
+
+    def __init__(self, metric: Metric):
+        """Take the metric's name."""
+        super().__init__(metric.name, track=metric.track)
+        self.metric = metric
+
+    def score(self, **inputs: Any) -> Score | Sequence[Score]:
+        """Score the retrieved material, or mark an answer with none."""
+        if "context" in inputs and not inputs["context"]:
+            return Score(
+                name=self.name,
+                value=0.0,
+                reason="nothing was retrieved",
+                not_applicable=True,
+            )
+        return self.metric.score(**inputs)
+
+
 def _answer_relevance(judge: JudgeModel) -> Metric:
     # An answer that asks the learner a question searched nothing, so has no context
     return OpikJudgeMetric(
@@ -328,13 +357,18 @@ _helpfulness = _geval(
     "You judge a chatbot's answer to a learner's question.",
     (QUESTION, ANSWER),
 )
-_context_relevance = _geval(
+_judged_context_relevance = _geval(
     CONTEXT_RELEVANCE,
     CONTEXT_RELEVANCE_CRITERIA,
     CONTEXT_RELEVANCE_STEPS,
     "You judge the material a chatbot retrieved to answer a learner's question.",
     (QUESTION, CONTEXT),
 )
+
+
+def _context_relevance(judge: JudgeModel) -> Metric:
+    return RetrievedOnly(_judged_context_relevance(judge))
+
 
 METRICS_BY_MODE: dict[MetricMode, tuple[Callable[[JudgeModel], Metric], ...]] = {
     MetricMode.reference_free: (

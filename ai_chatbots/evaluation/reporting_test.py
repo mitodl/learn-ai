@@ -543,12 +543,12 @@ class TestEvaluationReporter:
         assert "No data for composite leaderboard" in output_text
 
 
-def _row(model, metric, score, *, error=None):
+def _row(model, metric, score, *, error=None, question="How is this graded?"):
     return {
         "bot": "syllabus",
         "model": model,
         "prompt_label": "default",
-        "question": "How is this graded?",
+        "question": question,
         "case_id": "f#1",
         "metric": metric,
         "score": score,
@@ -556,6 +556,14 @@ def _row(model, metric, score, *, error=None):
         "reason": "",
         "error": error,
         "lower_is_better": False,
+    }
+
+
+def _not_applicable_row(model, metric, question="What should I study?"):
+    return _row(model, metric, None, question=question) | {
+        "success": False,
+        "reason": "nothing was retrieved",
+        "not_applicable": True,
     }
 
 
@@ -603,6 +611,33 @@ def test_judge_error_is_not_a_score(reporter, mock_stdout):
     assert "model-a: 0.000" not in output
     assert "judge error: timed out" in output
     # The composite for model-a uses only the metric it was judged on
+    assert "model-a / syllabus: 0.800" in output
+
+
+def test_not_applicable_is_neither_a_score_nor_an_error(reporter, mock_stdout):
+    """A score that doesn't apply is counted apart, and shown as such."""
+    rows = [
+        _row("model-a", "ContextRelevance", 0.8),
+        _not_applicable_row("model-a", "ContextRelevance"),
+        _not_applicable_row("model-a", "Helpfulness"),
+    ]
+
+    reporter.generate_report(
+        rows,
+        ["model-a"],
+        ["syllabus"],
+        use_prompts=False,
+        metric_thresholds={
+            "ContextRelevance": Threshold(metric="ContextRelevance", minimum=0.5)
+        },
+    )
+
+    output = _output(mock_stdout)
+    assert "1/1 judged metric checks passed, 2 not applicable)" in output
+    assert "judge errors" not in output
+    assert "ContextRelevance: 0.800 ✅ PASS (1 not applicable)" in output
+    assert "Helpfulness: not applicable" in output
+    assert "⏭️ ContextRelevance: not applicable: nothing was retrieved" in output
     assert "model-a / syllabus: 0.800" in output
 
 

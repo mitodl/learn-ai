@@ -11,12 +11,26 @@ from ol_llm.evaluation import Threshold
 from ai_chatbots.evaluation.metrics import meets_threshold
 
 NOT_JUDGED = "not judged"
+NOT_APPLICABLE = "not applicable"
 QUESTION_WIDTH = 70
 
 
+def _flag(value) -> bool:
+    """Read a row's flag, which is missing (NaN) in rows that don't set it."""
+    return bool(value) if pd.notna(value) else False
+
+
+def _not_applicable(df: pd.DataFrame) -> pd.Series:
+    """Which rows are scores that don't apply to their answer."""
+    if "not_applicable" not in df.columns:
+        return pd.Series(data=False, index=df.index)
+    return df["not_applicable"].map(_flag).astype(bool)
+
+
 def _judged(df: pd.DataFrame) -> pd.DataFrame:
-    """Keep only the rows the judge scored."""
-    return df[df["error"].isna()] if "error" in df.columns else df
+    """Keep only the rows the judge scored: no error, and applicable."""
+    judged = df[df["error"].isna()] if "error" in df.columns else df
+    return judged[~_not_applicable(judged)]
 
 
 def _quality(df: pd.DataFrame) -> pd.Series:
@@ -238,47 +252,54 @@ class EvaluationReporter:
                         self.stdout.write(f"\n  📱 Model: {model}")
 
                         for prompt in prompts:
-                            all_rows = model_df[model_df["prompt_label"] == prompt]
-                            prompt_df = _judged(all_rows)
-                            passes = int(prompt_df["success"].sum())
-                            total = len(prompt_df)
-                            errors = len(all_rows) - total
-
-                            prompt_msg = (
-                                f"Prompt {prompt}"
-                                if prompt != "default"
-                                else "Default Prompt"
+                            self._summarize_prompt(
+                                model_df[model_df["prompt_label"] == prompt],
+                                prompt,
+                                metric_thresholds or {},
                             )
-                            error_msg = f", {errors} judge errors" if errors else ""
-                            self.stdout.write(
-                                f"\n    🎯 {prompt_msg} ({passes}/{total} judged "
-                                f"metric checks passed{error_msg})"
-                            )
-
-                            # Group by metric and get mean scores
-                            metric_stats = prompt_df.groupby("metric").agg(
-                                score=("score", "mean")
-                            )
-                            for metric in sorted(
-                                set(all_rows["metric"]) - set(metric_stats.index)
-                            ):
-                                self.stdout.write(f"      • {metric}: {NOT_JUDGED}")
-
-                            for metric, row in metric_stats.iterrows():
-                                score = row["score"]
-
-                                status = _status(
-                                    (metric_thresholds or {}).get(metric), score
-                                )
-                                self.stdout.write(
-                                    f"      • {metric}: {score:.3f} {status}".rstrip()
-                                )
 
                 if not has_results:
                     self.stdout.write("  No test cases defined for this bot")
             else:
                 self.stdout.write(f"\n🤖 {bot.upper()} BOT:")
                 self.stdout.write("  No test cases defined for this bot")
+
+    def _summarize_prompt(
+        self,
+        all_rows: pd.DataFrame,
+        prompt: str,
+        metric_thresholds: dict[str, Threshold],
+    ) -> None:
+        """Summarize one bot, model and prompt: checks passed, and each metric."""
+        prompt_df = _judged(all_rows)
+        passes = int(prompt_df["success"].sum())
+        total = len(prompt_df)
+        skipped = _not_applicable(all_rows)
+        errors = len(all_rows) - total - int(skipped.sum())
+
+        prompt_msg = f"Prompt {prompt}" if prompt != "default" else "Default Prompt"
+        error_msg = f", {errors} judge errors" if errors else ""
+        if skipped.any():
+            error_msg += f", {int(skipped.sum())} {NOT_APPLICABLE}"
+        self.stdout.write(
+            f"\n    🎯 {prompt_msg} ({passes}/{total} judged "
+            f"metric checks passed{error_msg})"
+        )
+
+        metric_stats = prompt_df.groupby("metric").agg(score=("score", "mean"))
+        skipped_by_metric = all_rows[skipped].groupby("metric").size()
+        rows_by_metric = all_rows.groupby("metric").size()
+        for metric in sorted(set(all_rows["metric"]) - set(metric_stats.index)):
+            only_skipped = skipped_by_metric.get(metric, 0) == rows_by_metric[metric]
+            shown = NOT_APPLICABLE if only_skipped else NOT_JUDGED
+            self.stdout.write(f"      • {metric}: {shown}")
+
+        for metric, row in metric_stats.iterrows():
+            score = row["score"]
+            parts = [f"{score:.3f}", _status(metric_thresholds.get(metric), score)]
+            if count := skipped_by_metric.get(metric, 0):
+                parts.append(f"({count} {NOT_APPLICABLE})")
+            self.stdout.write(f"      • {metric}: {' '.join(p for p in parts if p)}")
 
     def model_comparison(self, df: pd.DataFrame) -> None:
         """Compare models based on their average scores."""
@@ -546,6 +567,12 @@ class EvaluationReporter:
                                         self.stdout.write(
                                             f"        ⚠️ {row['metric']}: judge "
                                             f"error: {error}"
+                                        )
+                                        continue
+                                    if _flag(row.get("not_applicable")):
+                                        self.stdout.write(
+                                            f"        ⏭️ {row['metric']}: "
+                                            f"{NOT_APPLICABLE}: {row['reason']}"
                                         )
                                         continue
                                     status = "✅" if row["success"] else "❌"

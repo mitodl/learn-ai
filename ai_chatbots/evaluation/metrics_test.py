@@ -8,6 +8,7 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ai_chatbots.evaluation.metrics import (
+    CONTEXT_RELEVANCE,
     DEFAULT_JUDGE_MODEL,
     METRICS_BY_MODE,
     SCORE_SCALE,
@@ -15,6 +16,7 @@ from ai_chatbots.evaluation.metrics import (
     AnsweredOnly,
     GEvalMetric,
     MetricMode,
+    RetrievedOnly,
     build_judge,
     build_metrics,
     meets_threshold,
@@ -137,6 +139,30 @@ def test_answered_only_fails_without_calling_the_judge():
     score = AnsweredOnly(_Raises("x")).score(**{LLM_ERROR_FIELD: "no answer"})
 
     assert (score.failed, score.reason) == (True, "no answer")
+
+
+def _never_called(messages, _info: AgentInfo) -> ModelResponse:
+    raise AssertionError(messages)
+
+
+@pytest.mark.parametrize(
+    "mode", [MetricMode.reference_free, MetricMode.require_expected]
+)
+def test_context_relevance_does_not_apply_without_material(judge, mode):
+    """An answer that retrieved nothing is not applicable, and no judge call."""
+    (metric,) = [m for m in build_metrics(mode, judge) if m.name == CONTEXT_RELEVANCE]
+
+    with override_models(FunctionModel(_never_called)):
+        score = metric.score(**(ANSWER | {"context": []}))
+
+    assert (score.not_applicable, score.failed) == (True, False)
+    assert score.reason == "nothing was retrieved"
+
+
+def test_retrieved_only_judges_material():
+    """With retrieved material, the metric is judged as usual."""
+    with pytest.raises(AssertionError):
+        RetrievedOnly(_Raises("x")).score(**ANSWER)
 
 
 @pytest.mark.parametrize(
