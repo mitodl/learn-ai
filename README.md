@@ -294,7 +294,7 @@ The command needs `OPIK_URL_OVERRIDE` (see [Opik Integration](#opik-integration)
 
 The command takes the following optional parameters:
 
-- `models`: Comma-delimited list of models that the chatbots will use to answer questions. If none are provided, it will use all the enabled `ai_chatbots.models.LLMModel` objects in the database, so make sure have all the necessary API keys in your environment.
+- `models`: Comma-delimited list of models that the chatbots will use to answer questions. If none are provided, it will use all the enabled `ai_chatbots.models.LLMModel` objects in the database, sorted by id, so make sure have all the necessary API keys in your environment.
 - `eval_model`: The LLM model that will act as a "judge" and calculate the metrics, in the ol-llm model catalog's `provider:model` form. The default is `bedrock:us.anthropic.claude-sonnet-5`. The catalog must list it, and the command refuses a judge that is also one of the `models` under test. An `openai:` judge needs ol-llm's `openai` extra, whose openai 3 the litellm that learn-ai pins does not accept.
 - `bots`: Comma-delimited list of bots to evaluate. If not provided, all chatbots will be evaluated. `syllabus_canvas` is the Canvas syllabus bot, judged on the same `syllabus` cases with its own prompt.
 - `data-file`: Input data file containing questions and expected answers, or several separated by commas. See test_json/rag_evaluation.json for the required format.
@@ -304,7 +304,7 @@ The command takes the following optional parameters:
 - `max-concurrent`: The max number of test cases to answer, and to score, concurrently. Default is 1.
 - `require-expected`: Score context precision and recall against the expected answers, plus hallucination, answer relevance and context relevance. Cases without an expected answer are skipped, with a count.
 - `correctness-only`: Judge answers against their expected answers. Cases without one are skipped, with a count. Correctness passes an answer that answers the question with fewer of the examples or reasons the expected answer lists. The syllabus and video bots are also scored on hallucination, which fails any claim their retrieved material doesn't back up.
-- `pairwise`: Also ask the judge, for each question, whether each model answered better than the first model in `models`, with the same prompt. The judge sees the question and both answers with what each retrieved, not the expected answer, and is asked in both orders; when the two orders disagree it is a tie.
+- `pairwise`: Also ask the judge, for each question, whether each model answered better than the first model in `models` (the reference), with the same prompt. The judge sees the question and both answers with what each retrieved, not the expected answer, and is asked in both orders; when the two orders disagree it is a tie. Each model's wins, losses and ties against the reference are reported separately.
 - `pairwise-only`: Judge only pairwise, with no other metric. For cases without expected answers.
 - `sample`: Judge a seeded random sample of this many cases per bot. Default: every case.
 - `seed`: The sample's seed. The default is fixed, so two runs judge the same cases.

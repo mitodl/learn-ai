@@ -718,12 +718,33 @@ class TestPairwise:
         assert judged.call_args.kwargs["answer_fields"] == ("output", "context")
         assert judged.call_args.kwargs["judge"] is config.judge
         assert orchestrator.pairwise_wins["test_bot"] == {
-            "model-a": 1,
-            "model-b": 1,
-            "tie": 1,
+            ("model-b", "model-a"): {"win": 1, "loss": 1, "tie": 1},
         }
         # Only a baseline run keeps per-case winners
         assert orchestrator.pairwise_results == {}
+
+    async def test_pairwise_counts_each_pair(
+        self, orchestrator, bot, scripted, pairwise_returns, mock_stdout
+    ):
+        """With three models, each pair with the reference is counted on its own."""
+        scripted()
+        bot.answers = {f"Q{i}": f"f#{i}" for i in range(3)}
+        pairwise_returns(["loss", "loss", "loss"])
+        config = orchestrator.create_evaluation_config(
+            ["model-a", "model-b", "model-c"], JUDGE, pairwise_only=True
+        )
+
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False, pairwise=True
+        )
+
+        assert orchestrator.pairwise_wins["test_bot"] == {
+            ("model-b", "model-a"): {"win": 0, "loss": 3, "tie": 0},
+            ("model-c", "model-a"): {"win": 0, "loss": 3, "tie": 0},
+        }
+        output = _output(mock_stdout)
+        assert "model-b against model-a (reference): 0 won, 3 lost, 0 tied" in output
+        assert "model-c against model-a (reference): 0 won, 3 lost, 0 tied" in output
 
     @pytest.mark.usefixtures("bot")
     async def test_pairwise_judge_error_is_a_failure(
@@ -1013,7 +1034,7 @@ async def test_judged_through_ol_llm(orchestrator, mock_stdout):
     ] == [{CORRECTNESS: 0.9}] * 2
     assert not orchestrator.failures
     # "A" in both orders: the orders disagree, so a tie
-    assert orchestrator.pairwise_wins["test_bot"]["tie"] == 1
+    assert orchestrator.pairwise_wins["test_bot"][("model-b", "model-a")]["tie"] == 1
     assert "All thresholds met." in _output(mock_stdout)
     # Correctness is shown the expected answer; the pairwise judge is not
     assert any("Expected answer (a rubric)" in s for s in shown)

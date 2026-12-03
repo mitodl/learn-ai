@@ -9,6 +9,8 @@ from ai_chatbots.evaluation.evaluators import BOT_EVALUATORS
 from ai_chatbots.evaluation.gates import GATES
 from ai_chatbots.evaluation.metrics import DEFAULT_JUDGE_MODEL, MetricMode
 from ai_chatbots.evaluation.orchestrator import EvaluationOrchestrator, _bot_metrics
+from ai_chatbots.factories import LLMModelFactory
+from ai_chatbots.models import LLMModel
 
 pytestmark = pytest.mark.django_db
 
@@ -78,6 +80,18 @@ def test_defaults(run_evaluation, args, sample):
     assert ("TutoringQuality" in config.metric_thresholds) == ("tutor" in args)
     # A comparison with no metric flag judges pairwise only, tutor aside
     assert config.pairwise_only == ("syllabus" in args)
+
+
+def test_enabled_models_in_id_order(run_evaluation):
+    """Without --models, the enabled models run sorted, so the reference is fixed."""
+    LLMModel.objects.update(enabled=False)
+    for litellm_id in ("m-c", "m-a", "m-b"):
+        LLMModelFactory.create(litellm_id=litellm_id, enabled=True)
+    LLMModelFactory.create(litellm_id="m-0", enabled=False)
+
+    call_command("rag_evaluation", "--pairwise")
+
+    assert run_evaluation.call_args.args[0].models == ["m-a", "m-b", "m-c"]
 
 
 def test_baseline_joins_models(run_evaluation):

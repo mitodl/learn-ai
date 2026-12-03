@@ -308,10 +308,12 @@ class Command(BaseCommand):
         models = [m for m in options["models"].split(",") if m] or (
             # If you don't specify models, all the enabled models will be used;
             # so make sure you have any necessary API keys set in your environment.
+            # Sorted, since the first is the reference --pairwise judges the
+            # others against.
             list(
-                LLMModel.objects.filter(enabled=True).values_list(
-                    "litellm_id", flat=True
-                )
+                LLMModel.objects.filter(enabled=True)
+                .order_by("litellm_id")
+                .values_list("litellm_id", flat=True)
             )
         )
         evaluation_model = options["eval_model"]

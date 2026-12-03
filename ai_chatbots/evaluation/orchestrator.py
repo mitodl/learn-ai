@@ -78,6 +78,14 @@ def _model_name(model_id: str) -> str:
     return re.sub(r"-v\d+:\d+$", "", name)
 
 
+def _pair_counts(candidate: str, reference: str, counts: dict[str, int]) -> str:
+    """Say how one side did against the reference."""
+    return (
+        f"{candidate} against {reference} (reference): {counts['win']} won, "
+        f"{counts['loss']} lost, {counts['tie']} tied"
+    )
+
+
 def check_judge_not_under_test(judge: str, models: list[str]) -> None:
     """Refuse a judge that is also one of the models being scored."""
     if any(_model_name(judge) == _model_name(model) for model in models):
@@ -246,7 +254,9 @@ class EvaluationOrchestrator:
     def __init__(self, stdout: OutputWrapper):
         self.stdout = stdout
         self.reporter = EvaluationReporter(stdout)
-        self.pairwise_wins: dict[str, dict[str, int]] = {}
+        # bot -> (candidate side, reference side) -> win, loss and tie counts, from
+        # the candidate's view
+        self.pairwise_wins: dict[str, dict[tuple[str, str], dict[str, int]]] = {}
         # Everything the run failed to measure
         self.failures = RunFailures()
         # (bot, case_id, side) -> the answer's code checks, tool calls and scores
@@ -700,10 +710,10 @@ class EvaluationOrchestrator:
             else GENERAL_PAIRWISE_CRITERIA
             + (RECOMMENDATION_PAIRWISE_CRITERIA if bot_name == "recommendation" else "")
         )
-        wins = {e.side: 0 for e in experiments} | {"tie": 0}
         self.stdout.write(f"\n===== Pairwise preference for {bot_name} =====")
+        by_pair = self.pairwise_wins.setdefault(bot_name, {})
         for candidate, reference in pairs:
-            self.stdout.write(f"{candidate.side} against {reference.side}")
+            self.stdout.write(f"{candidate.side} against {reference.side} (reference)")
             try:
                 comparison = judge_pairwise(
                     candidate.result,
@@ -759,10 +769,12 @@ class EvaluationOrchestrator:
                 "loss": reference.side,
                 "tie": "tie",
             }
+            counts = {"win": 0, "loss": 0, "tie": 0}
+            by_pair[(candidate.side, reference.side)] = counts
             for verdict in comparison.verdicts:
                 item = items[verdict.dataset_item_id]
                 winner = outcome_sides[verdict.outcome]
-                wins[winner] += 1
+                counts[verdict.outcome] += 1
                 if by_side:
                     self.pairwise_results[(bot_name, item["case_id"], None)] = winner
                 self.stdout.write(
@@ -777,8 +789,10 @@ class EvaluationOrchestrator:
                 }
                 self.stdout.write(f"PAIRWISE_JSON {json.dumps(record)}")
             self.stdout.write(comparison.describe())
-        self.stdout.write(f"Pairwise wins for {bot_name}: {wins}")
-        self.pairwise_wins[bot_name] = wins
+            self.stdout.write(
+                f"Pairwise for {bot_name}: "
+                f"{_pair_counts(candidate.side, reference.side, counts)}"
+            )
 
     def _initialize_error_log(self, error_log_file: str):
         """Initialize error log file with header."""
@@ -958,9 +972,15 @@ Started: {timestamp}
             answer_records=list(self.answer_records.values()),
         )
         if self.pairwise_wins:
-            self.stdout.write("\n🥊 PAIRWISE WINS (judge, no expected answer)")
-            for bot, wins in self.pairwise_wins.items():
-                self.stdout.write(f"  {bot}: {wins}")
+            self.stdout.write(
+                "\n🥊 PAIRWISE (judge, no expected answer; each side against the "
+                "reference)"
+            )
+            for bot, by_pair in self.pairwise_wins.items():
+                for (candidate, reference), counts in by_pair.items():
+                    self.stdout.write(
+                        f"  {bot}: {_pair_counts(candidate, reference, counts)}"
+                    )
         if baseline:
             self.stdout.write("\n\n⚖️  VERSUS BASELINE")
             self.stdout.write("=" * 80)
