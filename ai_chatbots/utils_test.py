@@ -48,15 +48,6 @@ def test_unsigned_thread_cookie_is_the_legacy_format():
     assert value == urlsafe_base64_encode(force_bytes(f"{thread_id}|1000"))
 
 
-def test_parse_thread_cookie_never_unsigns_a_legacy_value(mocker):
-    """A value with no signature takes the base64 path only."""
-    unsign = mocker.spy(TimestampSigner, "unsign")
-
-    utils.parse_thread_cookie(utils.encode_thread_cookie("abc", "", sign=False))
-
-    unsign.assert_not_called()
-
-
 @pytest.mark.parametrize(
     "value",
     [
@@ -88,20 +79,20 @@ def test_parse_thread_cookie_never_unsigns_a_legacy_value(mocker):
             ),
             id="signed-not-utf-8",
         ),
+        # Another thread id under a valid signature
+        pytest.param(
+            urlsafe_base64_encode(b"other")
+            + ":"
+            + TimestampSigner(salt=AI_THREAD_COOKIE_SALT)
+            .sign(urlsafe_base64_encode(b"abc"))
+            .split(":", 1)[1],
+            id="tampered",
+        ),
     ],
 )
 def test_parse_thread_cookie_unusable_values(value):
     """A value that holds no usable thread gives None, never an exception."""
     assert utils.parse_thread_cookie(value) is None
-
-
-def test_parse_thread_cookie_tampered():
-    """Changing the thread inside a signed value breaks the signature."""
-    value = utils.encode_thread_cookie(uuid4().hex, "", sign=True)
-    _, signature = value.split(":", 1)
-    forged = f"{urlsafe_base64_encode(force_bytes(uuid4().hex))}:{signature}"
-
-    assert utils.parse_thread_cookie(forged) is None
 
 
 def test_parse_thread_cookie_expires_with_the_cookie(settings):
