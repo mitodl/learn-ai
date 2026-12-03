@@ -14,6 +14,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.http.cookie import parse_cookie
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
+from freezegun import freeze_time
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from openai import AsyncOpenAI
@@ -1549,6 +1550,43 @@ async def test_response_sends_back_only_cookies_we_could_issue(
         assert auth_cookie_name not in values
     else:
         assert values[auth_cookie_name] == ""
+
+
+async def test_throttled_response_re_signs_a_signed_cookie(
+    mock_http_consumer_send, mocker, django_session
+):
+    """
+    A throttled response renews the cookie's lifetime, so it renews the
+    signature too. Otherwise the browser keeps a cookie whose signature has
+    already expired.
+    """
+    mocker.patch(
+        "ai_chatbots.consumers.SyllabusBotHttpConsumer.check_throttles",
+        side_effect=AsyncThrottled(30),
+    )
+    consumer = consumers.SyllabusBotHttpConsumer()
+    consumer.channel_name = "test_channel"
+    anon_cookie_name = f"{consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
+    thread_id = uuid4().hex
+    with freeze_time("2026-12-01 12:00:00"):
+        signed_value = encode_thread_cookie(thread_id, "MITx+6.00.1x", sign=True)
+    consumer.scope = {
+        "user": AnonymousUser(),
+        "session": django_session,
+        "cookies": {anon_cookie_name: signed_value},
+    }
+
+    with freeze_time("2026-12-07 12:00:00"):
+        await consumer.handle('{"message": "hello", "course_id": "MITx+6.00.1x"}')
+
+    resent = set_cookie_values(mock_http_consumer_send.send_headers)[anon_cookie_name]
+    assert resent != signed_value
+    # 7 days after the first signature, but only 1 after the new one
+    with freeze_time("2026-12-08 12:00:01"):
+        assert parse_thread_cookie(signed_value) is None
+        assert parse_thread_cookie(resent) == ThreadCookie(
+            thread_id=thread_id, object_id="MITx+6.00.1x", signed=True
+        )
 
 
 async def test_edx_tutor_handle_traces_edx_module_id(

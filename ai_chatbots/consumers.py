@@ -317,11 +317,20 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         """
         request_cookies = self.scope.get("cookies") or {}
         max_age = settings.AI_CHATBOTS_COOKIE_MAX_AGE
-        cookies = [
-            ChatbotCookie(name=key, value=request_cookies[key], max_age=max_age)
-            for key in (self.user_cookie_key, self.anon_cookie_key)
-            if parse_thread_cookie(request_cookies.get(key))
-        ]
+        cookies = []
+        for key in (self.user_cookie_key, self.anon_cookie_key):
+            cookie = parse_thread_cookie(request_cookies.get(key))
+            if not cookie:
+                continue
+            # The new max age outlasts the old signature, so renew it too. Only
+            # a valid signature: signing an unsigned cookie here would skip the
+            # ownership check that a signature stands for.
+            value = (
+                encode_thread_cookie(cookie.thread_id, cookie.object_id, sign=True)
+                if cookie.signed
+                else request_cookies[key]
+            )
+            cookies.append(ChatbotCookie(name=key, value=value, max_age=max_age))
         if session_key := self.request_session_key():
             cookies.append(
                 ChatbotCookie(
