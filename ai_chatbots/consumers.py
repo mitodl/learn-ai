@@ -257,10 +257,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         whoever sends it resumes the conversation. On the support bot that
         files the owner's ticket.
 
-        Consumers with signed_cookie_owns_thread are called by a server that
-        never sends the session key back, so an anonymous thread there belongs
-        to whoever holds the thread cookie learn-ai signed for it. signed says
-        the thread id came from such a cookie.
+        signed: the thread id came from a cookie learn-ai signed.
         """
         anonymous = not user or user.is_anonymous
         if anonymous and self.signed_cookie_owns_thread and not signed:
