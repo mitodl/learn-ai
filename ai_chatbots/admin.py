@@ -105,7 +105,7 @@ class SupportTeamAdmin(RoutingOptionAdmin):
 class SupportRoutingRuleAdmin(admin.ModelAdmin):
     """Tried in order; the first match picks the team."""
 
-    list_display = ("order", "type", "subtype", "team", "min_priority")
+    list_display = ("order", "type", "subtype", "team")
     ordering = ("order", "id")
 
     def get_actions(self, request):

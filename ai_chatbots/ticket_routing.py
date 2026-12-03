@@ -41,14 +41,12 @@ MIN_NAME_PART_LENGTH = 3
 POLICY_TIMEOUT_SECONDS = 3
 # Saves clear it; this only bounds how stale a cache that missed a clear can get.
 CONFIG_CACHE_SECONDS = 300
-PRIORITIES = ("low", "normal", "high", "urgent")
 
 
 class Rule(NamedTuple):
     type: str | None
     subtype: str | None
     team: str
-    min_priority: str = ""
 
 
 class RoutingConfig(NamedTuple):
@@ -147,7 +145,6 @@ def _config_from_rows() -> RoutingConfig:
             rule.type.key if rule.type else None,
             rule.subtype.key if rule.subtype else None,
             rule.team.key,
-            rule.min_priority,
         )
         for rule in SupportRoutingRule.objects.select_related("type", "subtype", "team")
         if (rule.type is None or rule.type.active)
@@ -221,19 +218,11 @@ def team_for(config: RoutingConfig, kind: str, subtype: str | None) -> Rule | No
     return None
 
 
-def priority_for(
-    *, low: bool, blocked: bool, due_within_48h: bool, min_priority: str = ""
-) -> str:
-    """Impact and deadline only, never tone. A rule's minimum can only raise it."""
+def priority_for(*, low: bool, blocked: bool, due_within_48h: bool) -> str:
+    """Impact and deadline only, never tone."""
     if blocked or due_within_48h:
-        priority = "urgent"
-    elif low:
-        priority = "low"
-    else:
-        priority = "normal"
-    if min_priority in PRIORITIES:
-        return max(priority, min_priority, key=PRIORITIES.index)
-    return priority
+        return "urgent"
+    return "low" if low else "normal"
 
 
 def _probability(result, question: str, pick: str):
@@ -373,7 +362,6 @@ async def route_ticket(
             low=classification.type in config.low_priority,
             blocked=classification.blocked,
             due_within_48h=classification.due_within_48h,
-            min_priority=rule.min_priority if rule else "",
         ),
         group_id=(config.groups.get(rule.team) or None) if rule else None,
         type=classification.type,

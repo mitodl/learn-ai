@@ -481,14 +481,6 @@ class SupportRoutingRule(RoutingConfigRow):
     a rule with no type is the catch-all.
     """
 
-    # No "low": a rule may raise a ticket's priority, never lower it.
-    MIN_PRIORITY_CHOICES = [
-        ("", "No minimum"),
-        ("normal", "Normal"),
-        ("high", "High"),
-        ("urgent", "Urgent"),
-    ]
-
     order = models.PositiveIntegerField(default=0)
     type = models.ForeignKey(
         SupportTicketType,
@@ -505,9 +497,6 @@ class SupportRoutingRule(RoutingConfigRow):
         help_text="Blank matches every subtype, and tickets with none.",
     )
     team = models.ForeignKey(SupportTeam, on_delete=models.PROTECT)
-    min_priority = models.CharField(
-        max_length=10, choices=MIN_PRIORITY_CHOICES, blank=True
-    )
 
     class Meta:
         ordering = ("order", "id")

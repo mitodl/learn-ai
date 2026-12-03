@@ -224,19 +224,6 @@ class Migration(migrations.Migration):
                 ("updated_on", models.DateTimeField(auto_now=True)),
                 ("order", models.PositiveIntegerField(default=0)),
                 (
-                    "min_priority",
-                    models.CharField(
-                        blank=True,
-                        choices=[
-                            ("", "No minimum"),
-                            ("normal", "Normal"),
-                            ("high", "High"),
-                            ("urgent", "Urgent"),
-                        ],
-                        max_length=10,
-                    ),
-                ),
-                (
                     "team",
                     models.ForeignKey(
                         on_delete=django.db.models.deletion.PROTECT,

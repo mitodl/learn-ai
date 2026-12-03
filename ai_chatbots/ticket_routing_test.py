@@ -40,7 +40,7 @@ CONFIG = RoutingConfig(
     subtypes={},
     rules=(
         Rule("technical_issue", None, "mit_learn"),
-        Rule("refund", None, "mit_learn", "high"),
+        Rule("refund", None, "mit_learn"),
     ),
     groups={"mit_learn": 123},
     type_values={"technical_issue": "technical_issue", "refund": "refund"},
@@ -86,7 +86,7 @@ def test_redact_keeps_dates():
 
 
 def test_the_first_matching_rule_owns_the_ticket():
-    assert team_for(CONFIG, "refund", None) == Rule("refund", None, "mit_learn", "high")
+    assert team_for(CONFIG, "refund", None) == Rule("refund", None, "mit_learn")
 
 
 def test_no_matching_rule_means_no_team():
@@ -94,26 +94,17 @@ def test_no_matching_rule_means_no_team():
 
 
 @pytest.mark.parametrize(
-    ("low", "blocked", "due", "min_priority", "expected"),
+    ("low", "blocked", "due", "expected"),
     [
-        (False, True, False, "", "urgent"),
-        (False, False, True, "", "urgent"),
-        (False, False, False, "", "normal"),
-        (True, False, False, "", "low"),
-        (True, True, False, "", "urgent"),
-        (True, False, False, "high", "high"),
-        (False, True, False, "normal", "urgent"),
+        (False, True, False, "urgent"),
+        (False, False, True, "urgent"),
+        (False, False, False, "normal"),
+        (True, False, False, "low"),
+        (True, True, False, "urgent"),
     ],
 )
-def test_priority_follows_impact_and_deadline(
-    low, blocked, due, min_priority, expected
-):
-    assert (
-        priority_for(
-            low=low, blocked=blocked, due_within_48h=due, min_priority=min_priority
-        )
-        == expected
-    )
+def test_priority_follows_impact_and_deadline(low, blocked, due, expected):
+    assert priority_for(low=low, blocked=blocked, due_within_48h=due) == expected
 
 
 @pytest.fixture
@@ -343,7 +334,7 @@ async def test_a_ticket_runs_through_a_real_decision_model(
 
 
 def _admin_config(routing_rows):
-    """Bug (video or audio) and other; video bugs go to web at high."""
+    """Bug (video or audio) and other; video bugs go to web."""
     routing_rows.bug.zendesk_value = "technical_issue"
     routing_rows.bug.save()
     SupportTicketType.objects.create(
@@ -357,7 +348,6 @@ def _admin_config(routing_rows):
         type=routing_rows.bug,
         subtype=routing_rows.video,
         team=routing_rows.web,
-        min_priority="high",
     )
 
 
@@ -376,7 +366,7 @@ async def test_route_ticket_asks_from_the_admin_types_and_follows_its_rules(
 
     assert routed == Routing(
         tags=["tim_type_bug", "tim_subtype_video", "tim_team_web"],
-        priority="high",
+        priority="normal",
         group_id=123,
         type="bug",
         type_value="technical_issue",

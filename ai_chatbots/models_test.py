@@ -271,15 +271,6 @@ def test_the_last_catch_all_rule_must_stay_one(routing_rows):
     routing_rows.catch_all.full_clean()
 
 
-def test_a_rule_can_only_raise_priority():
-    assert {value for value, _ in SupportRoutingRule.MIN_PRIORITY_CHOICES} == {
-        "",
-        "normal",
-        "high",
-        "urgent",
-    }
-
-
 @pytest.mark.django_db
 def test_a_rule_can_only_name_a_subtype_the_model_is_asked(routing_rows):
     """A lone subtype is never asked, so a rule on it could never match."""
