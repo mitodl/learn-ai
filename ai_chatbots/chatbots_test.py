@@ -2474,6 +2474,9 @@ async def test_the_answer_attempt_runs_inside_an_ol_llm_trace(
     traced_chat = mocker.patch.object(ol_llm, "traced_chat")
     chat = traced_chat.return_value.__enter__.return_value
     chat.callbacks = [mocker.sentinel.tracer]
+    chat.trace = ol_llm.TraceRef(
+        destination="opik", trace_id="t-1", project="learn-ai", content=True
+    )
     mocker.patch.object(
         SupportBot, "set_callbacks", AsyncMock(return_value=[mocker.sentinel.posthog])
     )
@@ -2505,6 +2508,13 @@ async def test_the_answer_attempt_runs_inside_an_ol_llm_trace(
     assert config["callbacks"] == [mocker.sentinel.posthog, mocker.sentinel.tracer]
     assert chatbot._answering_agent.get_graph.called is tracing  # noqa: SLF001
     chat.record.assert_called_once_with(answer)
+    # The answer's checkpoint keeps the trace a rating of it is recorded on.
+    assert chatbot.config["configurable"][TRACE_METADATA_KEY] == {
+        "destination": "opik",
+        "trace_id": "t-1",
+        "project": "learn-ai",
+        "content": True,
+    }
 
 
 @pytest.mark.asyncio
@@ -2892,6 +2902,46 @@ async def test_an_answer_reaches_the_learner_from_a_real_tool_call(
 
     assert "Which course did you mean?" in reply
     assert SUPPORT_TICKET_REVIEW_HEADER not in reply
+
+
+@pytest.mark.asyncio
+async def test_a_support_answer_names_its_trace_and_a_scripted_reply_none(
+    mocker, mock_checkpointer, opik_traces
+):
+    """A rating of a model's answer reaches its trace; the intake script has none."""
+    thread_id = uuid4().hex
+    await UserChatSession.objects.acreate(thread_id=thread_id, agent="SupportBot")
+    chatbot = await sync_to_async(SupportBot)(
+        "learner", mock_checkpointer, thread_id=thread_id, enable_account_tools=True
+    )
+    mocker.patch.object(
+        chatbot._answering_agent,  # noqa: SLF001
+        "ainvoke",
+        AsyncMock(
+            side_effect=[
+                _answer_result(_tool_message(), AIMessage("You're in 18.01x.")),
+                _answer_result(AIMessage("")),
+            ]
+        ),
+    )
+
+    answered = _metadata_of(await _say(chatbot, "what am I enrolled in?"))
+    scripted = _metadata_of(await _say(chatbot, "and why was I charged twice?"))
+
+    # The second turn's attempt is traced too, though it found no answer.
+    [trace] = [
+        t
+        for t in opik_traces.trace_trees
+        if t.input == {"user_prompt": "what am I enrolled in?"}
+    ]
+    checkpoints = {c.pk: c for c in await thread_checkpoints(thread_id)}
+    assert checkpoints[answered["checkpoint_pk"]].metadata[TRACE_METADATA_KEY] == {
+        "destination": "opik",
+        "trace_id": trace.id,
+        "project": "learn-ai",
+        "content": True,
+    }
+    assert TRACE_METADATA_KEY not in checkpoints[scripted["checkpoint_pk"]].metadata
 
 
 @pytest.mark.asyncio

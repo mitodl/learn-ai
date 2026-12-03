@@ -207,7 +207,11 @@ class ChatRatingSerializer(serializers.ModelSerializer):
                 "rating_reason": validated_data.get("rating_reason", ""),
             },
         )
-        transaction.on_commit(lambda: record_rating_feedback.delay(checkpoint.pk))
+        # The rating is saved by now, so a broker that can't take the task is
+        # logged rather than turned into an error for the learner.
+        transaction.on_commit(
+            lambda: record_rating_feedback.delay(checkpoint.pk), robust=True
+        )
         return rating
 
     class Meta:

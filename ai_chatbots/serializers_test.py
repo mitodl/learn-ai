@@ -119,6 +119,26 @@ def test_a_saved_rating_is_sent_to_the_trace(
     record.delay.assert_called_once_with(checkpoint.pk)
 
 
+@pytest.mark.django_db(transaction=True)
+def test_a_rating_is_saved_when_the_task_cannot_be_queued(mocker):
+    """A broker outage loses the feedback score, not the learner's rating.
+
+    Outside a transaction, as the rating view runs, on_commit calls it at once.
+    """
+    record = mocker.patch("ai_chatbots.serializers.record_rating_feedback")
+    record.delay.side_effect = ConnectionError("broker down")
+    checkpoint = CheckpointFactory(is_agent=True)
+    serializer = ChatRatingSerializer(
+        data={"rating": "like"}, context={"checkpoint": checkpoint}
+    )
+    assert serializer.is_valid()
+
+    serializer.save()
+
+    record.delay.assert_called_once_with(checkpoint.pk)
+    assert ChatResponseRating.objects.get(checkpoint=checkpoint).rating == "like"
+
+
 def test_invalid_rating_validation():
     """Test validation of invalid rating values"""
     checkpoint = CheckpointFactory(is_agent=True)

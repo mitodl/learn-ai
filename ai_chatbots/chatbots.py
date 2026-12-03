@@ -2067,6 +2067,10 @@ class SupportBot(TruncatingChatbot):
             answer = _the_answer_in(result)
             if answer:
                 chat.record(answer)
+                # AsyncDjangoSaver keeps it with the checkpoint of the answer.
+                self.config["configurable"][TRACE_METADATA_KEY] = (
+                    dataclasses.asdict(chat.trace) if chat.trace else None
+                )
             return answer
 
     async def _try_to_answer(
@@ -2412,6 +2416,9 @@ class SupportBot(TruncatingChatbot):
         sent has no way to tell that nothing was filed.
         """
         extra_state = dict(extra_state or {})
+        # Only a model's answer has a trace (_run_the_attempt sets it); a scripted
+        # reply keeps none, not an earlier answer's.
+        self.config["configurable"][TRACE_METADATA_KEY] = None
         # Popped, not stored: it is this turn's Send button, and a checkpointed
         # one would approve every turn after it.
         confirmed = any(extra_state.pop("confirm", None) or [])
