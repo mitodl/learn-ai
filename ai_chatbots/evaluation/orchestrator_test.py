@@ -463,6 +463,36 @@ class TestRunEvaluation:
         assert sorted(failed) == [False, True]
         assert not orchestrator.failures
 
+    @pytest.mark.usefixtures("scripted")
+    async def test_summary_agrees_with_the_threshold_report(
+        self, bot, mocker, mock_stdout
+    ):
+        """An unscored answer fails the summary's metric, as it fails the report."""
+        orchestrator = EvaluationOrchestrator(mock_stdout)
+        bot.answers = {"Q1": "f.json#Q1", "Q2": "f.json#Q2"}
+        bot.evaluate_model = AsyncMock(return_value=[_answer("model-a", "Q1")])
+        mocker.patch(
+            "ai_chatbots.evaluation.orchestrator.build_metrics",
+            return_value=[
+                AnsweredOnly(ScriptedMetric(CORRECTNESS, {"model-a answer": 0.9}))
+            ],
+        )
+        config = orchestrator.create_evaluation_config(
+            ["model-a"], JUDGE, correctness_only=True
+        )
+
+        await orchestrator.run_evaluation(
+            config, bot_names=["test_bot"], use_prompts=False
+        )
+
+        output = _output(mock_stdout)
+        assert (
+            "FAIL Correctness: mean 0.90, needs >= 0.70 (1 scored, 1 unscored)"
+            in output
+        )
+        assert "Correctness: 0.900 ❌ FAIL (1 unscored)" in output
+        assert "✅ PASS" not in output
+
     @pytest.mark.usefixtures("bot")
     async def test_judge_error_is_a_failure(self, orchestrator, scripted):
         """A metric that raises is a judge error, and no score."""

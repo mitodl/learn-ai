@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from ol_llm.evaluation import Threshold
+from ol_llm.evaluation import MetricOutcome, Threshold
 
 from ai_chatbots.evaluation.base import RunFailures
 from ai_chatbots.evaluation.reporting import (
@@ -223,7 +223,7 @@ class TestEvaluationReporter:
     def test_summary_threshold_direction(
         self, reporter, mock_stdout, threshold, status
     ):
-        """A mean is held to its threshold's bounds, whichever way is better."""
+        """The summary shows the threshold report's result for the metric."""
         df = pd.DataFrame(
             [
                 {
@@ -238,7 +238,11 @@ class TestEvaluationReporter:
             ]
         )
 
-        reporter.summarize_per_bot_model(df, ["gpt-4"], ["tutor"], {"m": threshold})
+        outcome = MetricOutcome(threshold=threshold, mean=0.6, scored=1, unscored=0)
+
+        reporter.summarize_per_bot_model(
+            df, ["gpt-4"], ["tutor"], {("tutor", "gpt-4", "default"): {"m": outcome}}
+        )
 
         output = " ".join(c[0][0] for c in mock_stdout.write.call_args_list)
         assert f"m: 0.600 ✅ {status}" in output or f"m: 0.600 ❌ {status}" in output
@@ -622,13 +626,18 @@ def test_not_applicable_is_neither_a_score_nor_an_error(reporter, mock_stdout):
         _not_applicable_row("model-a", "Helpfulness"),
     ]
 
+    threshold = Threshold(metric="ContextRelevance", minimum=0.5)
+    outcome = MetricOutcome(
+        threshold=threshold, mean=0.8, scored=1, unscored=0, not_applicable=1
+    )
+
     reporter.generate_report(
         rows,
         ["model-a"],
         ["syllabus"],
         use_prompts=False,
-        metric_thresholds={
-            "ContextRelevance": Threshold(metric="ContextRelevance", minimum=0.5)
+        threshold_outcomes={
+            ("syllabus", "model-a", "default"): {"ContextRelevance": outcome}
         },
     )
 

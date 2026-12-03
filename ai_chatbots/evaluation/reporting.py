@@ -6,9 +6,7 @@ from typing import TextIO
 
 import pandas as pd
 from django.core.management.base import OutputWrapper
-from ol_llm.evaluation import Threshold
-
-from ai_chatbots.evaluation.metrics import meets_threshold
+from ol_llm.evaluation import MetricOutcome, Threshold
 
 NOT_JUDGED = "not judged"
 NOT_APPLICABLE = "not applicable"
@@ -48,11 +46,25 @@ def _lower_is_better(df: pd.DataFrame, metric: str) -> bool:
     return bool(df.loc[df["metric"] == metric, "lower_is_better"].any())
 
 
-def _status(threshold: Threshold | None, score: float) -> str:
-    """PASS or FAIL against an advisory threshold, or nothing with none."""
-    if threshold is None:
+# Keyed by (bot, model, prompt label), then metric
+ThresholdOutcomes = dict[tuple[str, str, str], dict[str, MetricOutcome]]
+
+
+def _status(outcome: MetricOutcome | None) -> str:
+    """
+    Show the threshold report's result for a metric, or nothing without one.
+
+    An answer whose score failed has no row here, so the rows' mean alone
+    could pass a metric the threshold report failed for its unscored items.
+    """
+    if outcome is None:
         return ""
-    return "✅ PASS" if meets_threshold(threshold, score) else "❌ FAIL"
+    status = {"pass": "✅ PASS", "fail": "❌ FAIL"}.get(
+        outcome.status, outcome.status.upper()
+    )
+    if outcome.unscored:
+        status += f" ({outcome.unscored} unscored)"
+    return status
 
 
 class DualOutputWrapper:
@@ -124,6 +136,7 @@ class EvaluationReporter:
         metric_names: list[str] | None = None,
         failures=None,
         answer_records: list[dict] | None = None,
+        threshold_outcomes: ThresholdOutcomes | None = None,
     ) -> None:
         """Generate a comprehensive evaluation report."""
         self.stdout.write("\n" + "=" * 80)
@@ -146,7 +159,7 @@ class EvaluationReporter:
         judged = _judged(df)
 
         # Generate report sections
-        self.summarize_per_bot_model(df, models, bot_names, metric_thresholds)
+        self.summarize_per_bot_model(df, models, bot_names, threshold_outcomes)
         self.model_comparison(df)
         if use_prompts:
             self.prompt_comparison(df)
@@ -219,9 +232,14 @@ class EvaluationReporter:
         df: pd.DataFrame,
         models: list[str],
         bot_names: list[str],
-        metric_thresholds: dict[str, Threshold] | None = None,
+        threshold_outcomes: ThresholdOutcomes | None = None,
     ) -> None:
-        """Summarize results per bot, model, and prompt."""
+        """
+        Summarize results per bot, model, and prompt.
+
+        Each metric's PASS or FAIL is the threshold report's, from
+        threshold_outcomes; without it, none is shown.
+        """
         self.stdout.write("\n📊 SUMMARY BY BOT, MODEL, PROMPT")
         self.stdout.write("-" * 50)
 
@@ -255,7 +273,9 @@ class EvaluationReporter:
                             self._summarize_prompt(
                                 model_df[model_df["prompt_label"] == prompt],
                                 prompt,
-                                metric_thresholds or {},
+                                (threshold_outcomes or {}).get(
+                                    (bot, model, prompt), {}
+                                ),
                             )
 
                 if not has_results:
@@ -268,7 +288,7 @@ class EvaluationReporter:
         self,
         all_rows: pd.DataFrame,
         prompt: str,
-        metric_thresholds: dict[str, Threshold],
+        outcomes: dict[str, MetricOutcome],
     ) -> None:
         """Summarize one bot, model and prompt: checks passed, and each metric."""
         prompt_df = _judged(all_rows)
@@ -292,11 +312,12 @@ class EvaluationReporter:
         for metric in sorted(set(all_rows["metric"]) - set(metric_stats.index)):
             only_skipped = skipped_by_metric.get(metric, 0) == rows_by_metric[metric]
             shown = NOT_APPLICABLE if only_skipped else NOT_JUDGED
-            self.stdout.write(f"      • {metric}: {shown}")
+            status = _status(outcomes.get(metric))
+            self.stdout.write(f"      • {metric}: {shown} {status}".rstrip())
 
         for metric, row in metric_stats.iterrows():
             score = row["score"]
-            parts = [f"{score:.3f}", _status(metric_thresholds.get(metric), score)]
+            parts = [f"{score:.3f}", _status(outcomes.get(metric))]
             if count := skipped_by_metric.get(metric, 0):
                 parts.append(f"({count} {NOT_APPLICABLE})")
             self.stdout.write(f"      • {metric}: {' '.join(p for p in parts if p)}")

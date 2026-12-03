@@ -43,7 +43,7 @@ from ai_chatbots.evaluation.metrics import (
     build_metrics,
     meets_threshold,
 )
-from ai_chatbots.evaluation.reporting import EvaluationReporter
+from ai_chatbots.evaluation.reporting import EvaluationReporter, ThresholdOutcomes
 from main.test_utils import load_json_with_settings
 
 log = logging.getLogger(__name__)
@@ -266,6 +266,9 @@ class EvaluationOrchestrator:
         self.pairwise_results: dict[tuple, str | None] = {}
         # One row per judged score, for the report
         self.score_rows: list[dict] = []
+        # (bot, model, prompt_label) -> each metric's threshold outcome, which
+        # the report's summary shows as PASS or FAIL
+        self.threshold_outcomes: ThresholdOutcomes = {}
         # Every experiment the run recorded
         self.experiments: list[SideExperiment] = []
         # Per bot: how the cases were sampled, for the report
@@ -597,6 +600,10 @@ class EvaluationOrchestrator:
                 mode="advisory",
             )
             self.stdout.write(f"Thresholds (advisory):\n{report.describe()}")
+            side = (bot_name, run.config["model"], run.config["prompt_label"])
+            self.threshold_outcomes[side] = {
+                o.threshold.metric: o for o in report.outcomes
+            }
         return result
 
     def _record_scores(
@@ -970,6 +977,7 @@ Started: {timestamp}
             metric_names=[m.name for m in config.metrics],
             failures=self.failures,
             answer_records=list(self.answer_records.values()),
+            threshold_outcomes=self.threshold_outcomes,
         )
         if self.pairwise_wins:
             self.stdout.write(
