@@ -241,6 +241,35 @@ async def test_an_unsure_pick_is_logged_without_the_description(mocker, caplog):
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
+async def test_a_routed_ticket_logs_one_line_without_the_description(mocker, caplog):
+    complete = mocker.patch.object(
+        ol_llm,
+        "complete",
+        mocker.AsyncMock(
+            return_value=SimpleNamespace(
+                output=_ticket("refund", due=True),
+                provider_details={
+                    "probabilities": {
+                        "type": {"refund": 0.86, "technical_issue": 0.1, "x": 0.04}
+                    }
+                },
+            )
+        ),
+    )
+    with caplog.at_level(logging.INFO, logger="ai_chatbots.ticket_routing"):
+        await route_ticket("Refund my order for Ada", name="Ada", thread_id="t-1")
+
+    assert (
+        "Ticket routed thread=t-1 type=refund p=0.86 runner_up=technical_issue "
+        "p=0.10 blocked=no due=yes subtype=- team=mit_learn priority=urgent"
+    ) in caplog.text
+    assert "Ada" not in caplog.text
+    assert "order" not in caplog.text
+    # The model call's trace carries the thread, so the ticket leads to it.
+    assert complete.call_args.kwargs["attribution"].thread_id == "t-1"
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
 async def test_route_ticket_files_unclassified_when_the_model_is_not_set_up():
     # No decision endpoint is configured in tests, so ol-llm refuses to build it.
     assert await route_ticket("x") == Routing(tags=[UNCLASSIFIED_TAG])

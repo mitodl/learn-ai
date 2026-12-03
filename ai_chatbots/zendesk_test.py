@@ -1141,7 +1141,7 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
     assert {"id": 701, "value": "technical_issue"} in ticket["custom_fields"]
     assert {"id": 702, "value": "video"} in ticket["custom_fields"]
     route.assert_awaited_once_with(
-        "The week 3 video just spins.", name="Ada", username="ada"
+        "The week 3 video just spins.", name="Ada", username="ada", thread_id=""
     )
 
 

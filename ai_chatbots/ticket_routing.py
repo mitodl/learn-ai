@@ -226,35 +226,59 @@ def _probability(result, question: str, pick: str):
     return result.provider_details["probabilities"][question][pick]
 
 
-async def _ask_subtype(use_case, state, subtypes: dict[str, str], deadline: float):
+def _runner_up(result, pick: str) -> tuple[str, float]:
+    """Return the second most likely type: near the pick, two meanings overlap."""
+    others = {
+        key: value
+        for key, value in result.provider_details["probabilities"]["type"].items()
+        if key != pick
+    }
+    if not others:
+        return "-", 0.0
+    key = max(others, key=others.get)
+    return key, others[key]
+
+
+async def _ask_subtype(  # noqa: PLR0913
+    use_case, state, subtypes: dict[str, str], deadline: float, attribution, thread
+):
     """Return the picked type's subtype, or None if the model is unsure or fails."""
     try:
         async with asyncio.timeout_at(deadline):
             result = await ol_llm.complete(
-                use_case, state, output_type=_subtype_model(subtypes)
+                use_case,
+                state,
+                output_type=_subtype_model(subtypes),
+                attribution=attribution,
             )
         pick = result.output.subtype
         probability = _probability(result, "subtype", pick)
         if probability >= settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE:
             return pick
-        log.info("Ticket subtype unsure (%s at %.2f)", pick, probability)
+        log.info(
+            "Ticket subtype unsure thread=%s (%s at %.2f)", thread, pick, probability
+        )
     except Exception as exc:  # noqa: BLE001
         # No exc_info: frame locals hold the learner's description.
-        log.warning("Ticket subtype failed (%s)", type(exc).__name__)
+        log.warning("Ticket subtype failed thread=%s (%s)", thread, type(exc).__name__)
     return None
 
 
 async def route_ticket(
-    description: str, *, name: str = "", username: str = ""
+    description: str, *, name: str = "", username: str = "", thread_id: str = ""
 ) -> Routing:
     """
     Return what routing adds to a ticket: nothing when routing is off.
 
     Never raises: a slow, failing or unsure classifier yields only the
-    unclassified tag, and the ticket is filed regardless.
+    unclassified tag, and the ticket is filed regardless. Logs one line per
+    ticket, with no learner text; thread_id is the ticket's external_id, and
+    names the model calls' trace (Opik).
     """
     if not settings.AI_TICKET_CLASSIFIER:
         return Routing(tags=[])
+    thread = thread_id or "-"
+    attribution = ol_llm.Attribution(thread_id=thread_id or None)
     threshold = settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
     today = timezone.now().date()
     # The date lets "due on the 3rd" be judged against today. UTC, so it can be a
@@ -293,30 +317,38 @@ async def route_ticket(
                         settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD
                     )
                 },
+                attribution=attribution,
             )
         classification = result.output
         probability = _probability(result, "type", classification.type)
+        runner_up, runner_up_p = _runner_up(result, classification.type)
         unsure = probability < threshold
+        picked = (
+            f"type={classification.type} p={probability:.2f} "
+            f"runner_up={runner_up} p={runner_up_p:.2f} "
+            f"blocked={'yes' if classification.blocked else 'no'} "
+            f"due={'yes' if classification.due_within_48h else 'no'}"
+        )
     except Exception as exc:  # noqa: BLE001
         # No exc_info: frame locals hold the learner's description.
-        log.warning("Ticket classification failed (%s)", type(exc).__name__)
+        log.warning(
+            "Ticket classification failed thread=%s (%s)", thread, type(exc).__name__
+        )
         return Routing(tags=[UNCLASSIFIED_TAG])
     if unsure:
         # Tells an unsure pick from a failure when tuning the cutoff.
-        log.info(
-            "Ticket classification unsure (%s at %.2f)",
-            classification.type,
-            probability,
-        )
+        log.info("Ticket unrouted (unsure) thread=%s %s", thread, picked)
         return Routing(tags=[UNCLASSIFIED_TAG])
     # A second, small question rather than one flat list of every subtype, which
     # would outgrow the model's option and token limits.
     subtypes = config.subtypes.get(classification.type)
     subtype = (
-        await _ask_subtype(use_case, state, subtypes, deadline) if subtypes else None
+        await _ask_subtype(use_case, state, subtypes, deadline, attribution, thread)
+        if subtypes
+        else None
     )
     rule = team_for(config, classification.type, subtype)
-    return Routing(
+    routing = Routing(
         tags=[
             f"tim_type_{classification.type}",
             *([f"tim_subtype_{subtype}"] if subtype else []),
@@ -333,3 +365,12 @@ async def route_ticket(
         type_value=config.type_values.get(classification.type),
         subtype=subtype,
     )
+    log.info(
+        "Ticket routed thread=%s %s subtype=%s team=%s priority=%s",
+        thread,
+        picked,
+        subtype or "-",
+        rule.team if rule else "-",
+        routing.priority,
+    )
+    return routing
