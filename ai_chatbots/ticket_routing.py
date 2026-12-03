@@ -2,9 +2,10 @@
 Classify a support ticket and decide who owns it and how urgent it is.
 
 Only classification is a model call. The types, subtypes, teams and ownership
-rules are edited in the admin; the priority logic stays here, so tone can never
-set it. Nothing here may stop a ticket from being filed: any failure comes back
-as the "unclassified" tag.
+rules are edited in the admin, and start empty: until CS has entered them,
+routing is off. The priority logic stays here, so tone can never set it.
+Nothing here may stop a ticket from being filed: any failure comes back as the
+"unclassified" tag.
 """
 
 import asyncio
@@ -40,8 +41,6 @@ MIN_NAME_PART_LENGTH = 3
 POLICY_TIMEOUT_SECONDS = 3
 # Saves clear it; this only bounds how stale a cache that missed a clear can get.
 CONFIG_CACHE_SECONDS = 300
-GENERAL_TRIAGE = "general_triage"
-LOW_PRIORITY_TYPES = frozenset({"idea", "feedback"})
 PRIORITIES = ("low", "normal", "high", "urgent")
 
 
@@ -60,6 +59,7 @@ class RoutingConfig(NamedTuple):
     # Each type's option in the Zendesk Ticket Type dropdown; a type left out
     # leaves the field unset.
     type_values: dict[str, str]
+    low_priority: frozenset[str] = frozenset()
 
 
 class Routing(NamedTuple):
@@ -79,63 +79,6 @@ class Routing(NamedTuple):
             if value
         }
 
-
-# Used when the admin has no usable configuration. The seed migration starts the
-# admin from the same values.
-DEFAULT_CONFIG = RoutingConfig(
-    types={
-        "bug": (
-            "Something on the site or in a course does not work, such as a page, "
-            "a video, signing in or a submission"
-        ),
-        "refund": "Asks for money back, or about a payment or a charge",
-        "deferral": "Asks to move to a later run of a course",
-        "certificate": "About a certificate: missing, wrong, or how to get one",
-        "content": (
-            "About what a course teaches: a mistake in the material, or a question "
-            "for the course team"
-        ),
-        "accessibility": (
-            "Cannot use something because of a disability, or asks for captions, "
-            "transcripts or an accommodation"
-        ),
-        "idea": "Suggests a new feature or an improvement",
-        "feedback": (
-            "Gives an opinion about the site or a course without asking for help"
-        ),
-        "b2b": (
-            "About an organization: a company or school enrolling a group, or a "
-            "bulk purchase"
-        ),
-        "other": ("Fits none of the types above, or mixes several unrelated problems"),
-    },
-    subtypes={},
-    rules=(
-        *(
-            Rule(kind, None, "learner_support")
-            for kind in ("bug", "refund", "deferral", "certificate")
-        ),
-        Rule("content", None, "course_team"),
-        Rule("accessibility", None, "accessibility"),
-        Rule("idea", None, "product"),
-        Rule("feedback", None, "product"),
-        Rule("b2b", None, "sales_b2b_ops"),
-        Rule(None, None, GENERAL_TRIAGE),
-    ),
-    groups={},
-    # Draft mapping onto the production dropdown, pending CS. Certificate and
-    # idea have no option yet.
-    type_values={
-        "bug": "technical_issue",
-        "refund": "refund",
-        "deferral": "deferral",
-        "content": "course_information",
-        "accessibility": "accessibility_request",
-        "feedback": "learner_feedback",
-        "b2b": "b2b",
-        "other": "other",
-    },
-)
 
 TYPE_QUESTION = "What is the request about?"
 SUBTYPE_QUESTION = "Which of these best describes the request?"
@@ -203,7 +146,8 @@ def _config_from_rows() -> RoutingConfig:
         and (rule.subtype is None or rule.subtype.active)
     )
     groups = {team.key: team.zendesk_group_id for team in SupportTeam.objects.all()}
-    return RoutingConfig(types, subtypes, rules, groups, type_values)
+    low_priority = frozenset(row.key for row in active_types if row.low_priority)
+    return RoutingConfig(types, subtypes, rules, groups, type_values, low_priority)
 
 
 def _usable(config: RoutingConfig) -> bool:
@@ -213,8 +157,8 @@ def _usable(config: RoutingConfig) -> bool:
     )
 
 
-def load_routing_config() -> RoutingConfig:
-    """Return the admin's configuration, or the defaults if it is unusable."""
+def load_routing_config() -> RoutingConfig | None:
+    """Return the admin's configuration, or None (routing off) if it is unusable."""
     try:
         cache = get_django_cache()
         config = cache.get(TICKET_ROUTING_CACHE_KEY)
@@ -223,11 +167,12 @@ def load_routing_config() -> RoutingConfig:
             cache.set(TICKET_ROUTING_CACHE_KEY, config, CONFIG_CACHE_SECONDS)
     except Exception as exc:  # noqa: BLE001
         log.warning("Ticket routing config unreadable (%s)", type(exc).__name__)
-        return DEFAULT_CONFIG
+        return None
     if _usable(config):
         return config
-    log.warning("Ticket routing config unusable, using the defaults")
-    return DEFAULT_CONFIG
+    # Expected until CS fills in the admin: it starts empty.
+    log.warning("Ticket routing needs 2 to 10 active types in the admin; not routing")
+    return None
 
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -253,21 +198,21 @@ def redact(text: str, *, name: str = "", username: str = "") -> str:
     return text
 
 
-def team_for(config: RoutingConfig, kind: str, subtype: str | None) -> Rule:
-    """First matching rule wins; with none, general triage."""
+def team_for(config: RoutingConfig, kind: str, subtype: str | None) -> Rule | None:
+    """First matching rule wins; with none, no team and Zendesk keeps the ticket."""
     for rule in config.rules:
         if rule.type in (None, kind) and rule.subtype in (None, subtype):
             return rule
-    return Rule(None, None, GENERAL_TRIAGE)
+    return None
 
 
 def priority_for(
-    kind: str, *, blocked: bool, due_within_48h: bool, min_priority: str = ""
+    *, low: bool, blocked: bool, due_within_48h: bool, min_priority: str = ""
 ) -> str:
     """Impact and deadline only, never tone. A rule's minimum can only raise it."""
     if blocked or due_within_48h:
         priority = "urgent"
-    elif kind in LOW_PRIORITY_TYPES:
+    elif low:
         priority = "low"
     else:
         priority = "normal"
@@ -323,6 +268,8 @@ async def route_ticket(
     try:
         async with asyncio.timeout_at(deadline):
             config = await database_sync_to_async(load_routing_config)()
+        if config is None:
+            return Routing(tags=[])
         use_case = ol_llm.UseCase(
             app=APP_NAME,
             name="support-ticket-routing",
@@ -373,15 +320,15 @@ async def route_ticket(
         tags=[
             f"tim_type_{classification.type}",
             *([f"tim_subtype_{subtype}"] if subtype else []),
-            f"tim_team_{rule.team}",
+            *([f"tim_team_{rule.team}"] if rule else []),
         ],
         priority=priority_for(
-            classification.type,
+            low=classification.type in config.low_priority,
             blocked=classification.blocked,
             due_within_48h=classification.due_within_48h,
-            min_priority=rule.min_priority,
+            min_priority=rule.min_priority if rule else "",
         ),
-        group_id=config.groups.get(rule.team) or None,
+        group_id=(config.groups.get(rule.team) or None) if rule else None,
         type=classification.type,
         type_value=config.type_values.get(classification.type),
         subtype=subtype,

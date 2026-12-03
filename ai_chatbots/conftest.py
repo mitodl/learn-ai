@@ -403,8 +403,7 @@ def _clear_ticket_routing_cache():
 def routing_rows():
     """
     Replace the routing configuration with one type, one subtype, two teams and
-    a catch-all rule. Transactional tests elsewhere flush the tables, so tests
-    can't rely on the seeded rows.
+    a catch-all rule.
     """
     for model in (
         SupportRoutingRule,

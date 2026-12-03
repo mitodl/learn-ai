@@ -1,7 +1,6 @@
 """Tests for ticket classification, ownership and priority."""
 
 import asyncio
-import importlib
 import logging
 import time
 from types import SimpleNamespace
@@ -9,19 +8,18 @@ from types import SimpleNamespace
 import ol_llm
 import pytest
 from channels.db import database_sync_to_async
-from django.apps import apps as django_apps
 from django.core.cache import caches
 
 from ai_chatbots.models import (
     SupportRoutingRule,
-    SupportTeam,
     SupportTicketSubtype,
     SupportTicketType,
 )
 from ai_chatbots.ticket_routing import (
-    DEFAULT_CONFIG,
     UNCLASSIFIED_TAG,
     Routing,
+    RoutingConfig,
+    Rule,
     load_routing_config,
     priority_for,
     redact,
@@ -32,21 +30,25 @@ from ai_chatbots.ticket_routing import (
 pytestmark = pytest.mark.django_db
 
 DECISION_MODEL = "azure-decision:Decision-1.1"
-TICKET_TYPES = {
-    "bug",
-    "refund",
-    "deferral",
-    "certificate",
-    "content",
-    "accessibility",
-    "idea",
-    "feedback",
-    "b2b",
-    "other",
-}
+# Named the Zendesk way: types after Ticket Type options, teams after groups.
+CONFIG = RoutingConfig(
+    types={
+        "technical_issue": "Something on the site or in a course does not work",
+        "refund": "Asks for money back, or about a payment or a charge",
+        "learner_feedback": "Gives an opinion without asking for help",
+    },
+    subtypes={},
+    rules=(
+        Rule("technical_issue", None, "mit_learn"),
+        Rule("refund", None, "mit_learn", "high"),
+    ),
+    groups={"mit_learn": 123},
+    type_values={"technical_issue": "technical_issue", "refund": "refund"},
+    low_priority=frozenset({"learner_feedback"}),
+)
 
 
-def _ticket(kind="bug", *, blocked=False, due=False):
+def _ticket(kind="technical_issue", *, blocked=False, due=False):
     return SimpleNamespace(type=kind, blocked=blocked, due_within_48h=due)
 
 
@@ -82,57 +84,32 @@ def test_redact_keeps_dates():
     assert redact(text) == text
 
 
-@pytest.mark.parametrize(
-    ("kind", "team"),
-    [
-        ("bug", "learner_support"),
-        ("refund", "learner_support"),
-        ("deferral", "learner_support"),
-        ("certificate", "learner_support"),
-        ("content", "course_team"),
-        ("accessibility", "accessibility"),
-        ("idea", "product"),
-        ("feedback", "product"),
-        ("b2b", "sales_b2b_ops"),
-        ("other", "general_triage"),
-    ],
-)
-def test_the_default_rules_pick_the_first_matching_team(kind, team):
-    assert team_for(DEFAULT_CONFIG, kind, None).team == team
+def test_the_first_matching_rule_owns_the_ticket():
+    assert team_for(CONFIG, "refund", None) == Rule("refund", None, "mit_learn", "high")
 
 
-def test_the_default_rules_name_default_types_and_end_in_a_catch_all():
-    named = {rule.type for rule in DEFAULT_CONFIG.rules if rule.type}
-    assert named <= set(DEFAULT_CONFIG.types) == TICKET_TYPES
-    assert DEFAULT_CONFIG.rules[-1].type is None
-    assert DEFAULT_CONFIG.rules[-1].subtype is None
-
-
-def test_no_matching_rule_goes_to_general_triage():
-    assert team_for(DEFAULT_CONFIG._replace(rules=()), "bug", None).team == (
-        "general_triage"
-    )
+def test_no_matching_rule_means_no_team():
+    assert team_for(CONFIG, "learner_feedback", None) is None
 
 
 @pytest.mark.parametrize(
-    ("kind", "blocked", "due", "min_priority", "expected"),
+    ("low", "blocked", "due", "min_priority", "expected"),
     [
-        ("bug", True, False, "", "urgent"),
-        ("refund", False, True, "", "urgent"),
-        ("refund", False, False, "", "normal"),
-        ("idea", False, False, "", "low"),
-        ("feedback", False, False, "", "low"),
-        ("idea", True, False, "", "urgent"),
-        ("idea", False, False, "high", "high"),
-        ("bug", True, False, "normal", "urgent"),
+        (False, True, False, "", "urgent"),
+        (False, False, True, "", "urgent"),
+        (False, False, False, "", "normal"),
+        (True, False, False, "", "low"),
+        (True, True, False, "", "urgent"),
+        (True, False, False, "high", "high"),
+        (False, True, False, "normal", "urgent"),
     ],
 )
 def test_priority_follows_impact_and_deadline(
-    kind, blocked, due, min_priority, expected
+    low, blocked, due, min_priority, expected
 ):
     assert (
         priority_for(
-            kind, blocked=blocked, due_within_48h=due, min_priority=min_priority
+            low=low, blocked=blocked, due_within_48h=due, min_priority=min_priority
         )
         == expected
     )
@@ -143,6 +120,12 @@ def classifier_on(settings):
     settings.AI_TICKET_CLASSIFIER = DECISION_MODEL
     settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
     settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD = 0.6
+
+
+@pytest.fixture
+def configured(mocker):
+    """Stand in for the admin's rows, for tests that aren't about reading them."""
+    mocker.patch("ai_chatbots.ticket_routing.load_routing_config", return_value=CONFIG)
 
 
 def _classifies_as(mocker, classification, *, probability=0.95, error=None):
@@ -172,19 +155,37 @@ async def test_route_ticket_does_nothing_when_off(settings, mocker):
     complete.assert_not_awaited()
 
 
-@pytest.mark.usefixtures("classifier_on")
+@pytest.mark.usefixtures("classifier_on", "configured")
 async def test_route_ticket_tags_and_prioritises(mocker):
-    _classifies_as(mocker, _ticket("bug", blocked=True))
+    _classifies_as(mocker, _ticket("technical_issue", blocked=True))
     routed = await route_ticket("My video won't play")
     assert routed == Routing(
-        tags=["tim_type_bug", "tim_team_learner_support"],
+        tags=["tim_type_technical_issue", "tim_team_mit_learn"],
         priority="urgent",
-        type="bug",
+        group_id=123,
+        type="technical_issue",
         type_value="technical_issue",
     )
 
 
+@pytest.mark.usefixtures("classifier_on", "configured")
+async def test_a_type_no_rule_names_has_no_team_and_its_own_priority(mocker):
+    _classifies_as(mocker, _ticket("learner_feedback"))
+    routed = await route_ticket("The new dashboard is lovely")
+    assert routed == Routing(
+        tags=["tim_type_learner_feedback"], priority="low", type="learner_feedback"
+    )
+
+
 @pytest.mark.usefixtures("classifier_on")
+async def test_route_ticket_is_off_until_the_admin_has_types(mocker):
+    complete = _classifies_as(mocker, _ticket())
+    # The migration seeds nothing: CS fills in the admin.
+    assert await route_ticket("My video won't play") == Routing(tags=[])
+    complete.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
 async def test_route_ticket_sends_the_model_only_the_redacted_description(mocker):
     complete = _classifies_as(mocker, _ticket())
     await route_ticket("Hi, I'm Ada, ada@example.edu. Video broken.", name="Ada")
@@ -195,7 +196,7 @@ async def test_route_ticket_sends_the_model_only_the_redacted_description(mocker
     assert set(asked) == {"type", "blocked", "due_within_48h"}
 
 
-@pytest.mark.usefixtures("classifier_on")
+@pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.freeze_time("2026-12-02 15:00:00")
 async def test_route_ticket_tells_the_model_todays_date(mocker):
     complete = _classifies_as(mocker, _ticket())
@@ -205,7 +206,7 @@ async def test_route_ticket_tells_the_model_todays_date(mocker):
     assert "2026-12-03" in sent
 
 
-@pytest.mark.usefixtures("classifier_on")
+@pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.parametrize(
     ("probability", "error"),
     [
@@ -220,12 +221,15 @@ async def test_route_ticket_files_unclassified_when_it_cannot_tell(
     mocker, probability, error
 ):
     _classifies_as(
-        mocker, _ticket("bug", blocked=True), probability=probability, error=error
+        mocker,
+        _ticket("technical_issue", blocked=True),
+        probability=probability,
+        error=error,
     )
     assert await route_ticket("x") == Routing(tags=[UNCLASSIFIED_TAG])
 
 
-@pytest.mark.usefixtures("classifier_on")
+@pytest.mark.usefixtures("classifier_on", "configured")
 async def test_an_unsure_pick_is_logged_without_the_description(mocker, caplog):
     _classifies_as(mocker, _ticket("refund"), probability=0.55)
     with caplog.at_level(logging.INFO, logger="ai_chatbots.ticket_routing"):
@@ -236,13 +240,13 @@ async def test_an_unsure_pick_is_logged_without_the_description(mocker, caplog):
     assert "order" not in caplog.text
 
 
-@pytest.mark.usefixtures("classifier_on")
+@pytest.mark.usefixtures("classifier_on", "configured")
 async def test_route_ticket_files_unclassified_when_the_model_is_not_set_up():
     # No decision endpoint is configured in tests, so ol-llm refuses to build it.
     assert await route_ticket("x") == Routing(tags=[UNCLASSIFIED_TAG])
 
 
-@pytest.mark.usefixtures("classifier_on")
+@pytest.mark.usefixtures("classifier_on", "configured")
 async def test_route_ticket_gives_up_on_a_slow_model(mocker, settings):
     settings.AI_TICKET_CLASSIFIER_TIMEOUT = 0.01
 
@@ -268,7 +272,7 @@ async def test_a_slow_config_read_counts_against_the_timeout(mocker, settings):
     complete.assert_not_awaited()
 
 
-@pytest.mark.usefixtures("classifier_on")
+@pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.parametrize(
     ("min_confidence", "yes_threshold", "priority"),
     [(0.8, 0.6, "urgent"), (0.5, 0.8, "normal")],
@@ -285,23 +289,23 @@ async def test_a_ticket_runs_through_a_real_decision_model(
     settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = min_confidence
     settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD = yes_threshold
     with fake_decision_model(
-        choices={"type": "certificate"},
+        choices={"type": "technical_issue"},
         yes={"blocked": 0.7, "due_within_48h": 0.1},
     ) as sent:
-        routed = await route_ticket(
-            "My certificate has the wrong name, Ada.", name="Ada"
-        )
+        routed = await route_ticket("My exam page won't load, Ada.", name="Ada")
 
     assert routed == Routing(
-        tags=["tim_type_certificate", "tim_team_learner_support"],
+        tags=["tim_type_technical_issue", "tim_team_mit_learn"],
         priority=priority,
-        type="certificate",
+        group_id=123,
+        type="technical_issue",
+        type_value="technical_issue",
     )
     [body] = sent
-    assert body["state"].endswith("\n\nMy certificate has the wrong name, [name].")
+    assert body["state"].endswith("\n\nMy exam page won't load, [name].")
     assert set(body["questions"]) == {"type", "blocked", "due_within_48h"}
     criteria = body["questions"]["type"]["criteria"]
-    assert set(criteria) == TICKET_TYPES
+    assert set(criteria) == set(CONFIG.types)
     # Every option carries what it means, not only its label.
     assert all(criteria.values())
 
@@ -439,12 +443,24 @@ def test_load_routing_config_skips_inactive_options(routing_rows):
 
 
 @pytest.mark.parametrize("extra_types", [0, 10], ids=["one_type", "too_many_types"])
-def test_load_routing_config_falls_back_to_the_defaults(routing_rows, extra_types):
+def test_an_unusable_config_turns_routing_off(routing_rows, extra_types):
     SupportTicketType.objects.bulk_create(
         SupportTicketType(key=f"t{n}", label="T", meaning="m")
         for n in range(extra_types)
     )
-    assert load_routing_config() == DEFAULT_CONFIG
+    assert load_routing_config() is None
+
+
+def test_routing_starts_empty():
+    assert not SupportTicketType.objects.exists()
+    assert load_routing_config() is None
+
+
+def test_low_priority_types_come_from_the_admin(routing_rows):
+    SupportTicketType.objects.create(
+        key="learner_feedback", label="Learner Feedback", meaning="m", low_priority=True
+    )
+    assert load_routing_config().low_priority == {"learner_feedback"}
 
 
 def test_a_lone_subtype_is_not_asked(routing_rows):
@@ -477,36 +493,15 @@ def test_load_routing_config_is_cached_until_a_row_is_saved(
     assert set(load_routing_config().types) == {"bug", "other", "refund"}
 
 
-def test_a_config_that_cannot_be_read_falls_back_to_the_defaults(mocker, caplog):
+def test_a_config_that_cannot_be_read_turns_routing_off(mocker, caplog):
     mocker.patch(
         "ai_chatbots.ticket_routing._config_from_rows",
         side_effect=RuntimeError("db down"),
     )
-    assert load_routing_config() == DEFAULT_CONFIG
+    assert load_routing_config() is None
     assert "RuntimeError" in caplog.text
 
 
 def test_an_unusable_config_is_logged(routing_rows, caplog):
-    assert load_routing_config() == DEFAULT_CONFIG
-    assert "default" in caplog.text
-
-
-def test_the_seed_migration_starts_the_admin_from_the_code_defaults():
-    for model in (
-        SupportRoutingRule,
-        SupportTicketSubtype,
-        SupportTicketType,
-        SupportTeam,
-    ):
-        model.objects.all().delete()
-    seed = importlib.import_module("ai_chatbots.migrations.0018_support_ticket_routing")
-    seed.seed_routing(django_apps, None)
-    config = load_routing_config()
-    assert config.types == DEFAULT_CONFIG.types
-    assert config.type_values == DEFAULT_CONFIG.type_values
-    assert config.rules == DEFAULT_CONFIG.rules
-
-
-def test_types_without_a_zendesk_value_send_none():
-    assert set(DEFAULT_CONFIG.type_values) < set(DEFAULT_CONFIG.types)
-    assert "certificate" not in DEFAULT_CONFIG.type_values
+    assert load_routing_config() is None
+    assert "not routing" in caplog.text

@@ -27,7 +27,7 @@ from ai_chatbots.constants import (
     ZENDESK_UNVERIFIED_REQUESTER_NOTE,
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
 )
-from ai_chatbots.ticket_routing import Routing
+from ai_chatbots.ticket_routing import Routing, RoutingConfig, Rule
 from ai_chatbots.utils import get_django_cache
 from ai_chatbots.zendesk import (
     HTTPX_TIMEOUT_PHASES,
@@ -1318,9 +1318,20 @@ def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
 
 
 @pytest.fixture
-def routing_on(settings):
+def routing_on(settings, mocker):
     settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
     settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
+    # The admin starts empty, and routing is off until it has types.
+    mocker.patch(
+        "ai_chatbots.ticket_routing.load_routing_config",
+        return_value=RoutingConfig(
+            types={"technical_issue": "Something does not work", "other": "Else"},
+            subtypes={},
+            rules=(Rule("technical_issue", None, "mit_learn"),),
+            groups={},
+            type_values={},
+        ),
+    )
 
 
 @pytest.mark.usefixtures("routing_on")
@@ -1334,7 +1345,8 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
     words = "Ada Lovelace here, ada@example.edu: the week 3 video just spins."
 
     with fake_decision_model(
-        choices={"type": "bug"}, yes={"blocked": 0.95, "due_within_48h": 0.1}
+        choices={"type": "technical_issue"},
+        yes={"blocked": 0.95, "due_within_48h": 0.1},
     ) as sent:
         result = await file_support_ticket(
             **_ticket_args(description=words, name="Ada Lovelace", username="ada")
@@ -1342,7 +1354,7 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
 
     assert result["reference"] == 7
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert {"tim_type_bug", "tim_team_learner_support"} <= set(ticket["tags"])
+    assert {"tim_type_technical_issue", "tim_team_mit_learn"} <= set(ticket["tags"])
     assert ticket["priority"] == "urgent"
     # Support reads the learner's own words; only the model's copy is redacted.
     assert words in ticket["comment"]["body"]

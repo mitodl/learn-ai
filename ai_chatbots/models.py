@@ -339,7 +339,15 @@ def _check_active_limit(siblings, kind):
 class SupportTicketType(RoutingConfigRow):
     """What a support request is about. The model picks one of the active types."""
 
-    key = models.CharField(max_length=40, unique=True, validators=[ROUTING_KEY])
+    key = models.CharField(
+        max_length=40,
+        unique=True,
+        validators=[ROUTING_KEY],
+        help_text=(
+            "Used in the tim_type_<key> tag. Use the Ticket Type option's value "
+            "where there is one, such as technical_issue."
+        ),
+    )
     label = models.CharField(max_length=80)
     meaning = models.CharField(
         max_length=TICKET_ROUTING_MAX_MEANING_LENGTH, help_text=MEANING_HELP
@@ -350,6 +358,13 @@ class SupportTicketType(RoutingConfigRow):
         help_text=(
             "Its option value in the Zendesk Ticket Type dropdown, such as "
             "technical_issue. Blank leaves the field unset."
+        ),
+    )
+    low_priority = models.BooleanField(
+        default=False,
+        help_text=(
+            "Filed as low priority unless the learner is blocked or has a deadline "
+            "within 48 hours. For requests that need no fix, such as suggestions."
         ),
     )
     active = models.BooleanField(default=True)
@@ -422,7 +437,15 @@ class SupportTicketSubtype(RoutingConfigRow):
 class SupportTeam(RoutingConfigRow):
     """Who owns a ticket, and the Zendesk group it is put in."""
 
-    key = models.CharField(max_length=40, unique=True, validators=[ROUTING_KEY])
+    key = models.CharField(
+        max_length=40,
+        unique=True,
+        validators=[ROUTING_KEY],
+        help_text=(
+            "Used in the tim_team_<key> tag. Name it after its Zendesk group, such "
+            "as mit_learn."
+        ),
+    )
     label = models.CharField(max_length=80)
     zendesk_group_id = models.PositiveBigIntegerField(
         default=0,

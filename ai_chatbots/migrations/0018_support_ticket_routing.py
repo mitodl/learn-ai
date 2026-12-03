@@ -4,123 +4,6 @@ import django.core.validators
 import django.db.models.deletion
 from django.db import migrations, models
 
-# Draft taxonomy and rules from the support-flow diagram. Product confirms them in
-# the admin before routing is turned on. The last item is the matching option of
-# the existing production Ticket Type dropdown, pending CS.
-TYPES = [
-    (
-        "bug",
-        "Bug",
-        "Something on the site or in a course does not work, such as a page, "
-        "a video, signing in or a submission",
-        "technical_issue",
-    ),
-    (
-        "refund",
-        "Refund",
-        "Asks for money back, or about a payment or a charge",
-        "refund",
-    ),
-    ("deferral", "Deferral", "Asks to move to a later run of a course", "deferral"),
-    (
-        "certificate",
-        "Certificate",
-        "About a certificate: missing, wrong, or how to get one",
-        "",
-    ),
-    (
-        "content",
-        "Course content",
-        "About what a course teaches: a mistake in the material, or a question "
-        "for the course team",
-        "course_information",
-    ),
-    (
-        "accessibility",
-        "Accessibility",
-        "Cannot use something because of a disability, or asks for captions, "
-        "transcripts or an accommodation",
-        "accessibility_request",
-    ),
-    ("idea", "Idea", "Suggests a new feature or an improvement", ""),
-    (
-        "feedback",
-        "Feedback",
-        "Gives an opinion about the site or a course without asking for help",
-        "learner_feedback",
-    ),
-    (
-        "b2b",
-        "Organization (B2B)",
-        "About an organization: a company or school enrolling a group, or a bulk "
-        "purchase",
-        "b2b",
-    ),
-    (
-        "other",
-        "Other",
-        "Fits none of the types above, or mixes several unrelated problems",
-        "other",
-    ),
-]
-TEAMS = [
-    ("learner_support", "Learner Support"),
-    ("course_team", "Course team"),
-    ("accessibility", "Accessibility"),
-    ("product", "Product"),
-    ("sales_b2b_ops", "Sales/B2B Ops"),
-    ("general_triage", "General triage"),
-]
-RULES = [
-    ("bug", "learner_support"),
-    ("refund", "learner_support"),
-    ("deferral", "learner_support"),
-    ("certificate", "learner_support"),
-    ("content", "course_team"),
-    ("accessibility", "accessibility"),
-    ("idea", "product"),
-    ("feedback", "product"),
-    ("b2b", "sales_b2b_ops"),
-    (None, "general_triage"),
-]
-
-
-def seed_routing(apps, schema_editor):
-    ticket_type = apps.get_model("ai_chatbots", "SupportTicketType")
-    team = apps.get_model("ai_chatbots", "SupportTeam")
-    rule = apps.get_model("ai_chatbots", "SupportRoutingRule")
-    types = {
-        key: ticket_type.objects.get_or_create(
-            key=key,
-            defaults={
-                "label": label,
-                "meaning": meaning,
-                "zendesk_value": value,
-                "order": order,
-            },
-        )[0]
-        for order, (key, label, meaning, value) in enumerate(TYPES)
-    }
-    teams = {
-        key: team.objects.get_or_create(key=key, defaults={"label": label})[0]
-        for key, label in TEAMS
-    }
-    if not rule.objects.exists():
-        rule.objects.bulk_create(
-            rule(order=(n + 1) * 10, type=types.get(kind), team=teams[owner])
-            for n, (kind, owner) in enumerate(RULES)
-        )
-
-
-def unseed_routing(apps, schema_editor):
-    for name in (
-        "SupportRoutingRule",
-        "SupportTicketSubtype",
-        "SupportTicketType",
-        "SupportTeam",
-    ):
-        apps.get_model("ai_chatbots", name).objects.all().delete()
-
 
 class Migration(migrations.Migration):
     dependencies = [
@@ -147,6 +30,10 @@ class Migration(migrations.Migration):
                     models.CharField(
                         max_length=40,
                         unique=True,
+                        help_text=(
+                            "Used in the tim_team_<key> tag. Name it after its "
+                            "Zendesk group, such as mit_learn."
+                        ),
                         validators=[
                             django.core.validators.RegexValidator(
                                 "^[a-z0-9_]+$",
@@ -193,6 +80,11 @@ class Migration(migrations.Migration):
                     models.CharField(
                         max_length=40,
                         unique=True,
+                        help_text=(
+                            "Used in the tim_type_<key> tag. Use the Ticket Type "
+                            "option's value where there is one, such as "
+                            "technical_issue."
+                        ),
                         validators=[
                             django.core.validators.RegexValidator(
                                 "^[a-z0-9_]+$",
@@ -225,6 +117,17 @@ class Migration(migrations.Migration):
                             "such as technical_issue. Blank leaves the field unset."
                         ),
                         max_length=80,
+                    ),
+                ),
+                (
+                    "low_priority",
+                    models.BooleanField(
+                        default=False,
+                        help_text=(
+                            "Filed as low priority unless the learner is blocked or "
+                            "has a deadline within 48 hours. For requests that need "
+                            "no fix, such as suggestions."
+                        ),
                     ),
                 ),
                 ("active", models.BooleanField(default=True)),
@@ -356,5 +259,4 @@ class Migration(migrations.Migration):
                 fields=("type", "key"), name="unique_support_ticket_subtype_key"
             ),
         ),
-        migrations.RunPython(seed_routing, reverse_code=unseed_routing),
     ]
