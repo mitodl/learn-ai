@@ -2067,11 +2067,14 @@ class SupportBot(TruncatingChatbot):
             answer = _the_answer_in(result)
             if answer:
                 chat.record(answer)
-                # AsyncDjangoSaver keeps it with the checkpoint of the answer.
-                self.config["configurable"][TRACE_METADATA_KEY] = (
-                    dataclasses.asdict(chat.trace) if chat.trace else None
-                )
-            return answer
+        # After the trace closes: if closing it raises, _try_to_answer hands the
+        # turn to the intake script, whose reply must not carry this trace.
+        # AsyncDjangoSaver keeps it with the checkpoint of the answer.
+        if answer:
+            self.config["configurable"][TRACE_METADATA_KEY] = (
+                dataclasses.asdict(chat.trace) if chat.trace else None
+            )
+        return answer
 
     async def _try_to_answer(
         self, message: str, prior_state: dict, extra_state: dict | None = None
