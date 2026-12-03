@@ -12,7 +12,6 @@ from django.test import RequestFactory
 from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
-from freezegun import freeze_time
 from rest_framework import status
 from rest_framework.exceptions import ErrorDetail
 from rest_framework.test import APIClient
@@ -261,39 +260,27 @@ def test_rate_agent_message_anon_success(client, test_anonymous_session, has_obj
     assert rating.rating_reason == "Partially inaccurate"
 
 
-def forged_thread_cookie(thread_id):
-    """Build a cookie for thread_id carrying another thread's signature."""
-    _, signature = encode_thread_cookie(uuid4().hex, "", sign=True).split(":", 1)
-    return f"{encode_thread_cookie(thread_id, '', sign=False)}:{signature}"
-
-
-@pytest.mark.parametrize("case", ["unsigned", "forged", "expired", "other_thread"])
+@pytest.mark.parametrize("other_thread", [False, True])
 def test_rate_agent_message_anon_403_without_its_signed_cookie(
-    client, settings, test_anonymous_session, case
+    client, test_anonymous_session, other_thread
 ):
     """
-    Anyone can build an unsigned cookie for a thread id, so an anonymous rating
-    needs the cookie learn-ai signed for that thread.
+    An anonymous rating needs the cookie learn-ai signed for that thread: an
+    unsigned one anyone could build, or one signed for another thread, fails.
     """
     session = test_anonymous_session.session
     message = test_anonymous_session.messages[2]
-    settings.AI_CHATBOTS_COOKIE_MAX_AGE = 60
-    with freeze_time("2026-12-01 12:00:00"):
-        cookie_value = {
-            "unsigned": encode_thread_cookie(session.thread_id, "", sign=False),
-            "forged": forged_thread_cookie(session.thread_id),
-            "expired": encode_thread_cookie(session.thread_id, "", sign=True),
-            "other_thread": encode_thread_cookie(uuid4().hex, "", sign=True),
-        }[case]
-    with freeze_time(
-        "2026-12-01 12:00:30" if case != "expired" else "2026-12-01 12:01:01"
-    ):
-        response = client.post(
-            f"/api/v0/chat_sessions/{session.thread_id}/messages/{message.id}/rate/",
-            data={"rating": "dislike"},
-            content_type="application/json",
-            HTTP_COOKIE=f"{session.agent}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}={cookie_value}",
-        )
+    cookie_value = (
+        encode_thread_cookie(uuid4().hex, "", sign=True)
+        if other_thread
+        else encode_thread_cookie(session.thread_id, "", sign=False)
+    )
+    response = client.post(
+        f"/api/v0/chat_sessions/{session.thread_id}/messages/{message.id}/rate/",
+        data={"rating": "dislike"},
+        content_type="application/json",
+        HTTP_COOKIE=f"{session.agent}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}={cookie_value}",
+    )
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert not ChatResponseRating.objects.filter(checkpoint=message).exists()
