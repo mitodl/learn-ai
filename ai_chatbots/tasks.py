@@ -55,9 +55,14 @@ def record_rating_feedback(checkpoint_pk: int):
 
     :param checkpoint_pk: the primary key of the rated DjangoCheckpoint
     """
-    rating = ChatResponseRating.objects.select_related("checkpoint").get(
-        checkpoint_id=checkpoint_pk
+    # None when delete_stale_sessions removed the session before this ran.
+    rating = (
+        ChatResponseRating.objects.select_related("checkpoint")
+        .filter(checkpoint_id=checkpoint_pk)
+        .first()
     )
+    if rating is None:
+        return
     stored = rating.checkpoint.metadata.get(TRACE_METADATA_KEY)
     if not stored or rating.rating not in RATING_FEEDBACK_VALUES:
         return

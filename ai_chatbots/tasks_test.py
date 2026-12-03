@@ -185,3 +185,16 @@ def test_a_rating_with_nothing_to_record(feedback, rating, trace):
 
     feedback.log.assert_not_called()
     feedback.flush.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_a_rating_of_a_deleted_session_records_nothing(feedback):
+    """delete_stale_sessions may remove the session before the task runs."""
+    rated = rated_reply("like")
+    checkpoint_pk = rated.checkpoint.pk
+    rated.checkpoint.delete()
+
+    record_rating_feedback(checkpoint_pk)
+
+    feedback.log.assert_not_called()
+    feedback.flush.assert_not_called()
