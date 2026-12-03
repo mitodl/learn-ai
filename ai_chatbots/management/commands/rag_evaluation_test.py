@@ -5,11 +5,15 @@ from pathlib import Path
 import pytest
 from django.core.management import CommandError, call_command
 
+from ai_chatbots.evaluation.evaluators import BOT_EVALUATORS
 from ai_chatbots.evaluation.gates import GATES
 from ai_chatbots.evaluation.metrics import DEFAULT_JUDGE_MODEL, MetricMode
 from ai_chatbots.evaluation.orchestrator import EvaluationOrchestrator, _bot_metrics
 
 pytestmark = pytest.mark.django_db
+
+# A gate judged on a handful of cases says little about the bot
+MIN_GATE_CASES = 10
 
 
 @pytest.fixture
@@ -136,6 +140,26 @@ def test_gate_declarations(mock_stdout, bot_name):
     }
     assert gate.mode == "advisory"
     assert all(Path(f).exists() for f in gate.data_files)
+
+
+@pytest.mark.parametrize("bot_name", sorted(GATES))
+def test_gate_cases_load(bot_name):
+    """Every case in a gate's files is valid for its bot, and enough load to judge."""
+    gate = GATES[bot_name]
+    bot_class, evaluator_class = BOT_EVALUATORS[bot_name]
+    evaluator = evaluator_class(bot_class, bot_name, data_file=list(gate.data_files))
+    in_files = []
+    for data_file in gate.data_files:
+        evaluator.data_file = data_file
+        in_files.extend(evaluator.load_test_cases())
+
+    cases = evaluator.load_cases(
+        require_reference=gate.metric_mode
+        in (MetricMode.correctness, MetricMode.require_expected)
+    )
+
+    assert all(evaluator.validate_test_case(case) for case in in_files)
+    assert len(cases) >= MIN_GATE_CASES
 
 
 def test_gate_runs_each_bot(run_evaluation):

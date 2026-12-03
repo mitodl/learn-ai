@@ -86,12 +86,12 @@ GATES = {
         thresholds=_thresholds(CORRECTNESS, HALLUCINATION),
     ),
     "video_gpt": EvaluationGate(
-        data_files=("test_json/rag_evaluation.json",),
+        data_files=(f"{EVALUATION_SETS}/video_questions.json",),
         metric_mode=MetricMode.reference_free,
         thresholds=REFERENCE_FREE,
     ),
     "tutor": EvaluationGate(
-        data_files=("test_json/rag_evaluation.json",),
+        data_files=(f"{EVALUATION_SETS}/tutor_problems.json",),
         metric_mode=MetricMode.tutor_rubric,
         thresholds=_thresholds(TUTORING_QUALITY),
     ),
