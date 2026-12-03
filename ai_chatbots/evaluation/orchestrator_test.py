@@ -1039,9 +1039,26 @@ def _judge(messages, info: AgentInfo) -> ModelResponse:
     return ModelResponse(parts=[ToolCallPart(tool.name, args)])
 
 
-@pytest.mark.usefixtures("bot")
-async def test_judged_through_ol_llm(orchestrator, mock_stdout):
+# An expected answer no other text in the run contains
+EXPECTED_MARKER = "EXPECTED-a8d3f1: exams are 70 percent"
+
+
+async def test_judged_through_ol_llm(orchestrator, bot, mock_stdout):
     """With the real metrics and pairwise judge, every verdict is an ol-llm call."""
+    bot.load_cases.side_effect = lambda **_: [
+        base.TestCaseSpec(
+            question="Q1",
+            expected_output=EXPECTED_MARKER,
+            metadata={"case_id": "f.json#Q1"},
+        )
+    ]
+
+    def answers(model, *_args, prompt_label="default", **_kwargs):
+        answer = _answer(model, "Q1", "f.json#Q1", prompt_label)
+        answer.expected_output = EXPECTED_MARKER
+        return [answer]
+
+    bot.evaluate_model.side_effect = answers
     config = orchestrator.create_evaluation_config(
         ["model-a", "model-b"], JUDGE, correctness_only=True
     )
@@ -1066,8 +1083,11 @@ async def test_judged_through_ol_llm(orchestrator, mock_stdout):
     # "A" in both orders: the orders disagree, so a tie
     assert orchestrator.pairwise_wins["test_bot"][("model-b", "model-a")]["tie"] == 1
     assert "All thresholds met." in _output(mock_stdout)
-    # Correctness is shown the expected answer; the pairwise judge is not
-    assert any("Expected answer (a rubric)" in s for s in shown)
+    # Correctness is shown the expected answer; the pairwise judge is not, under
+    # any name
+    assert any(
+        "Expected answer (a rubric)" in s and EXPECTED_MARKER in s for s in shown
+    )
     pairwise = [s for s in shown if "Answer A" in s]
     assert pairwise
-    assert not any("expected_output" in s for s in pairwise)
+    assert not any(EXPECTED_MARKER in s for s in pairwise)
