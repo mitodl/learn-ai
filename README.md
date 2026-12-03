@@ -75,7 +75,7 @@ The `azure/` models (e.g. `azure/gpt-4o`, `azure/gpt-5.2`) authenticate with an 
 
    `AZURE_TOKEN_CREDENTIALS` sends `DefaultAzureCredential` straight to the CLI login instead of probing for a managed identity first.
 
-3. Start the stack and log in once. The login lives in the `azure_cli` volume, which `web` and `celery` share, so it survives container restarts. To log out of both, run `docker compose exec web az logout` (`docker compose down -v` also deletes the database volume):
+3. Start the stack and log in once. The login lives in the `azure_cli` volume, which `web` and `celery` share, so it survives container restarts. To log out of both, run `docker compose exec web az logout`, then `docker compose restart web celery`, because each running process keeps the token it already has until that token nears expiry (`docker compose down -v` also deletes the database volume):
 
    ```
    docker compose up -d
@@ -90,7 +90,7 @@ To check the login and the role assignment without going through a chatbot:
 docker compose exec web python manage.py shell -c "import litellm; from ai_chatbots.utils import get_azure_openai_kwargs; kw = get_azure_openai_kwargs(); print(litellm.completion(model='azure/gpt-4o', api_base=kw['api_base'], messages=[{'role': 'user', 'content': 'Reply with OK'}], **kw['model_kwargs']).choices[0].message.content)"
 ```
 
-A 401 `PermissionDenied` means the login worked but your account is not in the group yet. If you were added recently, run `az login` again.
+A 401 `AuthenticationError` saying your account "lacks the required data action" means the login worked but your account is not in the group yet. If you were added recently, run `az login` again, then `docker compose restart web celery` so the running processes drop their cached token.
 
 ### Frontend Configuration & EdX integration
 
