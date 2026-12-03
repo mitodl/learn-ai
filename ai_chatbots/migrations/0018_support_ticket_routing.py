@@ -124,7 +124,7 @@ def unseed_routing(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("ai_chatbots", "0016_support_widget_text"),
+        ("ai_chatbots", "0017_gpt_6_models"),
     ]
 
     operations = [

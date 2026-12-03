@@ -499,7 +499,7 @@ def test_the_seed_migration_starts_the_admin_from_the_code_defaults():
         SupportTeam,
     ):
         model.objects.all().delete()
-    seed = importlib.import_module("ai_chatbots.migrations.0017_support_ticket_routing")
+    seed = importlib.import_module("ai_chatbots.migrations.0018_support_ticket_routing")
     seed.seed_routing(django_apps, None)
     config = load_routing_config()
     assert config.types == DEFAULT_CONFIG.types
