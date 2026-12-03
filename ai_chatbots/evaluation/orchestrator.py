@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -44,6 +45,8 @@ from ai_chatbots.evaluation.metrics import (
 )
 from ai_chatbots.evaluation.reporting import EvaluationReporter
 from main.test_utils import load_json_with_settings
+
+log = logging.getLogger(__name__)
 
 # Constants
 ERROR_LOG_MIN_SIZE = 500  # Minimum file size to indicate errors beyond header
@@ -701,15 +704,36 @@ class EvaluationOrchestrator:
         self.stdout.write(f"\n===== Pairwise preference for {bot_name} =====")
         for candidate, reference in pairs:
             self.stdout.write(f"{candidate.side} against {reference.side}")
-            comparison = judge_pairwise(
-                candidate.result,
-                reference.result.experiment_id,
-                judge=config.judge,
-                criteria=criteria,
-                app=APP_NAME,
-                answer_fields=PAIRWISE_FIELDS,
-                threads=threads,
-            )
+            try:
+                comparison = judge_pairwise(
+                    candidate.result,
+                    reference.result.experiment_id,
+                    judge=config.judge,
+                    criteria=criteria,
+                    app=APP_NAME,
+                    answer_fields=PAIRWISE_FIELDS,
+                    threads=threads,
+                )
+            except Exception as error:
+                # One pair's judge must not end the run: the other pairs, later
+                # bots and the report still run
+                log.exception(
+                    "Pairwise judge failed on %s: %s against %s",
+                    bot_name,
+                    candidate.side,
+                    reference.side,
+                )
+                self.failures.add(
+                    bot_name,
+                    "pairwise judge error",
+                    model=candidate.model,
+                    prompt_label=candidate.prompt_label,
+                    detail=(
+                        f"{candidate.side} against {reference.side}: "
+                        f"{type(error).__name__}: {error}"
+                    ),
+                )
+                continue
             items = {item.dataset_item_id: item.item for item in candidate.result.items}
             unanswered = {
                 item.dataset_item_id

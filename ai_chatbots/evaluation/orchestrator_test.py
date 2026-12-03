@@ -725,6 +725,61 @@ class TestPairwise:
         # Only a baseline run keeps per-case winners
         assert orchestrator.pairwise_results == {}
 
+    @pytest.mark.usefixtures("bot")
+    async def test_pairwise_judge_error_is_a_failure(
+        self, orchestrator, scripted, mocker, mock_stdout
+    ):
+        """A pair whose judge raises is a failure; later pairs and bots still run."""
+        scripted()
+        registry = orchestration.BOT_EVALUATORS
+        registry["other_bot"] = registry["test_bot"]
+        judged = []
+
+        def compare(candidate, reference, **_kwargs):
+            judged.append(candidate.name)
+            if len(judged) == 1:
+                msg = "'NoneType' object has no attribute 'choices'"
+                raise AttributeError(msg)
+            return PairwiseComparison(
+                metric="win_rate_vs_baseline",
+                candidate=candidate.experiment_id,
+                reference=reference,
+                verdicts=(),
+            )
+
+        mocker.patch(
+            "ai_chatbots.evaluation.orchestrator.judge_pairwise", side_effect=compare
+        )
+        config = orchestrator.create_evaluation_config(
+            ["model-a", "model-b", "model-c"], JUDGE, pairwise_only=True
+        )
+
+        await orchestrator.run_evaluation(
+            config,
+            bot_names=["test_bot", "other_bot"],
+            use_prompts=False,
+            pairwise=True,
+        )
+
+        assert judged == [
+            "rag_evaluation test_bot model-b",
+            "rag_evaluation test_bot model-c",
+            "rag_evaluation other_bot model-b",
+            "rag_evaluation other_bot model-c",
+        ]
+        assert [
+            (f.bot, f.kind, f.model, f.detail) for f in orchestrator.failures.items
+        ] == [
+            (
+                "test_bot",
+                "pairwise judge error",
+                "model-b",
+                "model-b against model-a: AttributeError: "
+                "'NoneType' object has no attribute 'choices'",
+            )
+        ]
+        assert "EVALUATION COMPLETE" in _output(mock_stdout)
+
     async def test_pairwise_skips_are_failures(
         self, orchestrator, bot, scripted, pairwise_returns
     ):
