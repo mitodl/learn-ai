@@ -153,17 +153,16 @@ def encode_thread_cookie(thread_id: str, object_id: str, *, sign: bool) -> str:
 
 def parse_thread_cookie(value: str | None) -> ThreadCookie | None:
     """
-    Read a thread cookie value, or return None if it holds no usable thread.
+    Read a signed or legacy unsigned thread cookie value.
 
-    Accepts both signed values and legacy unsigned base64 ones. Base64 has no
-    ':', and a signature always adds one, so a ':' means signed. A bad, tampered
-    or expired value gives None instead of raising, so the request starts a new
-    thread rather than failing until the cookie expires.
+    Return None, never raise, for a value with no usable thread (bad, tampered
+    or expired), so the request starts a new thread instead of failing.
     """
     # Checked before decoding, which skips characters outside base64. A value
     # that passes is also safe to send back in a Set-Cookie header.
     if not value or not THREAD_COOKIE_RE.fullmatch(value):
         return None
+    # Base64 has no ':', and a signature always adds one
     signed = ":" in value
     try:
         if signed:

@@ -35,7 +35,7 @@ from ai_chatbots.factories import (
 )
 from ai_chatbots.learner_api import forwarded_learner_session, has_learner_session
 from ai_chatbots.models import UserChatSession
-from ai_chatbots.utils import encode_thread_cookie, parse_thread_cookie
+from ai_chatbots.utils import ThreadCookie, encode_thread_cookie, parse_thread_cookie
 from main.exceptions import AsyncThrottled
 from main.factories import UserFactory
 
@@ -949,49 +949,26 @@ async def test_assign_thread_cookie_falls_back_to_anon(
     assert thread_id == anon_thread_id
 
 
+@pytest.mark.parametrize("sign", [False, True])
 @pytest.mark.parametrize("same_session", [True, False])
 async def test_assign_thread_cookie_anon_thread_needs_its_session(
-    syllabus_consumer, same_session
+    syllabus_consumer, same_session, sign
 ):
-    """An anonymous thread in the cookie is only resumed by the session that started it."""
+    """
+    An anonymous thread in the cookie is only resumed by the session that
+    started it, signed or not, so rolling back from signing keeps it.
+    """
     anon_thread_id = uuid4().hex
     anon_cookie_name = (
         f"{syllabus_consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
     )
     syllabus_consumer.scope["cookies"] = {
-        anon_cookie_name: urlsafe_base64_encode(force_bytes(anon_thread_id)),
+        anon_cookie_name: encode_thread_cookie(
+            anon_thread_id, "this_course", sign=sign
+        ),
         AI_SESSION_COOKIE_KEY: (SESSION_KEY if same_session else uuid4().hex),
     }
     syllabus_consumer.scope["user"] = AnonymousUser()
-    await UserChatSession.objects.acreate(
-        thread_id=anon_thread_id,
-        agent=SyllabusBot.__name__,
-        dj_session_key=SESSION_KEY,
-    )
-
-    thread_id, cookies = await syllabus_consumer.assign_thread_cookies(AnonymousUser())
-
-    assert (thread_id == anon_thread_id) is same_session
-    # Lasts as long as the thread cookie, so the thread survives a browser restart
-    assert cookies[2].max_age == settings.AI_CHATBOTS_COOKIE_MAX_AGE
-
-
-async def test_assign_thread_cookie_reads_a_signed_cookie(syllabus_consumer):
-    """
-    A signed cookie continues its thread under the same rules as an unsigned one,
-    so going back to a release that doesn't sign keeps open conversations.
-    """
-    anon_thread_id = uuid4().hex
-    anon_cookie_name = (
-        f"{syllabus_consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
-    )
-    syllabus_consumer.scope["user"] = AnonymousUser()
-    syllabus_consumer.scope["cookies"] = {
-        anon_cookie_name: encode_thread_cookie(
-            anon_thread_id, "this_course", sign=True
-        ),
-        AI_SESSION_COOKIE_KEY: SESSION_KEY,
-    }
     await UserChatSession.objects.acreate(
         thread_id=anon_thread_id,
         agent=SyllabusBot.__name__,
@@ -1002,9 +979,12 @@ async def test_assign_thread_cookie_reads_a_signed_cookie(syllabus_consumer):
         AnonymousUser(), object_id="this_course"
     )
 
-    assert thread_id == anon_thread_id
-    anon_cookie = next(c for c in cookies if c.name == anon_cookie_name)
-    assert parse_thread_cookie(anon_cookie.value).signed is False
+    assert (thread_id == anon_thread_id) is same_session
+    assert parse_thread_cookie(cookies[1].value) == ThreadCookie(
+        thread_id=thread_id, object_id="this_course", signed=False
+    )
+    # Lasts as long as the thread cookie, so the thread survives a browser restart
+    assert cookies[2].max_age == settings.AI_CHATBOTS_COOKIE_MAX_AGE
 
 
 async def test_assign_thread_cookie_object_id_with_a_separator(syllabus_consumer):
@@ -1494,47 +1474,19 @@ async def test_rate_limit_message(mocker, wait_time, formatted_time, django_sess
     )
 
 
-async def test_rate_limited_response_keeps_the_request_cookies(
-    mock_http_consumer_send, mocker, django_session
-):
-    """
-    A throttled response sets the request's own thread and session cookies, so a
-    client that stores whatever a response sets keeps its thread. Values we
-    couldn't have issued aren't echoed back.
-    """
-    mocker.patch(
-        "ai_chatbots.consumers.SyllabusBotHttpConsumer.check_throttles",
-        side_effect=AsyncThrottled(30),
-    )
-    consumer = consumers.SyllabusBotHttpConsumer()
-    anon_cookie_name = f"{consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
-    auth_cookie_name = f"{consumer.ROOM_NAME}_{AI_THREAD_COOKIE_KEY}"
-    anon_value = encode_thread_cookie(uuid4().hex, "MITx+6.00.1x", sign=False)
-    consumer.scope = {
-        "user": AnonymousUser(),
-        "session": django_session,
-        "cookies": {
-            anon_cookie_name: anon_value,
-            auth_cookie_name: "!!not-base64!!",
-            AI_SESSION_COOKIE_KEY: SESSION_KEY,
-        },
-    }
-
-    await consumer.handle('{"message": "hello", "course_id": "MITx+6.00.1x"}')
-
-    values = set_cookie_values(mock_http_consumer_send.send_headers)
-    assert values[anon_cookie_name] == anon_value
-    assert values[AI_SESSION_COOKIE_KEY] == SESSION_KEY
-    assert auth_cookie_name not in values
+# Django unquotes the octal escapes to CR/LF, and base64 decoding skips them,
+# so without the format check this reads as the thread "abc"
+CRLF_COOKIE = '"YWJj\\015\\012"'
 
 
 @pytest.mark.parametrize("throttled", [True, False])
-async def test_only_cookies_we_could_issue_are_sent_back(
+async def test_response_sends_back_only_cookies_we_could_issue(
     mock_http_consumer_send, mocker, django_session, throttled
 ):
     """
-    A cookie that unquotes to control characters or delimiters is not echoed
-    into a Set-Cookie header, on the throttled response or the anonymous one.
+    A throttled response sets the request's own thread and session cookies, so
+    the xblock keeps its thread. No response echoes a cookie that unquotes to
+    control characters into Set-Cookie.
     """
     if throttled:
         mocker.patch(
@@ -1542,20 +1494,18 @@ async def test_only_cookies_we_could_issue_are_sent_back(
             side_effect=AsyncThrottled(30),
         )
     consumer = consumers.SyllabusBotHttpConsumer()
+    consumer.channel_name = "test_channel"
     anon_cookie_name = f"{consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
     auth_cookie_name = f"{consumer.ROOM_NAME}_{AI_THREAD_COOKIE_KEY}"
-    # Django unquotes the octal escapes to CR/LF, and base64 decoding skips
-    # them, so without the check this reads as the thread "abc"
-    raw = '"YWJj\\015\\012"'
+    anon_value = encode_thread_cookie(uuid4().hex, "MITx+6.00.1x", sign=False)
     consumer.scope = {
         "user": AnonymousUser(),
         "session": django_session,
         "cookies": parse_cookie(
-            f"{anon_cookie_name}={raw}; {auth_cookie_name}={raw}; "
+            f"{anon_cookie_name}={anon_value}; {auth_cookie_name}={CRLF_COOKIE}; "
             f"{AI_SESSION_COOKIE_KEY}={SESSION_KEY}"
         ),
     }
-    consumer.channel_name = "test_channel"
     assert "\r\n" in consumer.scope["cookies"][auth_cookie_name]
 
     await consumer.handle('{"message": "hello", "course_id": "MITx+6.00.1x"}')
@@ -1563,8 +1513,9 @@ async def test_only_cookies_we_could_issue_are_sent_back(
     headers = mock_http_consumer_send.send_headers.call_args.kwargs["headers"]
     assert not any(b"\r" in value or b"\n" in value for _, value in headers)
     values = set_cookie_values(mock_http_consumer_send.send_headers)
+    assert values[AI_SESSION_COOKIE_KEY] == SESSION_KEY
     if throttled:
-        assert anon_cookie_name not in values
+        assert values[anon_cookie_name] == anon_value
         assert auth_cookie_name not in values
     else:
         assert values[auth_cookie_name] == ""

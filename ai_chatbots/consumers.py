@@ -266,25 +266,34 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
                 return cookie.thread_id
         return None
 
+    @property
+    def user_cookie_key(self) -> str:
+        """Name of the signed-in user's thread cookie for this bot."""
+        return f"{self.ROOM_NAME}_{AI_THREAD_COOKIE_KEY}"
+
+    @property
+    def anon_cookie_key(self) -> str:
+        """Name of the anonymous thread cookie for this bot."""
+        return f"{self.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
+
+    def request_session_key(self) -> str:
+        """Return the request's session key if it's in the format we issue."""
+        key = (self.scope.get("cookies") or {}).get(AI_SESSION_COOKIE_KEY) or ""
+        return key if re.fullmatch(r"[0-9a-f]{32}", key) else ""
+
     def request_cookies_to_resend(self) -> list[ChatbotCookie]:
         """
-        Return the request's own thread and session cookies, for a response
-        that assigns none. A client that stores whatever cookies a response sets,
-        like the LMS chat xblock, would otherwise lose its thread.
+        Return the request's own valid thread and session cookies, for a
+        response that assigns none.
         """
         request_cookies = self.scope.get("cookies") or {}
         max_age = settings.AI_CHATBOTS_COOKIE_MAX_AGE
         cookies = [
             ChatbotCookie(name=key, value=request_cookies[key], max_age=max_age)
-            for key in (
-                f"{self.ROOM_NAME}_{AI_THREAD_COOKIE_KEY}",
-                f"{self.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}",
-            )
-            # Only values we could have issued, so nothing odd is echoed back
+            for key in (self.user_cookie_key, self.anon_cookie_key)
             if parse_thread_cookie(request_cookies.get(key))
         ]
-        session_key = request_cookies.get(AI_SESSION_COOKIE_KEY) or ""
-        if re.fullmatch(r"[0-9a-f]{32}", session_key):
+        if session_key := self.request_session_key():
             cookies.append(
                 ChatbotCookie(
                     name=AI_SESSION_COOKIE_KEY, value=session_key, max_age=max_age
@@ -308,16 +317,14 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         """
         if not object_id:
             object_id = ""
-        latest_cookie_key = f"{self.ROOM_NAME}_{AI_THREAD_COOKIE_KEY}"
-        anon_cookie_key = f"{self.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
+        latest_cookie_key = self.user_cookie_key
+        anon_cookie_key = self.anon_cookie_key
 
         current_thread_id = None
         self.ident = self.get_ident()
         self.user_id = self.get_trace_ident()
         # A random key in the format we issue, independent of the Django session
-        cookie_session_key = self.scope["cookies"].get(AI_SESSION_COOKIE_KEY) or ""
-        if not re.fullmatch(r"[0-9a-f]{32}", cookie_session_key):
-            cookie_session_key = uuid4().hex
+        cookie_session_key = self.request_session_key() or uuid4().hex
         shared_key = self.shared_session_key if user.is_anonymous else None
         self.session_key = shared_key or cookie_session_key
         if clear_history:
@@ -557,8 +564,8 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
                     f" peer {request.META['REMOTE_ADDR']})"
                 )
             log.info(log_msg)
-            # Throttles run before any cookies are assigned. Keep the client's
-            # so its next message carries on the same thread.
+            # Cookies aren't assigned yet; the xblock stores whatever a
+            # response sets, so send the request's own back.
             await self.start_response(
                 status=200, cookies=self.request_cookies_to_resend()
             )
