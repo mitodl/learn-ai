@@ -20,6 +20,7 @@ from ai_chatbots.constants import (
     ZENDESK_DEVICE_MOBILE_TAG,
     ZENDESK_DEVICE_TABLET_TAG,
     ZENDESK_OAUTH_TOKEN_PATH,
+    ZENDESK_ROUTING_REFUSED_TAG,
     ZENDESK_SUPPORT_INTAKE_TAG,
     ZENDESK_TICKET_PATH,
     ZENDESK_UNVERIFIED_REQUESTER_NOTE,
@@ -90,7 +91,10 @@ def max_filing_seconds() -> int:
     """
     budget = settings.REQUESTS_TIMEOUT * HTTPX_TIMEOUT_PHASES * WORST_PATH_REQUESTS
     if settings.AI_TICKET_CLASSIFIER:
+        # The classifier, and the re-post without a group after Zendesk refuses
+        # one: a token mint (if the cache lost it) plus the POST.
         budget += math.ceil(settings.AI_TICKET_CLASSIFIER_TIMEOUT)
+        budget += settings.REQUESTS_TIMEOUT * HTTPX_TIMEOUT_PHASES * 2
     return budget
 
 
@@ -177,6 +181,36 @@ async def _post_ticket(
         json={"ticket": ticket_data},
         headers=headers,
         timeout=settings.REQUESTS_TIMEOUT,
+    )
+
+
+async def _unrouted_if_refused(
+    client, response, ticket_data: dict, routing: Routing, thread_id: str
+):
+    """
+    File the ticket again without its group if Zendesk refused it.
+
+    Zendesk refuses the whole ticket for a group id it doesn't know (a typo in
+    the admin), so it is filed without one rather than not at all. Priority
+    stays: it comes from a fixed list Zendesk always accepts. A new key: the
+    refused request created nothing to de-duplicate.
+    """
+    if response.status_code != HTTPStatus.UNPROCESSABLE_ENTITY or not routing.group_id:
+        return response
+    try:
+        # Field names only: the values can hold the learner's email.
+        refused = sorted(response.json().get("details", {}))
+    except (ValueError, AttributeError, TypeError):
+        refused = []
+    log.warning(
+        "Zendesk refused the routed ticket (%s); filing it without a group", refused
+    )
+    unrouted = {key: value for key, value in ticket_data.items() if key != "group_id"}
+    unrouted["tags"] = [*ticket_data["tags"], ZENDESK_ROUTING_REFUSED_TAG]
+    return await _post_ticket(
+        client,
+        unrouted,
+        idempotency_key=f"{thread_id}:unrouted" if thread_id else "",
     )
 
 
@@ -351,6 +385,9 @@ async def file_support_ticket(  # noqa: PLR0913
             response = await _post_ticket(
                 client, ticket_data, idempotency_key=thread_id, force_refresh=True
             )
+        response = await _unrouted_if_refused(
+            client, response, ticket_data, routing, thread_id
+        )
         response.raise_for_status()
     except Exception as exc:  # noqa: BLE001
         uncertain = _outcome_is_unknown(exc)

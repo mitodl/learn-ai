@@ -101,6 +101,10 @@ ZENDESK_SUPPORT_INTAKE_TAG = "tim_support_intake"
 # from an authenticated session, so support does not read it as confirmed.
 ZENDESK_UNVERIFIED_REQUESTER_TAG = "tim_unverified_requester"
 
+# Zendesk refused the routed ticket (an unknown group id), so it was filed
+# without a group.
+ZENDESK_ROUTING_REFUSED_TAG = "tim_routing_refused"
+
 # The same warning in the body. The name and username fields look no different
 # when a learner typed them than when a session vouched for them, and an agent
 # about to act on the ticket reads the body rather than the tag list.
