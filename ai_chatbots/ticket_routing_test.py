@@ -8,45 +8,45 @@ from types import SimpleNamespace
 import ol_llm
 import pytest
 from channels.db import database_sync_to_async
-from django.core.cache import caches
 
-from ai_chatbots.models import (
-    SupportRoutingRule,
-    SupportTicketSubtype,
-    SupportTicketType,
-)
+from ai_chatbots.models import SupportTeam, SupportTicketType
 from ai_chatbots.ticket_routing import (
     UNCLASSIFIED_TAG,
     Routing,
-    RoutingConfig,
-    Rule,
     load_routing_config,
     priority_for,
     redact,
     route_ticket,
-    team_for,
 )
 
 pytestmark = pytest.mark.django_db
 
 DECISION_MODEL = "azure-decision:Decision-1.1"
-# Named the Zendesk way: types after Ticket Type options, teams after groups.
-CONFIG = RoutingConfig(
-    types={
-        "technical_issue": "Something on the site or in a course does not work",
-        "refund": "Asks for money back, or about a payment or a charge",
-        "learner_feedback": "Gives an opinion without asking for help",
-    },
-    subtypes={},
-    rules=(
-        Rule("technical_issue", None, "mit_learn"),
-        Rule("refund", None, "mit_learn"),
-    ),
-    groups={"mit_learn": 123},
-    type_values={"technical_issue": "technical_issue", "refund": "refund"},
-    low_priority=frozenset({"learner_feedback"}),
-    zendesk_types={"technical_issue": "incident"},
-)
+
+
+def _config():
+    """Named the Zendesk way: types after Ticket Type options, teams after groups."""
+    mit_learn = SupportTeam(key="mit_learn", label="MIT Learn", zendesk_group_id=123)
+    return {
+        "technical_issue": SupportTicketType(
+            key="technical_issue",
+            meaning="Something on the site or in a course does not work",
+            zendesk_value="technical_issue",
+            zendesk_ticket_type="incident",
+            team=mit_learn,
+        ),
+        "refund": SupportTicketType(
+            key="refund",
+            meaning="Asks for money back, or about a payment or a charge",
+            zendesk_value="refund",
+            team=mit_learn,
+        ),
+        "learner_feedback": SupportTicketType(
+            key="learner_feedback",
+            meaning="Gives an opinion without asking for help",
+            low_priority=True,
+        ),
+    }
 
 
 def _ticket(kind="technical_issue", *, blocked=False, due=False):
@@ -80,17 +80,27 @@ def test_redact_only_removes_whole_names(text, name, username):
     assert redact(text, name=name, username=username) == text
 
 
-def test_redact_keeps_dates():
-    text = "My exam closes on 2026-12-03 at noon."
+@pytest.mark.parametrize(
+    "date",
+    [
+        "2026-12-03",
+        "2026-12-03 10:00",
+        "03-12-2026",
+        "03.12.2026",
+        "03.12.2026 10:00",
+        "12/03/2026",
+        "3 12 2026",
+    ],
+)
+def test_redact_keeps_dates(date):
+    """The deadline question needs the date, whichever way the learner writes it."""
+    text = f"My exam closes on {date} at noon."
     assert redact(text) == text
 
 
-def test_the_first_matching_rule_owns_the_ticket():
-    assert team_for(CONFIG, "refund", None) == Rule("refund", None, "mit_learn")
-
-
-def test_no_matching_rule_means_no_team():
-    assert team_for(CONFIG, "learner_feedback", None) is None
+def test_redact_keeps_a_name_that_is_also_a_month():
+    out = redact("May Chen here, my exam is due May 5.", name="May Chen")
+    assert out == "[name] here, my exam is due May 5."
 
 
 @pytest.mark.parametrize(
@@ -117,7 +127,9 @@ def classifier_on(settings):
 @pytest.fixture
 def configured(mocker):
     """Stand in for the admin's rows, for tests that aren't about reading them."""
-    mocker.patch("ai_chatbots.ticket_routing.load_routing_config", return_value=CONFIG)
+    config = _config()
+    mocker.patch("ai_chatbots.ticket_routing.load_routing_config", return_value=config)
+    return config
 
 
 def _classifies_as(mocker, classification, *, probability=0.95, error=None):
@@ -148,26 +160,28 @@ async def test_route_ticket_does_nothing_when_off(settings, mocker):
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
-async def test_route_ticket_tags_and_prioritises(mocker):
-    _classifies_as(mocker, _ticket("technical_issue", blocked=True))
+async def test_route_ticket_tags_and_prioritises(mocker, settings):
+    settings.AI_TICKET_CLASSIFIER_TIMEOUT = 2.5
+    complete = _classifies_as(mocker, _ticket("technical_issue", blocked=True))
     routed = await route_ticket("My video won't play")
     assert routed == Routing(
         tags=["tim_type_technical_issue", "tim_team_mit_learn"],
         priority="urgent",
         group_id=123,
-        type="technical_issue",
         type_value="technical_issue",
         zendesk_type="incident",
     )
+    # One attempt gets the whole budget: a retry inside it would get almost none.
+    use_case = complete.call_args.args[0]
+    assert use_case.timeout_seconds == 2.5
+    assert use_case.max_retries == 0
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
-async def test_a_type_no_rule_names_has_no_team_and_its_own_priority(mocker):
+async def test_a_type_with_no_team_has_no_group_and_its_own_priority(mocker):
     _classifies_as(mocker, _ticket("learner_feedback"))
     routed = await route_ticket("The new dashboard is lovely")
-    assert routed == Routing(
-        tags=["tim_type_learner_feedback"], priority="low", type="learner_feedback"
-    )
+    assert routed == Routing(tags=["tim_type_learner_feedback"], priority="low")
 
 
 @pytest.mark.usefixtures("classifier_on")
@@ -203,12 +217,11 @@ async def test_route_ticket_tells_the_model_todays_date(mocker):
 @pytest.mark.parametrize(
     ("probability", "error"),
     [
-        (0.5, None),
         (None, None),
         ("high", None),
         (0.95, RuntimeError("model down")),
     ],
-    ids=["unsure", "no_probabilities", "not_a_number", "failed"],
+    ids=["no_probabilities", "not_a_number", "failed"],
 )
 async def test_route_ticket_files_unclassified_when_it_cannot_tell(
     mocker, probability, error
@@ -220,6 +233,18 @@ async def test_route_ticket_files_unclassified_when_it_cannot_tell(
         error=error,
     )
     assert await route_ticket("x") == Routing(tags=[UNCLASSIFIED_TAG])
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.parametrize(
+    ("blocked", "due", "priority"),
+    [(True, False, "urgent"), (False, True, "urgent"), (False, False, None)],
+)
+async def test_an_unsure_type_keeps_the_urgency(mocker, blocked, due, priority):
+    """Blocked and due are asked on their own, so an unsure type doesn't drop them."""
+    _classifies_as(mocker, _ticket("refund", blocked=blocked, due=due), probability=0.5)
+    routed = await route_ticket("x")
+    assert routed == Routing(tags=[UNCLASSIFIED_TAG], priority=priority)
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
@@ -254,7 +279,7 @@ async def test_a_routed_ticket_logs_one_line_without_the_description(mocker, cap
 
     assert (
         "Ticket routed thread=t-1 type=refund p=0.86 runner_up=technical_issue "
-        "p=0.10 blocked=no due=yes subtype=- team=mit_learn priority=urgent"
+        "p=0.10 blocked=no due=yes team=mit_learn priority=urgent"
     ) in caplog.text
     assert "Ada" not in caplog.text
     assert "order" not in caplog.text
@@ -294,14 +319,24 @@ async def test_a_slow_config_read_counts_against_the_timeout(mocker, settings):
     complete.assert_not_awaited()
 
 
-@pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.usefixtures("classifier_on")
+async def test_a_config_that_cannot_be_read_files_unclassified(mocker, caplog):
+    mocker.patch(
+        "ai_chatbots.ticket_routing.load_routing_config",
+        side_effect=RuntimeError("db down"),
+    )
+    assert await route_ticket("x") == Routing(tags=[UNCLASSIFIED_TAG])
+    assert "RuntimeError" in caplog.text
+
+
+@pytest.mark.usefixtures("classifier_on")
 @pytest.mark.parametrize(
     ("min_confidence", "yes_threshold", "priority"),
     [(0.8, 0.6, "urgent"), (0.5, 0.8, "normal")],
     ids=["yes_clears_its_own_cutoff", "type_cutoff_does_not_lower_it"],
 )
-async def test_a_ticket_runs_through_a_real_decision_model(
-    fake_decision_model, settings, min_confidence, yes_threshold, priority
+async def test_a_ticket_runs_through_a_real_decision_model(  # noqa: PLR0913
+    fake_decision_model, configured, settings, min_confidence, yes_threshold, priority
 ):
     """
     PydanticAI turns TicketClassification into the questions: the type goes out
@@ -320,7 +355,6 @@ async def test_a_ticket_runs_through_a_real_decision_model(
         tags=["tim_type_technical_issue", "tim_team_mit_learn"],
         priority=priority,
         group_id=123,
-        type="technical_issue",
         type_value="technical_issue",
         zendesk_type="incident",
     )
@@ -328,94 +362,22 @@ async def test_a_ticket_runs_through_a_real_decision_model(
     assert body["state"].endswith("\n\nMy exam page won't load, [name].")
     assert set(body["questions"]) == {"type", "blocked", "due_within_48h"}
     criteria = body["questions"]["type"]["criteria"]
-    assert set(criteria) == set(CONFIG.types)
+    assert set(criteria) == set(configured)
     # Every option carries what it means, not only its label.
     assert all(criteria.values())
 
 
-def _admin_config(routing_rows):
-    """Bug (video or audio) and other; video bugs go to web."""
+def _admin_types(routing_rows):
+    """Bug (owned by web, in the dropdown) and other (no team, low, a question)."""
     routing_rows.bug.zendesk_value = "technical_issue"
     routing_rows.bug.save()
     SupportTicketType.objects.create(
-        key="other", label="Other", meaning="Anything else", order=1
-    )
-    SupportTicketSubtype.objects.create(
-        type=routing_rows.bug, key="audio", label="Audio", meaning="No sound", order=1
-    )
-    SupportRoutingRule.objects.create(
+        key="other",
+        label="Other",
+        meaning="Anything else",
+        low_priority=True,
+        zendesk_ticket_type="question",
         order=1,
-        type=routing_rows.bug,
-        subtype=routing_rows.video,
-        team=routing_rows.web,
-    )
-
-
-# Committed, so the thread database_sync_to_async uses can see the rows.
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures("classifier_on")
-async def test_route_ticket_asks_from_the_admin_types_and_follows_its_rules(
-    fake_decision_model, routing_rows
-):
-    await database_sync_to_async(_admin_config)(routing_rows)
-    with fake_decision_model(
-        choices={"type": "bug", "subtype": "video"},
-        yes={"blocked": 0.1, "due_within_48h": 0.1},
-    ) as sent:
-        routed = await route_ticket("The week 3 video just spins.")
-
-    assert routed == Routing(
-        tags=["tim_type_bug", "tim_subtype_video", "tim_team_web"],
-        priority="normal",
-        group_id=123,
-        type="bug",
-        type_value="technical_issue",
-        subtype="video",
-    )
-    type_question, subtype_question = sent
-    assert type_question["questions"]["type"]["criteria"] == {
-        "bug": "Broken",
-        "other": "Anything else",
-    }
-    # Only the picked type's subtypes, as a question of their own.
-    assert set(subtype_question["questions"]) == {"subtype"}
-    assert subtype_question["questions"]["subtype"]["criteria"] == {
-        "video": "A video won't play",
-        "audio": "No sound",
-    }
-    assert subtype_question["state"] == type_question["state"]
-
-
-# Committed, so the thread database_sync_to_async uses can see the rows.
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures("classifier_on")
-async def test_a_type_without_subtypes_is_asked_once(fake_decision_model, routing_rows):
-    await database_sync_to_async(_admin_config)(routing_rows)
-    with fake_decision_model(
-        choices={"type": "other"}, yes={"blocked": 0.1, "due_within_48h": 0.1}
-    ) as sent:
-        routed = await route_ticket("Hello")
-
-    assert len(sent) == 1
-    assert routed == Routing(
-        tags=["tim_type_other", "tim_team_general_triage"],
-        priority="normal",
-        type="other",
-    )
-
-
-def _answers(mocker, *results):
-    """Answer each ol-llm call in turn: a (output, probabilities) pair or an error."""
-    side_effect = [
-        result
-        if isinstance(result, Exception)
-        else SimpleNamespace(
-            output=result[0], provider_details={"probabilities": result[1]}
-        )
-        for result in results
-    ]
-    return mocker.patch.object(
-        ol_llm, "complete", mocker.AsyncMock(side_effect=side_effect)
     )
 
 
@@ -423,114 +385,60 @@ def _answers(mocker, *results):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.usefixtures("classifier_on")
 @pytest.mark.parametrize(
-    "subtype_answer",
+    ("pick", "expected"),
     [
-        (SimpleNamespace(subtype="video"), {"subtype": {"video": 0.5}}),
-        RuntimeError("model down"),
+        (
+            "bug",
+            Routing(
+                tags=["tim_type_bug", "tim_team_web"],
+                priority="normal",
+                group_id=123,
+                type_value="technical_issue",
+            ),
+        ),
+        (
+            "other",
+            Routing(tags=["tim_type_other"], priority="low", zendesk_type="question"),
+        ),
     ],
-    ids=["unsure", "failed"],
 )
-async def test_a_subtype_it_cannot_tell_keeps_the_type(
-    mocker, routing_rows, subtype_answer
+async def test_route_ticket_asks_from_the_admin_types(
+    fake_decision_model, routing_rows, pick, expected
 ):
-    await database_sync_to_async(_admin_config)(routing_rows)
-    _answers(mocker, (_ticket("bug"), {"type": {"bug": 0.95}}), subtype_answer)
+    await database_sync_to_async(_admin_types)(routing_rows)
+    with fake_decision_model(
+        choices={"type": pick}, yes={"blocked": 0.1, "due_within_48h": 0.1}
+    ) as sent:
+        routed = await route_ticket("The week 3 video just spins.")
 
-    routed = await route_ticket("The week 3 video just spins.")
-
-    # The video rule needs the subtype, so the catch-all owns it.
-    assert routed == Routing(
-        tags=["tim_type_bug", "tim_team_general_triage"],
-        priority="normal",
-        type="bug",
-        type_value="technical_issue",
-    )
+    assert routed == expected
+    [question] = sent
+    assert question["questions"]["type"]["criteria"] == {
+        "bug": "Broken",
+        "other": "Anything else",
+    }
 
 
-def test_load_routing_config_skips_inactive_options(routing_rows):
+def test_load_routing_config_skips_inactive_types(routing_rows):
     SupportTicketType.objects.create(key="other", label="Other", meaning="m")
     SupportTicketType.objects.create(key="old", label="Old", meaning="m", active=False)
-    for key in ("audio", "sound"):
-        SupportTicketSubtype.objects.create(
-            type=routing_rows.bug, key=key, label=key, meaning="m"
-        )
-    routing_rows.video.active = False
-    routing_rows.video.save()
 
     config = load_routing_config()
 
-    assert set(config.types) == {"bug", "other"}
-    assert config.subtypes == {"bug": {"audio": "m", "sound": "m"}}
-    assert config.groups == {"general_triage": 0, "web": 123}
+    assert set(config) == {"bug", "other"}
+    assert config["bug"].team == routing_rows.web
 
 
 @pytest.mark.parametrize("extra_types", [0, 10], ids=["one_type", "too_many_types"])
-def test_an_unusable_config_turns_routing_off(routing_rows, extra_types):
+def test_an_unusable_config_turns_routing_off(routing_rows, extra_types, caplog):
     SupportTicketType.objects.bulk_create(
         SupportTicketType(key=f"t{n}", label="T", meaning="m")
         for n in range(extra_types)
     )
     assert load_routing_config() is None
+    assert "not routing" in caplog.text
 
 
 def test_routing_starts_empty():
     assert not SupportTicketType.objects.exists()
     assert load_routing_config() is None
-
-
-def test_low_priority_and_zendesk_type_come_from_the_admin(routing_rows):
-    SupportTicketType.objects.create(
-        key="learner_feedback",
-        label="Learner Feedback",
-        meaning="m",
-        low_priority=True,
-        zendesk_ticket_type="question",
-    )
-    config = load_routing_config()
-    assert config.low_priority == {"learner_feedback"}
-    # bug leaves Zendesk's Type unset.
-    assert config.zendesk_types == {"learner_feedback": "question"}
-
-
-def test_a_lone_subtype_is_not_asked(routing_rows):
-    SupportTicketType.objects.create(key="other", label="Other", meaning="m")
-    # The model can only choose between two or more options.
-    assert load_routing_config().subtypes == {}
-
-
-def test_load_routing_config_is_cached_until_a_row_is_saved(
-    routing_rows, mocker, django_assert_num_queries, django_capture_on_commit_callbacks
-):
-    # The suite's redis cache is a dummy, so use a real one to see the caching.
-    cache = caches["default"]
-    cache.clear()
-    for module in ("ticket_routing", "utils"):
-        mocker.patch(f"ai_chatbots.{module}.get_django_cache", return_value=cache)
-    SupportTicketType.objects.create(key="other", label="Other", meaning="m")
-    load_routing_config()
-    with django_assert_num_queries(0):
-        assert set(load_routing_config().types) == {"bug", "other"}
-
-    # The admin's save is in a transaction; a ticket read before it commits
-    # would cache the old rows again.
-    with django_capture_on_commit_callbacks(execute=False) as callbacks:
-        SupportTicketType.objects.create(key="refund", label="Refund", meaning="m")
-        assert set(load_routing_config().types) == {"bug", "other"}
-    for callback in callbacks:
-        callback()
-
-    assert set(load_routing_config().types) == {"bug", "other", "refund"}
-
-
-def test_a_config_that_cannot_be_read_turns_routing_off(mocker, caplog):
-    mocker.patch(
-        "ai_chatbots.ticket_routing._config_from_rows",
-        side_effect=RuntimeError("db down"),
-    )
-    assert load_routing_config() is None
-    assert "RuntimeError" in caplog.text
-
-
-def test_an_unusable_config_is_logged(routing_rows, caplog):
-    assert load_routing_config() is None
-    assert "not routing" in caplog.text

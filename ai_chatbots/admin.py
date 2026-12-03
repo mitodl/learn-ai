@@ -4,9 +4,7 @@ from django.contrib import admin
 
 from ai_chatbots.models import (
     LLMModel,
-    SupportRoutingRule,
     SupportTeam,
-    SupportTicketSubtype,
     SupportTicketType,
     SupportWidgetText,
     UserChatSession,
@@ -60,8 +58,8 @@ class SupportWidgetTextAdmin(admin.ModelAdmin):
 
 class RoutingOptionAdmin(admin.ModelAdmin):
     """
-    Keys end up in tags on filed tickets and rules point at them, so a key never
-    changes once saved, and an option is deactivated rather than deleted.
+    Keys end up in tags on filed tickets, so a key never changes once saved, and
+    a row is deactivated or left alone rather than deleted.
     """
 
     def get_readonly_fields(self, request, obj=None):
@@ -77,50 +75,16 @@ class SupportTicketTypeAdmin(RoutingOptionAdmin):
     list_display = (
         "label",
         "key",
+        "team",
         "zendesk_value",
         "zendesk_ticket_type",
         "low_priority",
         "active",
         "order",
     )
-    list_filter = ("active",)
-
-
-@admin.register(SupportTicketSubtype)
-class SupportTicketSubtypeAdmin(RoutingOptionAdmin):
-    list_display = ("label", "key", "type", "active", "order")
-    list_filter = ("active", "type")
-
-    def get_readonly_fields(self, request, obj=None):
-        fields = super().get_readonly_fields(request, obj)
-        return (*fields, "type") if obj else fields
+    list_filter = ("active", "team")
 
 
 @admin.register(SupportTeam)
 class SupportTeamAdmin(RoutingOptionAdmin):
     list_display = ("label", "key", "zendesk_group_id")
-
-
-@admin.register(SupportRoutingRule)
-class SupportRoutingRuleAdmin(admin.ModelAdmin):
-    """Tried in order; the first match picks the team."""
-
-    list_display = ("order", "type", "subtype", "team")
-    ordering = ("order", "id")
-
-    def get_actions(self, request):
-        # Bulk delete could remove the last catch-all.
-        actions = super().get_actions(request)
-        actions.pop("delete_selected", None)
-        return actions
-
-    def has_delete_permission(self, request, obj=None):
-        if (
-            obj
-            and obj.is_catch_all
-            and not SupportRoutingRule.objects.filter(type=None, subtype=None)
-            .exclude(pk=obj.pk)
-            .exists()
-        ):
-            return False
-        return super().has_delete_permission(request, obj)

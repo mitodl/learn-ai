@@ -8,8 +8,6 @@ from ai_chatbots.constants import (
     TICKET_ROUTING_MAX_OPTIONS,
 )
 from ai_chatbots.models import (
-    SupportRoutingRule,
-    SupportTicketSubtype,
     SupportTicketType,
     SupportWidgetText,
     is_plain_label,
@@ -187,19 +185,6 @@ def test_active_types_are_capped(routing_rows):
 
 
 @pytest.mark.django_db
-def test_active_subtypes_are_capped_per_type(routing_rows):
-    SupportTicketSubtype.objects.bulk_create(
-        SupportTicketSubtype(type=routing_rows.bug, key=f"s{n}", label="S", meaning="m")
-        for n in range(TICKET_ROUTING_MAX_OPTIONS - 1)
-    )
-    extra = SupportTicketSubtype(
-        type=routing_rows.bug, key="extra", label="Extra", meaning="m"
-    )
-    with pytest.raises(ValidationError, match="active"):
-        extra.full_clean()
-
-
-@pytest.mark.django_db
 def test_a_meaning_is_capped():
     row = SupportTicketType(
         key="bug2", label="Bug", meaning="x" * (TICKET_ROUTING_MAX_MEANING_LENGTH + 1)
@@ -212,110 +197,6 @@ def test_a_meaning_is_capped():
 def test_a_key_must_work_as_a_zendesk_tag(key):
     with pytest.raises(ValidationError, match="key"):
         SupportTicketType(key=key, label="Bug", meaning="m").clean_fields()
-
-
-@pytest.mark.django_db
-def test_a_type_a_rule_names_cannot_be_deactivated(routing_rows):
-    SupportRoutingRule.objects.create(
-        order=1, type=routing_rows.bug, team=routing_rows.web
-    )
-    routing_rows.bug.active = False
-    with pytest.raises(ValidationError, match="rule"):
-        routing_rows.bug.full_clean()
-
-
-@pytest.mark.django_db
-def test_a_subtype_a_rule_names_cannot_be_deactivated(routing_rows):
-    SupportTicketSubtype.objects.create(
-        type=routing_rows.bug, key="audio", label="Audio", meaning="m"
-    )
-    SupportRoutingRule.objects.create(
-        order=1,
-        type=routing_rows.bug,
-        subtype=routing_rows.video,
-        team=routing_rows.web,
-    )
-    routing_rows.video.active = False
-    with pytest.raises(ValidationError, match="rule"):
-        routing_rows.video.full_clean()
-
-
-@pytest.mark.django_db
-def test_a_rule_must_name_active_options(routing_rows):
-    routing_rows.bug.active = False
-    routing_rows.bug.save()
-    rule = SupportRoutingRule(order=1, type=routing_rows.bug, team=routing_rows.web)
-    with pytest.raises(ValidationError, match="active"):
-        rule.full_clean()
-
-
-@pytest.mark.django_db
-def test_a_rules_subtype_must_belong_to_its_type(routing_rows):
-    other = SupportTicketType.objects.create(key="refund", label="Refund", meaning="m")
-    rule = SupportRoutingRule(
-        order=1, type=other, subtype=routing_rows.video, team=routing_rows.web
-    )
-    with pytest.raises(ValidationError, match="subtype"):
-        rule.full_clean()
-    rule.type = None
-    with pytest.raises(ValidationError, match="subtype"):
-        rule.full_clean()
-
-
-@pytest.mark.django_db
-def test_the_last_catch_all_rule_must_stay_one(routing_rows):
-    routing_rows.catch_all.type = routing_rows.bug
-    with pytest.raises(ValidationError, match="catch-all"):
-        routing_rows.catch_all.full_clean()
-    SupportRoutingRule.objects.create(order=200, team=routing_rows.triage)
-    routing_rows.catch_all.full_clean()
-
-
-@pytest.mark.django_db
-def test_a_rule_can_only_name_a_subtype_the_model_is_asked(routing_rows):
-    """A lone subtype is never asked, so a rule on it could never match."""
-    rule = SupportRoutingRule(
-        order=1,
-        type=routing_rows.bug,
-        subtype=routing_rows.video,
-        team=routing_rows.web,
-    )
-    with pytest.raises(ValidationError, match="two active subtypes"):
-        rule.full_clean()
-    SupportTicketSubtype.objects.create(
-        type=routing_rows.bug, key="audio", label="Audio", meaning="m"
-    )
-    rule.full_clean()
-
-
-@pytest.mark.django_db
-def test_a_sibling_of_a_ruled_subtype_cannot_leave_it_alone(routing_rows):
-    audio = SupportTicketSubtype.objects.create(
-        type=routing_rows.bug, key="audio", label="Audio", meaning="m"
-    )
-    SupportRoutingRule.objects.create(
-        order=1,
-        type=routing_rows.bug,
-        subtype=routing_rows.video,
-        team=routing_rows.web,
-    )
-    audio.active = False
-    with pytest.raises(ValidationError, match="two active subtypes"):
-        audio.full_clean()
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("catch_all_order", [1, 5])
-def test_the_catch_all_rule_comes_last(routing_rows, catch_all_order):
-    SupportRoutingRule.objects.create(
-        order=5, type=routing_rows.bug, team=routing_rows.web
-    )
-    routing_rows.catch_all.order = catch_all_order
-    with pytest.raises(ValidationError, match="last"):
-        routing_rows.catch_all.full_clean()
-    late = SupportRoutingRule(order=200, type=routing_rows.bug, team=routing_rows.web)
-    with pytest.raises(ValidationError, match="last"):
-        late.full_clean()
 
 
 @pytest.mark.django_db

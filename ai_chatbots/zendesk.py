@@ -233,7 +233,6 @@ def _custom_fields(
             (settings.AI_ZENDESK_NAME_FIELD_ID, name),
             (settings.AI_ZENDESK_USERNAME_FIELD_ID, username),
             (settings.AI_ZENDESK_TYPE_FIELD_ID, routing.type_value),
-            (settings.AI_ZENDESK_SUBTYPE_FIELD_ID, routing.subtype),
         )
         if field_id and value
     ]

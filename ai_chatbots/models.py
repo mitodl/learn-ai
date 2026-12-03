@@ -4,10 +4,9 @@ import re
 
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
-from django.db import models, transaction
+from django.db import models
 
 from ai_chatbots.constants import (
-    TICKET_ROUTING_CACHE_KEY,
     TICKET_ROUTING_MAX_MEANING_LENGTH,
     TICKET_ROUTING_MAX_OPTIONS,
     ChatResponseScore,
@@ -291,7 +290,7 @@ MEANING_HELP = (
 
 
 class RoutingConfigRow(TimestampedModel):
-    """A row of the ticket routing configuration. Saving one drops the cached copy."""
+    """A row of the ticket routing configuration."""
 
     class Meta:
         abstract = True
@@ -300,40 +299,34 @@ class RoutingConfigRow(TimestampedModel):
         # The guards hold for shell writes too, not only the admin.
         self.full_clean()
         super().save(*args, **kwargs)
-        # After commit, or a ticket read mid-save would cache the old rows again.
-        transaction.on_commit(_drop_routing_cache)
-
-    def delete(self, *args, **kwargs):
-        result = super().delete(*args, **kwargs)
-        transaction.on_commit(_drop_routing_cache)
-        return result
 
 
-def _drop_routing_cache():
-    # Imported here: ai_chatbots.utils imports this module.
-    from ai_chatbots.utils import get_django_cache
+class SupportTeam(RoutingConfigRow):
+    """Who owns a ticket, and the Zendesk group it is put in."""
 
-    get_django_cache().delete(TICKET_ROUTING_CACHE_KEY)
+    key = models.CharField(
+        max_length=40,
+        unique=True,
+        validators=[ROUTING_KEY],
+        help_text=(
+            "Used in the tim_team_<key> tag. Name it after its Zendesk group, such "
+            "as mit_learn."
+        ),
+    )
+    label = models.CharField(max_length=80)
+    zendesk_group_id = models.PositiveBigIntegerField(
+        default=0,
+        help_text=(
+            "Group ids differ per Zendesk instance. 0 leaves the group to Zendesk's "
+            "own triggers."
+        ),
+    )
 
+    class Meta:
+        ordering = ("key",)
 
-# The decision model can't ask a pick-one of fewer, so a lone subtype is never asked.
-MIN_PICK_ONE_OPTIONS = 2
-LONE_SUBTYPE_ERROR = (
-    "A rule names a subtype of this type, and a subtype is only asked when its "
-    "type has at least two active subtypes."
-)
-
-
-def _check_active_limit(siblings, kind):
-    if siblings.count() >= TICKET_ROUTING_MAX_OPTIONS:
-        raise ValidationError(
-            {
-                "active": (
-                    f"At most {TICKET_ROUTING_MAX_OPTIONS} {kind} can be active, "
-                    "the most the model can choose between."
-                )
-            }
-        )
+    def __str__(self):
+        return self.label
 
 
 class SupportTicketType(RoutingConfigRow):
@@ -380,6 +373,13 @@ class SupportTicketType(RoutingConfigRow):
             "within 48 hours. For requests that need no fix, such as suggestions."
         ),
     )
+    team = models.ForeignKey(
+        SupportTeam,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        help_text="Who owns these tickets. Blank leaves the group to Zendesk.",
+    )
     active = models.BooleanField(default=True)
     order = models.PositiveIntegerField(default=0)
 
@@ -390,164 +390,18 @@ class SupportTicketType(RoutingConfigRow):
         return self.label
 
     def clean(self):
-        if self.active:
-            _check_active_limit(
-                SupportTicketType.objects.filter(active=True).exclude(pk=self.pk),
-                "types",
-            )
-        elif self.pk and self.supportroutingrule_set.exists():
-            raise ValidationError(
-                {"active": "A routing rule names this type. Change that rule first."}
-            )
-
-
-class SupportTicketSubtype(RoutingConfigRow):
-    """A narrower kind of one type, asked only after the model picks that type."""
-
-    type = models.ForeignKey(
-        SupportTicketType, on_delete=models.PROTECT, related_name="subtypes"
-    )
-    key = models.CharField(max_length=40, validators=[ROUTING_KEY])
-    label = models.CharField(max_length=80)
-    meaning = models.CharField(
-        max_length=TICKET_ROUTING_MAX_MEANING_LENGTH, help_text=MEANING_HELP
-    )
-    active = models.BooleanField(default=True)
-    order = models.PositiveIntegerField(default=0)
-
-    class Meta:
-        ordering = ("type", "order", "key")
-        constraints = [
-            models.UniqueConstraint(
-                fields=["type", "key"], name="unique_support_ticket_subtype_key"
-            )
-        ]
-
-    def __str__(self):
-        return f"{self.type} / {self.label}"
-
-    def clean(self):
-        if self.active and self.type_id:
-            _check_active_limit(
-                SupportTicketSubtype.objects.filter(
-                    type_id=self.type_id, active=True
-                ).exclude(pk=self.pk),
-                "subtypes of a type",
-            )
-        elif not self.active and self.pk:
-            if self.supportroutingrule_set.exists():
-                raise ValidationError(
-                    {"active": "A routing rule names this subtype. Change it first."}
-                )
-            ruled = SupportRoutingRule.objects.filter(subtype__type_id=self.type_id)
-            active = SupportTicketSubtype.objects.filter(
-                type_id=self.type_id, active=True
-            ).exclude(pk=self.pk)
-            if ruled.exists() and active.count() < MIN_PICK_ONE_OPTIONS:
-                raise ValidationError({"active": LONE_SUBTYPE_ERROR})
-
-
-class SupportTeam(RoutingConfigRow):
-    """Who owns a ticket, and the Zendesk group it is put in."""
-
-    key = models.CharField(
-        max_length=40,
-        unique=True,
-        validators=[ROUTING_KEY],
-        help_text=(
-            "Used in the tim_team_<key> tag. Name it after its Zendesk group, such "
-            "as mit_learn."
-        ),
-    )
-    label = models.CharField(max_length=80)
-    zendesk_group_id = models.PositiveBigIntegerField(
-        default=0,
-        help_text=(
-            "Group ids differ per Zendesk instance. 0 leaves the group to Zendesk's "
-            "own triggers."
-        ),
-    )
-
-    class Meta:
-        ordering = ("key",)
-
-    def __str__(self):
-        return self.label
-
-
-class SupportRoutingRule(RoutingConfigRow):
-    """
-    Which team owns a ticket. Rules are tried in order and the first match wins;
-    a rule with no type is the catch-all.
-    """
-
-    order = models.PositiveIntegerField(default=0)
-    type = models.ForeignKey(
-        SupportTicketType,
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        help_text="Blank matches every type.",
-    )
-    subtype = models.ForeignKey(
-        SupportTicketSubtype,
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        help_text="Blank matches every subtype, and tickets with none.",
-    )
-    team = models.ForeignKey(SupportTeam, on_delete=models.PROTECT)
-
-    class Meta:
-        ordering = ("order", "id")
-
-    def __str__(self):
-        return f"{self.order}: {self.type or 'any type'} -> {self.team}"
-
-    @property
-    def is_catch_all(self):
-        return self.type_id is None and self.subtype_id is None
-
-    def clean(self):
-        errors = {}
-        if self.type and not self.type.active:
-            errors["type"] = "This type is not active."
-        if self.subtype:
-            if not self.subtype.active:
-                errors["subtype"] = "This subtype is not active."
-            elif self.subtype.type_id != self.type_id:
-                errors["subtype"] = "This subtype belongs to a different type."
-            elif (
-                SupportTicketSubtype.objects.filter(
-                    type_id=self.type_id, active=True
-                ).count()
-                < MIN_PICK_ONE_OPTIONS
-            ):
-                errors["subtype"] = (
-                    "A subtype is only asked when its type has at least two active "
-                    "subtypes. Add another first."
-                )
-        others = SupportRoutingRule.objects.exclude(pk=self.pk)
-        if self.is_catch_all:
-            misplaced = others.filter(type__isnull=False, order__gte=self.order)
-        else:
-            misplaced = others.filter(type=None, subtype=None, order__lte=self.order)
-        if misplaced.exists():
-            errors["order"] = (
-                "The catch-all rule (no type) must come last, or the rules after "
-                "it never match."
-            )
         if (
-            self.pk
-            and not self.is_catch_all
-            and SupportRoutingRule.objects.get(pk=self.pk).is_catch_all
-            and not SupportRoutingRule.objects.filter(type=None, subtype=None)
+            self.active
+            and SupportTicketType.objects.filter(active=True)
             .exclude(pk=self.pk)
-            .exists()
+            .count()
+            >= TICKET_ROUTING_MAX_OPTIONS
         ):
-            errors["type"] = (
-                "This is the only catch-all rule. Add another rule with no type "
-                "first, so every ticket has a team."
+            raise ValidationError(
+                {
+                    "active": (
+                        f"At most {TICKET_ROUTING_MAX_OPTIONS} types can be active, "
+                        "the most the model can choose between."
+                    )
+                }
             )
-        if errors:
-            raise ValidationError(errors)

@@ -27,7 +27,8 @@ from ai_chatbots.constants import (
     ZENDESK_UNVERIFIED_REQUESTER_NOTE,
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
 )
-from ai_chatbots.ticket_routing import Routing, RoutingConfig, Rule
+from ai_chatbots.models import SupportTeam, SupportTicketType
+from ai_chatbots.ticket_routing import Routing
 from ai_chatbots.utils import get_django_cache
 from ai_chatbots.zendesk import (
     HTTPX_TIMEOUT_PHASES,
@@ -1120,28 +1121,24 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
         "ai_chatbots.zendesk.route_ticket",
         mocker.AsyncMock(
             return_value=Routing(
-                tags=["tim_type_bug", "tim_subtype_video"],
+                tags=["tim_type_bug", "tim_team_web"],
                 priority="urgent",
                 group_id=123,
-                type="bug",
                 type_value="technical_issue",
-                subtype="video",
                 zendesk_type="incident",
             )
         ),
     )
     zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
-    zendesk_ticket_settings.AI_ZENDESK_SUBTYPE_FIELD_ID = 702
     await file_support_ticket(**_ticket_args(name="Ada", username="ada"))
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert {"tim_type_bug", "tim_subtype_video"} <= set(ticket["tags"])
+    assert {"tim_type_bug", "tim_team_web"} <= set(ticket["tags"])
     assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
     assert ticket["priority"] == "urgent"
     assert ticket["group_id"] == 123
     assert ticket["type"] == "incident"
     # The dropdown takes the option's value, not our key.
     assert {"id": 701, "value": "technical_issue"} in ticket["custom_fields"]
-    assert {"id": 702, "value": "video"} in ticket["custom_fields"]
     route.assert_awaited_once_with(
         "The week 3 video just spins.", name="Ada", username="ada", thread_id=""
     )
@@ -1183,7 +1180,6 @@ def _routed(mocker, group_id=123):
                 tags=["tim_type_bug", "tim_team_learner_support"],
                 priority="urgent",
                 group_id=group_id,
-                type="bug",
                 type_value="technical_issue",
             )
         ),
@@ -1327,13 +1323,14 @@ def routing_on(settings, mocker):
     # The admin starts empty, and routing is off until it has types.
     mocker.patch(
         "ai_chatbots.ticket_routing.load_routing_config",
-        return_value=RoutingConfig(
-            types={"technical_issue": "Something does not work", "other": "Else"},
-            subtypes={},
-            rules=(Rule("technical_issue", None, "mit_learn"),),
-            groups={},
-            type_values={},
-        ),
+        return_value={
+            "technical_issue": SupportTicketType(
+                key="technical_issue",
+                meaning="Something does not work",
+                team=SupportTeam(key="mit_learn"),
+            ),
+            "other": SupportTicketType(key="other", meaning="Else"),
+        },
     )
 
 
@@ -1393,9 +1390,7 @@ async def test_a_type_with_no_zendesk_value_leaves_the_type_field_off(
     )
     mocker.patch(
         "ai_chatbots.zendesk.route_ticket",
-        mocker.AsyncMock(
-            return_value=Routing(tags=["tim_type_certificate"], type="certificate")
-        ),
+        mocker.AsyncMock(return_value=Routing(tags=["tim_type_certificate"])),
     )
     zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
     await file_support_ticket(**_ticket_args())

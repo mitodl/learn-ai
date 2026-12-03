@@ -5,16 +5,12 @@ from django.contrib.admin.sites import AdminSite
 from django.test import RequestFactory
 
 from ai_chatbots.admin import (
-    SupportRoutingRuleAdmin,
     SupportTeamAdmin,
-    SupportTicketSubtypeAdmin,
     SupportTicketTypeAdmin,
     SupportWidgetTextAdmin,
 )
 from ai_chatbots.models import (
-    SupportRoutingRule,
     SupportTeam,
-    SupportTicketSubtype,
     SupportTicketType,
     SupportWidgetText,
 )
@@ -62,29 +58,15 @@ def superuser_request():
     ("admin_class", "model", "row"),
     [
         (SupportTicketTypeAdmin, SupportTicketType, "bug"),
-        (SupportTicketSubtypeAdmin, SupportTicketSubtype, "video"),
         (SupportTeamAdmin, SupportTeam, "web"),
     ],
 )
-def test_routing_options_are_deactivated_not_deleted(
+def test_routing_options_are_never_deleted(
     superuser_request, routing_rows, admin_class, model, row
 ):
-    """Their keys are in tags on filed tickets, and rules point at them."""
+    """Their keys are in tags on filed tickets."""
     model_admin = admin_class(model, AdminSite())
     obj = getattr(routing_rows, row)
     assert not model_admin.has_delete_permission(superuser_request, obj)
     assert "key" in model_admin.get_readonly_fields(superuser_request, obj)
     assert "key" not in model_admin.get_readonly_fields(superuser_request)
-
-
-def test_the_last_catch_all_rule_cannot_be_deleted(superuser_request, routing_rows):
-    rule_admin = SupportRoutingRuleAdmin(SupportRoutingRule, AdminSite())
-    assert not rule_admin.has_delete_permission(
-        superuser_request, routing_rows.catch_all
-    )
-    narrow = SupportRoutingRule.objects.create(
-        order=1, type=routing_rows.bug, team=routing_rows.web
-    )
-    assert rule_admin.has_delete_permission(superuser_request, narrow)
-    # Bulk delete can't tell which rule is the catch-all.
-    assert "delete_selected" not in rule_admin.get_actions(superuser_request)

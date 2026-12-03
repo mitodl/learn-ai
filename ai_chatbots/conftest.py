@@ -14,7 +14,6 @@ from asgiref.sync import sync_to_async
 
 from ai_chatbots import utils
 from ai_chatbots.checkpointers import AsyncDjangoSaver
-from ai_chatbots.constants import TICKET_ROUTING_CACHE_KEY
 from ai_chatbots.factories import (
     HumanMessageFactory,
     SyllabusAgentStateFactory,
@@ -23,13 +22,10 @@ from ai_chatbots.factories import (
     VideoGPTAgentStateFactory,
 )
 from ai_chatbots.models import (
-    SupportRoutingRule,
     SupportTeam,
-    SupportTicketSubtype,
     SupportTicketType,
     SupportWidgetText,
 )
-from ai_chatbots.utils import get_django_cache
 from main.factories import UserFactory
 
 
@@ -393,32 +389,12 @@ def fake_decision_model():
     return _fake_decision_model
 
 
-@pytest.fixture(autouse=True)
-def _clear_ticket_routing_cache():
-    """Drop cached routing config: a test's rows roll back without a save."""
-    get_django_cache().delete(TICKET_ROUTING_CACHE_KEY)
-
-
 @pytest.fixture
 def routing_rows():
-    """
-    Replace the routing configuration with one type, one subtype, two teams and
-    a catch-all rule.
-    """
-    for model in (
-        SupportRoutingRule,
-        SupportTicketSubtype,
-        SupportTicketType,
-        SupportTeam,
-    ):
-        model.objects.all().delete()
-    bug = SupportTicketType.objects.create(key="bug", label="Bug", meaning="Broken")
-    video = SupportTicketSubtype.objects.create(
-        type=bug, key="video", label="Video", meaning="A video won't play"
-    )
+    """Two teams and one type, owned by the web team."""
     triage = SupportTeam.objects.create(key="general_triage", label="General triage")
     web = SupportTeam.objects.create(key="web", label="Web", zendesk_group_id=123)
-    catch_all = SupportRoutingRule.objects.create(order=100, team=triage)
-    return SimpleNamespace(
-        bug=bug, video=video, triage=triage, web=web, catch_all=catch_all
+    bug = SupportTicketType.objects.create(
+        key="bug", label="Bug", meaning="Broken", team=web
     )
+    return SimpleNamespace(bug=bug, triage=triage, web=web)
