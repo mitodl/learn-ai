@@ -203,8 +203,8 @@ class SideExperiment:
 
 
 TUTOR_PAIRWISE_CRITERIA = (
-    "The input is a student's latest message to a tutor; the retrieval "
-    "context holds the problem, its solution if available, and the "
+    "The request's question is a student's latest message to a tutor; each "
+    "answer's context holds the problem, its solution if available, and the "
     "conversation so far.  Choose the tutor response that best helps the "
     "student learn: correct for this problem, responsive to what the "
     "student said, moving them forward with a concrete hint or guiding "
