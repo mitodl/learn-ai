@@ -12,16 +12,16 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@ai-sdk/gateway@npm:2.0.176":
-  version: 2.0.176
-  resolution: "@ai-sdk/gateway@npm:2.0.176"
+"@ai-sdk/gateway@npm:2.0.185":
+  version: 2.0.185
+  resolution: "@ai-sdk/gateway@npm:2.0.185"
   dependencies:
     "@ai-sdk/provider": "npm:2.0.5"
-    "@ai-sdk/provider-utils": "npm:3.0.44"
+    "@ai-sdk/provider-utils": "npm:3.0.48"
     "@vercel/oidc": "npm:3.1.0"
   peerDependencies:
     zod: ^3.25.76 || ^4.1.8
-  checksum: 10c0/8c443f24cd01e9ab7e30abc1d49b5c0943f3b0e701f20aab4ff966c11d9f033ca34898782c7a5c320d60d9375dfcdbfddc6af3fcfd19ef6fb022dc73f33bfd64
+  checksum: 10c0/50da71bf196216150c5bf0767e087fba09073e3701c93ad5e92720fa317e942c0fe87874db77792e36c9e827ecd2f804c1d3dc8df09118b37a257ee5558a1b29
   languageName: node
   linkType: hard
 
@@ -38,17 +38,17 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@ai-sdk/provider-utils@npm:3.0.44":
-  version: 3.0.44
-  resolution: "@ai-sdk/provider-utils@npm:3.0.44"
+"@ai-sdk/provider-utils@npm:3.0.48":
+  version: 3.0.48
+  resolution: "@ai-sdk/provider-utils@npm:3.0.48"
   dependencies:
     "@ai-sdk/provider": "npm:2.0.5"
     "@standard-schema/spec": "npm:^1.0.0"
-    eventsource-parser: "npm:^3.0.6"
+    eventsource-parser: "npm:^3.1.1"
     undici: "npm:^5.29.0"
   peerDependencies:
     zod: ^3.25.76 || ^4.1.8
-  checksum: 10c0/37853fe704cb138a99a44b5312a48507da5fd0ec960daf084fb1310481f22d3515143df724ea16caa176152733de71fc19023848cba9f15a66c6999fe3634eed
+  checksum: 10c0/1a742af7deaf2ee872167aceea13149adfb59c954c9e1e1c7aa53c376d1a2a6dbd01c97ca6e7f456d6bf19ef0c90d589086ad911bb988c7042d62c93d66b34a9
   languageName: node
   linkType: hard
 
@@ -3515,16 +3515,16 @@ __metadata:
   linkType: hard
 
 "ai@npm:^5.0.0":
-  version: 5.0.285
-  resolution: "ai@npm:5.0.285"
+  version: 5.0.294
+  resolution: "ai@npm:5.0.294"
   dependencies:
-    "@ai-sdk/gateway": "npm:2.0.176"
+    "@ai-sdk/gateway": "npm:2.0.185"
     "@ai-sdk/provider": "npm:2.0.5"
-    "@ai-sdk/provider-utils": "npm:3.0.44"
+    "@ai-sdk/provider-utils": "npm:3.0.48"
     "@opentelemetry/api": "npm:1.9.0"
   peerDependencies:
     zod: ^3.25.76 || ^4.1.8
-  checksum: 10c0/926edc7f438b9eb583c73799d3191369683711de1518553ddb37602b4bc7117587d3650650f1da546defd9a9c0d3d22b9b656c37e67ebe25cf5a81b6ff3c53da
+  checksum: 10c0/3832cd553f10510bd773987e60784311c3110911b4765b0153df8f9ee806e6f5a1572aee2d866eca573665c6e72a8aa5ee2f1a60e2dfe490879be60faddd9ee0
   languageName: node
   linkType: hard
 
@@ -5483,7 +5483,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"eventsource-parser@npm:^3.0.6":
+"eventsource-parser@npm:^3.1.1":
   version: 3.1.1
   resolution: "eventsource-parser@npm:3.1.1"
   checksum: 10c0/dd3236c61140587253dcaaf947de528ac0e7371caffdc53c77afaeee36a17661f00e251a6ea16af56c99be5ac138303e67b5d750630e7c41b02e3564e8ad8c44
