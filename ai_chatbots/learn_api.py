@@ -126,6 +126,23 @@ async def learning_resources(
     return body.get("results") or []
 
 
+async def learning_resource_items(resource_id: int) -> list[dict]:
+    """
+    Return the items of a learning resource, such as the courses of a program.
+    Each item is a relationship whose `resource` is the child resource.
+    """
+    # int() keeps the id a single path segment; Learn redirects a URL without
+    # the trailing slash, and the transport does not follow redirects.
+    base = settings.AI_MIT_LEARNING_RESOURCES_URL.rstrip("/")
+    body = await _get(
+        f"{base}/{int(resource_id)}/items/",
+        # Learn's page size cap, so one request covers any real program
+        {"limit": 100},
+        timeout=settings.AI_COURSE_PLATFORM_LOOKUP_TIMEOUT,
+    )
+    return body.get("results") or []
+
+
 async def contentfiles(
     edx_module_ids: list[str], *, timeout: int | None = None
 ) -> list[dict]:
