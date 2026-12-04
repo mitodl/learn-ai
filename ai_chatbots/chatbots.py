@@ -92,6 +92,17 @@ from ai_chatbots.zendesk import (
 log = logging.getLogger(__name__)
 
 
+def stored_trace(trace: ol_llm.TraceRef | None) -> dict | None:
+    """
+    Return a turn's trace as checkpoint metadata keeps it under TRACE_METADATA_KEY.
+
+    :param trace: the turn's ol-llm trace, None when the turn was not traced
+    :returns: the trace's fields, or None
+    :rtype: dict | None
+    """
+    return dataclasses.asdict(trace) if trace else None
+
+
 class BaseChatbot(ABC):
     """
     Base AI chatbot class
@@ -438,8 +449,8 @@ class BaseChatbot(ABC):
                     *chat.callbacks,
                 ]
                 # AsyncDjangoSaver keeps it with each checkpoint of this turn.
-                self.config["configurable"][TRACE_METADATA_KEY] = (
-                    dataclasses.asdict(chat.trace) if chat.trace else None
+                self.config["configurable"][TRACE_METADATA_KEY] = stored_trace(
+                    chat.trace
                 )
                 state = {
                     "messages": [HumanMessage(message)],
@@ -960,7 +971,7 @@ class TutorBot(BaseChatbot):
                     self.thread_id,
                     json_output,
                     self.edx_module_id,
-                    trace=dataclasses.asdict(chat.trace) if chat.trace else None,
+                    trace=stored_trace(chat.trace),
                 )
             yield (f"<!-- {await self.get_metadata(debug=debug)} -->")
 
@@ -2071,9 +2082,7 @@ class SupportBot(TruncatingChatbot):
         # turn to the intake script, whose reply must not carry this trace.
         # AsyncDjangoSaver keeps it with the checkpoint of the answer.
         if answer:
-            self.config["configurable"][TRACE_METADATA_KEY] = (
-                dataclasses.asdict(chat.trace) if chat.trace else None
-            )
+            self.config["configurable"][TRACE_METADATA_KEY] = stored_trace(chat.trace)
         return answer
 
     async def _try_to_answer(
