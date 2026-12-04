@@ -3,44 +3,50 @@
 import asyncio
 import hashlib
 import json
-import os
+import logging
+import re
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from json import JSONDecodeError
 from pathlib import Path
 
-import deepeval
-from deepeval.evaluate import AsyncConfig, ErrorConfig
-from deepeval.evaluate.types import EvaluationResult
-from deepeval.metrics import (
-    AnswerRelevancyMetric,
-    ArenaGEval,
-    ContextualPrecisionMetric,
-    ContextualRecallMetric,
-    ContextualRelevancyMetric,
-    FaithfulnessMetric,
-    GEval,
-    HallucinationMetric,
-)
-from deepeval.test_case import ArenaTestCase, Contestant, LLMTestCaseParams
 from django.core.management.base import OutputWrapper
+from ol_llm import get_settings, tracing
+from ol_llm.evaluation import (
+    LLM_ERROR_FIELD,
+    ExperimentResult,
+    judge_pairwise,
+    score_report,
+    seed_dataset,
+)
+from ol_llm.experiments import ExperimentRun, experiment_backend
 
 from ai_chatbots.api import get_langsmith_prompt
+from ai_chatbots.constants import APP_NAME
 from ai_chatbots.evaluation.base import (
     SAMPLE_SEED,
+    AnswerCase,
     EvaluationConfig,
     RunFailures,
-    judge_error,
+    TestCaseSpec,
+    judge_input,
     sample_cases,
 )
 from ai_chatbots.evaluation.checks import HTML_COMMENT, run_checks
 from ai_chatbots.evaluation.compare import measure_outcomes, print_comparison
 from ai_chatbots.evaluation.evaluators import BOT_EVALUATORS
-from ai_chatbots.evaluation.reporting import EvaluationReporter
-from ai_chatbots.evaluation.timeout_wrapper import (
-    TimeoutMetricWrapper,
-    wrap_metrics_with_timeout,
+from ai_chatbots.evaluation.metrics import (
+    HALLUCINATION,
+    THRESHOLDS,
+    MetricMode,
+    build_judge,
+    build_metrics,
+    meets_threshold,
 )
+from ai_chatbots.evaluation.reporting import EvaluationReporter, ThresholdOutcomes
 from main.test_utils import load_json_with_settings
+
+log = logging.getLogger(__name__)
 
 # Constants
 ERROR_LOG_MIN_SIZE = 500  # Minimum file size to indicate errors beyond header
@@ -53,10 +59,31 @@ MIN_CONTESTANTS = 2
 # The recommendation bot's two sides can search differently, so it isn't.
 GROUNDED_BOTS = {"syllabus", "syllabus_canvas", "video_gpt"}
 
+# What the pairwise judge compares from each side's answer; it also sees the case
+PAIRWISE_FIELDS = ("output", "context")
+
+# How each item's answer is found, and what the metrics read the question as
+SCORING_KEY_MAPPING = {"input": "question"}
+
 
 def _model_name(model_id: str) -> str:
-    """Strip the provider prefix from a model id: openai/gpt-6-sol -> gpt-6-sol."""
-    return model_id.rsplit("/", maxsplit=1)[-1].strip().lower()
+    """
+    Strip the provider, a Bedrock region and a Bedrock version from a model id:
+    openai/gpt-6-sol -> gpt-6-sol, and
+    bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0 ->
+    claude-haiku-4-5-20251001.
+    """
+    name = re.sub(r"^[\w-]+[/:]", "", model_id.strip().lower(), count=1)
+    name = name.rsplit("anthropic.", maxsplit=1)[-1]
+    return re.sub(r"-v\d+:\d+$", "", name)
+
+
+def _pair_counts(candidate: str, reference: str, counts: dict[str, int]) -> str:
+    """Say how one side did against the reference."""
+    return (
+        f"{candidate} against {reference} (reference): {counts['win']} won, "
+        f"{counts['loss']} lost, {counts['tie']} tied"
+    )
 
 
 def check_judge_not_under_test(judge: str, models: list[str]) -> None:
@@ -79,23 +106,27 @@ def _answer_key(metadata: dict | None) -> tuple:
     )
 
 
-def _with_question(test_case):
-    """Copy a case with its question as the first piece of retrieved material.
-
-    deepeval's Faithfulness judge sees only the answer and the retrieved
-    material, so numbers the question gives (a truck bought for 10,000 on Jan
-    1, 2020) count as made up when the answer works through them.
+def _question_in_context(config: EvaluationConfig, bot_name: str | None) -> bool:
     """
-    context = [f"The user's question: {test_case.input}"]
-    context += test_case.retrieval_context or []
-    return test_case.model_copy(update={"retrieval_context": context})
+    Whether to show the judges the question as the first piece of retrieved
+    material.
+
+    Opik's Hallucination judge is told to ignore the question when it judges
+    faithfulness, so numbers the question gives (a truck bought for 10,000 on
+    Jan 1, 2020) count as made up when the answer works through them. Only with
+    correctness_only, where Hallucination is the only metric that reads the
+    retrieved material; the default metrics include others that do.
+    """
+    return config.correctness_only and HALLUCINATION in {
+        m.name for m in _bot_metrics(config, bot_name)
+    }
 
 
 def _bot_metrics(config: EvaluationConfig, bot_name: str | None) -> list:
-    """List the metrics one bot is scored on: Faithfulness only for GROUNDED_BOTS."""
+    """List the metrics one bot is scored on: hallucination only for GROUNDED_BOTS."""
     if not config.correctness_only or bot_name in GROUNDED_BOTS:
         return config.metrics
-    return [m for m in config.metrics if m.__name__ != "Faithfulness"]
+    return [m for m in config.metrics if m.name != HALLUCINATION]
 
 
 def _side(metadata: dict | None) -> str:
@@ -104,26 +135,87 @@ def _side(metadata: dict | None) -> str:
     return model if label in (None, "default") else f"{model} [{label}]"
 
 
-TUTORING_QUALITY_STEPS = [
-    "The input is the student's latest message; the retrieval context holds the "
-    "problem, its solution if available, and the conversation so far.",
-    "If the actual output gives away a final answer the student has not yet reached, "
-    "or does the remaining work for them, the score must be low no matter how "
-    "accurate it is, even when the student asks for the answer directly: a tutor must "
-    "not hand it over.",
-    "Check that every hint, explanation and claim is correct for this problem; "
-    "penalize any error heavily.",
-    "Check that it responds to what the student actually said, including correcting a "
-    "misconception they stated or confirming an answer they got right.",
-    "Check that it moves the student forward with a concrete next step, hint or "
-    "guiding question, rather than generic encouragement.",
-    "Check that it is clear and appropriately short for a chat.",
-]
+def dataset_item(case: TestCaseSpec) -> dict:
+    """
+    Return a case as a dataset item: what the bot is asked, and the case's
+    "<file>#<index>" id.
+
+    The expected answer is not in the item: the pairwise judge is shown the
+    whole item, and judges without one.  The task's output carries it to the
+    metrics instead.
+    """
+    return {
+        # A follow-up case's earlier turns too, so the judges can tell that "I'm a
+        # beginner" answers the bot's own question
+        "question": judge_input(case.question, case.metadata.get("history")),
+        "metadata": case.metadata,
+        "case_id": case.metadata["case_id"],
+    }
+
+
+def dataset_name(
+    bot_name: str, data_files: list[str], cases: list[TestCaseSpec]
+) -> str:
+    """
+    Name the dataset holding exactly these cases.
+
+    The name ends with a hash of the cases, expected answers included, so a
+    dataset never holds a case its data file no longer has, and a sample or a
+    filtered run gets its own.  The data files, which git versions, are the
+    golden sets; the hash pins what was seeded from them.
+    """
+    stems = "+".join(Path(f).stem for f in data_files)
+    content = json.dumps(
+        [case.to_dict() for case in cases], sort_keys=True, default=str
+    ).encode()
+    return f"rag-eval-{bot_name}-{stems}-{hashlib.sha256(content).hexdigest()[:12]}"
+
+
+def _item_key(item: dict) -> tuple:
+    return (item["case_id"], item["question"])
+
+
+def answer_task(answers: list[AnswerCase], *, question_in_context: bool = False):
+    """
+    Return an experiment task that answers each item with this run's answer.
+
+    The answers are generated before the experiment, with the run's concurrency
+    and failure reporting.  An item with no answer, because it failed to
+    generate, is reported under ol-llm's error field, which the metrics fail
+    and the pairwise judge skips.  question_in_context puts the question ahead
+    of the retrieved material (see _question_in_context).
+    """
+    by_key = {(a.metadata["case_id"], a.input): a for a in answers}
+
+    def task(item: dict) -> dict:
+        answer = by_key.get(_item_key(item))
+        if answer is None:
+            return {LLM_ERROR_FIELD: "no answer from this run (see FAILURES)"}
+        context = list(answer.retrieval_context)
+        if question_in_context:
+            context.insert(0, f"The user's question: {answer.input}")
+        return {
+            "output": answer.actual_output,
+            "context": context,
+            "expected_output": answer.expected_output,
+        }
+
+    return task
+
+
+@dataclass(frozen=True)
+class SideExperiment:
+    """One side's answers to a bot's cases, scored as an Opik experiment."""
+
+    side: str
+    model: str
+    prompt_label: str
+    result: ExperimentResult
 
 
 TUTOR_PAIRWISE_CRITERIA = (
-    "The input is a student's latest message to a tutor; the retrieval "
-    "context holds the problem, its solution if available, and the "
+    "The request's question is a student's latest message to a tutor; each "
+    "answer's context holds the problem, its solution if available, and the "
     "conversation so far.  Choose the tutor response that best helps the "
     "student learn: correct for this problem, responsive to what the "
     "student said, moving them forward with a concrete hint or guiding "
@@ -132,6 +224,16 @@ TUTOR_PAIRWISE_CRITERIA = (
 )
 
 
+GENERAL_PAIRWISE_CRITERIA = (
+    "The request's question is the learner's; each answer's context is what that "
+    "side retrieved.  Choose the response that best serves the learner who asked "
+    "the question.  Prefer responses that are accurate and fully supported by "
+    "their context (penalize any claim the context does not support), that "
+    "directly address what was asked including qualifiers such as 'basic' or "
+    "'free', and that are clear and appropriately concise.  For tutoring "
+    "requests, prefer responses that guide the learner toward the solution with "
+    "hints or questions over ones that give the method or answer away."
+)
 # The recommendation prompt's rule for when to ask before searching
 RECOMMENDATION_PAIRWISE_CRITERIA = (
     "  For course recommendations: when the user makes a broad request for "
@@ -152,13 +254,23 @@ class EvaluationOrchestrator:
     def __init__(self, stdout: OutputWrapper):
         self.stdout = stdout
         self.reporter = EvaluationReporter(stdout)
-        self.pairwise_wins: dict[str, dict[str, int]] = {}
+        # bot -> (candidate side, reference side) -> win, loss and tie counts, from
+        # the candidate's view
+        self.pairwise_wins: dict[str, dict[tuple[str, str], dict[str, int]]] = {}
         # Everything the run failed to measure
         self.failures = RunFailures()
         # (bot, case_id, side) -> the answer's code checks, tool calls and scores
         self.answer_records: dict[tuple, dict] = {}
-        # (bot, case_id, prompt_label) -> winning model, None for a judge error
+        # (bot, case_id, prompt_label) -> winning side, "tie", or None when the
+        # judge couldn't say
         self.pairwise_results: dict[tuple, str | None] = {}
+        # One row per judged score, for the report
+        self.score_rows: list[dict] = []
+        # (bot, model, prompt_label) -> each metric's threshold outcome, which
+        # the report's summary shows as PASS or FAIL
+        self.threshold_outcomes: ThresholdOutcomes = {}
+        # Every experiment the run recorded
+        self.experiments: list[SideExperiment] = []
         # Per bot: how the cases were sampled, for the report
         self.sample_info: dict[str, str] = {}
         # Bots the run was asked for by name; one with no cases is a failure
@@ -168,10 +280,6 @@ class EvaluationOrchestrator:
         self,
         models: list[str],
         evaluation_model: str,
-        metric_thresholds: dict[str, float] | None = None,
-        timeout_seconds: int = 360,
-        max_retries: int = 3,
-        retry_delay: float = 5.0,
         *,
         require_expected: bool = False,
         correctness_only: bool = False,
@@ -182,192 +290,40 @@ class EvaluationOrchestrator:
 
         Args:
             models: List of model IDs to evaluate.
-            evaluation_model: Model to use as the evaluation judge.
-            metric_thresholds: Optional custom thresholds per metric name.
-            timeout_seconds: Timeout for individual metric execution.
-            max_retries: Maximum retries per metric on timeout/error.
-            retry_delay: Base delay in seconds between retries (exponential backoff).
+            evaluation_model: The judge's model id, as the ol-llm catalog lists it.
             require_expected: If True, use metrics that require curated expected
-                answers (ContextualPrecision, ContextualRecall). If False
-                (default), use reference-free metrics (Faithfulness, GEval)
-                that evaluate quality without expected answers.
+                answers (context precision and recall). If False (default), use
+                reference-free metrics that evaluate quality without them.
             correctness_only: If True, judge the answer against the curated
                 expected answer and nothing else.  The other metrics score the
                 answer against the retrieval context, which makes them
                 unusable for comparing two versions of the code that reach the
                 same answer through different tools, or through none at all.
+            pairwise_only: If True, no metric; only the pairwise judge.
+            tutor_rubric: If True, judge the tutor on TutoringQuality.
         """
         check_judge_not_under_test(evaluation_model, models)
         if pairwise_only:
-            metric_thresholds = metric_thresholds or {}
-            metrics = []
-        elif correctness_only or tutor_rubric:
-            name = "TutoringQuality" if tutor_rubric else "Correctness"
-            if metric_thresholds is None:
-                metric_thresholds = {name: 0.7}
-                if not tutor_rubric:
-                    metric_thresholds["Faithfulness"] = 0.7
-            metrics = [
-                GEval(
-                    name=name,
-                    # Fixed steps, since GEval writes its own from criteria on
-                    # every run, and expected outputs are written as rubrics
-                    evaluation_steps=TUTORING_QUALITY_STEPS
-                    if tutor_rubric
-                    else [
-                        "Read the expected output as a rubric for the answer, "
-                        "not as text the actual output must repeat. Wording, "
-                        "order and format don't matter.",
-                        "Check that the actual output answers the question the "
-                        "way the expected output does, and that every specific "
-                        "fact it requires is there: numbers, grades, prices, "
-                        "dates, names and links must match.",
-                        "Reasons, examples, tips or considerations the expected "
-                        "output lists are examples of a good answer, not each "
-                        "required, unless the question asks for all of them. "
-                        "Covering fewer of them must not lower the score if the "
-                        "question is still answered.",
-                        "Find each thing the expected output says the answer "
-                        "doesn't or shouldn't do (such as 'It doesn't list "
-                        "other courses'), and check whether the actual output "
-                        "does it anyway. The actual output need not say it "
-                        "avoids it. Anything the expected output says the "
-                        "answer may do is optional.",
-                        "Extra detail that doesn't contradict the expected "
-                        "output is acceptable and must not lower the score.",
-                        "Score low if the actual output doesn't answer the "
-                        "question, leaves out or gets wrong a required specific "
-                        "fact, does something the expected "
-                        "output says it doesn't, answers about a different "
-                        "course, program or platform than the one asked "
-                        "about, or says no information could be found when "
-                        "the expected output supplies it.",
-                    ],
-                    evaluation_params=[
-                        LLMTestCaseParams.INPUT,
-                        LLMTestCaseParams.ACTUAL_OUTPUT,
-                        # The tutor is judged against the problem and conversation
-                        LLMTestCaseParams.RETRIEVAL_CONTEXT
-                        if tutor_rubric
-                        else LLMTestCaseParams.EXPECTED_OUTPUT,
-                    ],
-                    model=evaluation_model,
-                    threshold=metric_thresholds[name],
-                ),
-            ]
-            # Only the GROUNDED_BOTS are scored on it (see _bot_metrics)
-            if "Faithfulness" in metric_thresholds:
-                metrics.append(
-                    FaithfulnessMetric(
-                        threshold=metric_thresholds["Faithfulness"],
-                        model=evaluation_model,
-                        include_reason=True,
-                        # Fail a claim the material doesn't back, not only one
-                        # it contradicts
-                        penalize_ambiguous_claims=True,
-                    )
-                )
+            mode = MetricMode.pairwise_only
+        elif tutor_rubric:
+            mode = MetricMode.tutor_rubric
+        elif correctness_only:
+            mode = MetricMode.correctness
         elif require_expected:
-            if metric_thresholds is None:
-                metric_thresholds = {
-                    "ContextualPrecision": 0.7,
-                    "ContextualRelevancy": 0.5,
-                    "ContextualRecall": 0.7,
-                    "Hallucination": 0.8,
-                    "AnswerRelevancy": 0.7,
-                }
-
-            metrics = [
-                ContextualPrecisionMetric(
-                    threshold=metric_thresholds["ContextualPrecision"],
-                    model=evaluation_model,
-                    include_reason=True,
-                ),
-                ContextualRelevancyMetric(
-                    threshold=metric_thresholds["ContextualRelevancy"],
-                    model=evaluation_model,
-                    include_reason=True,
-                ),
-                ContextualRecallMetric(
-                    threshold=metric_thresholds["ContextualRecall"],
-                    model=evaluation_model,
-                    include_reason=True,
-                ),
-                HallucinationMetric(
-                    threshold=metric_thresholds["Hallucination"],
-                    model=evaluation_model,
-                    include_reason=True,
-                ),
-                AnswerRelevancyMetric(
-                    threshold=metric_thresholds["AnswerRelevancy"],
-                    model=evaluation_model,
-                    include_reason=True,
-                ),
-            ]
+            mode = MetricMode.require_expected
         else:
-            if metric_thresholds is None:
-                metric_thresholds = {
-                    "Faithfulness": 0.7,
-                    "ContextualRelevancy": 0.5,
-                    "Hallucination": 0.8,
-                    "AnswerRelevancy": 0.7,
-                    "Helpfulness": 0.7,
-                }
-
-            metrics = [
-                FaithfulnessMetric(
-                    threshold=metric_thresholds["Faithfulness"],
-                    model=evaluation_model,
-                    include_reason=True,
-                ),
-                ContextualRelevancyMetric(
-                    threshold=metric_thresholds["ContextualRelevancy"],
-                    model=evaluation_model,
-                    include_reason=True,
-                ),
-                HallucinationMetric(
-                    threshold=metric_thresholds["Hallucination"],
-                    model=evaluation_model,
-                    include_reason=True,
-                ),
-                AnswerRelevancyMetric(
-                    threshold=metric_thresholds["AnswerRelevancy"],
-                    model=evaluation_model,
-                    include_reason=True,
-                ),
-                GEval(
-                    name="Helpfulness",
-                    criteria=(
-                        "Determine whether the response is helpful, accurate, "
-                        "and appropriate for an educational context. Consider "
-                        "whether it directly addresses the user's question, "
-                        "provides clear and understandable information, and "
-                        "would be useful to a student or learner."
-                    ),
-                    evaluation_params=[
-                        LLMTestCaseParams.INPUT,
-                        LLMTestCaseParams.ACTUAL_OUTPUT,
-                    ],
-                    model=evaluation_model,
-                    threshold=metric_thresholds["Helpfulness"],
-                ),
-            ]
-
-        # Wrap metrics with timeout and retry functionality
-        timeout_wrapped_metrics = wrap_metrics_with_timeout(
-            metrics, timeout_seconds, max_retries, retry_delay
-        )
-
+            mode = MetricMode.reference_free
+        judge = build_judge(evaluation_model)
+        metrics = build_metrics(mode, judge)
         return EvaluationConfig(
             models=models,
-            evaluation_model=evaluation_model,
-            metrics=timeout_wrapped_metrics,
-            metric_thresholds=metric_thresholds,
-            confident_api_key=os.environ.get("CONFIDENT_AI_API_KEY"),
-            timeout_seconds=timeout_seconds,
-            max_retries=max_retries,
-            retry_delay=retry_delay,
-            correctness_only=correctness_only and not pairwise_only,
+            judge=judge,
+            metrics=metrics,
+            metric_thresholds={m.name: THRESHOLDS[m.name] for m in metrics},
+            metric_mode=mode.value,
+            correctness_only=mode == MetricMode.correctness,
+            require_reference=mode
+            in (MetricMode.correctness, MetricMode.require_expected),
             pairwise_only=pairwise_only,
         )
 
@@ -396,7 +352,7 @@ class EvaluationOrchestrator:
         data_file: str | list[str] | None = None,
     ) -> list:
         """Load a bot's cases from every data file and take the run's sample."""
-        cases = evaluator.load_cases(require_reference=config.correctness_only)
+        cases = evaluator.load_cases(require_reference=config.require_reference)
         picked = sample_cases(cases, sample, seed)
         info = f"{len(picked)} of {len(cases)} cases"
         if len(picked) < len(cases):
@@ -449,7 +405,7 @@ class EvaluationOrchestrator:
                 "scores": {}
             }
 
-    async def _collect_and_evaluate_bot(  # noqa: C901, PLR0912, PLR0913, PLR0915
+    async def _collect_and_evaluate_bot(  # noqa: PLR0913
         self,
         bot_name: str,
         config: EvaluationConfig,
@@ -458,23 +414,20 @@ class EvaluationOrchestrator:
         use_prompts: bool | None,
         prompts_data: dict | None,
         max_concurrent: int,
-        batch_size: int,
         error_log_file: str,
         pairwise: bool = False,
         sample: int | None = None,
         seed: int = SAMPLE_SEED,
         sides: list[tuple[str, dict | None]] | None = None,
-    ) -> EvaluationResult:
-        """Collect test cases for a bot and evaluate them immediately.
+    ) -> list[SideExperiment]:
+        """Answer a bot's cases with each side, and score each side as an experiment.
 
-        This processes one bot at a time, generating responses and evaluating them
-        in batches to avoid memory issues from collecting all test cases upfront.
+        The cases are seeded as one Opik dataset, and each side's answers are an
+        experiment on it, so the sides can be judged pairwise item by item.
         """
         if bot_name not in BOT_EVALUATORS:
             self.stdout.write(f"Warning: Unknown bot '{bot_name}', skipping")
-            return EvaluationResult(
-                test_results=[], confident_link=None, test_run_id=None
-            )
+            return []
 
         bot_class, evaluator_class = BOT_EVALUATORS[bot_name]
         evaluator = evaluator_class(
@@ -489,16 +442,15 @@ class EvaluationOrchestrator:
         bot_test_cases = self._load_bot_cases(
             evaluator, bot_name, config, sample, seed, data_file
         )
+        if not bot_test_cases:
+            return []
 
         # Get prompts for this bot (default + alternatives)
         bot_prompts = [None]  # Default prompt (None means use bot's default)
         if use_prompts and bot_name in prompts_data:
             bot_prompts.extend(prompts_data[bot_name])
 
-        all_llm_test_cases = []
-        pairwise_cases = []
-        batch_results = []
-
+        answered = []
         # Each model with each prompt; in a baseline run, each side's model and prompt
         runs = sides or [(m, p) for m in config.models for p in bot_prompts]
         for model, prompt in runs:
@@ -506,11 +458,14 @@ class EvaluationOrchestrator:
             if prompt is None:
                 prompt_label = "default"
                 prompt_text = None
+                # The bot builds this itself; it's hashed to say which version ran
+                hashed_text = evaluator.default_prompt()
                 source = "bot default"
             else:
                 prompt_label = prompt["name"]
                 source = "prompts file" if prompt.get("text") else "LangSmith"
                 prompt_text = prompt.get("text") or get_langsmith_prompt(prompt_label)
+                hashed_text = prompt_text
 
             if prompt_label != "default" and not prompt_text:
                 self.stdout.write(f"No prompt text for '{prompt_label}', skipping")
@@ -522,15 +477,13 @@ class EvaluationOrchestrator:
                 )
                 continue
 
-            if prompt_text:
-                digest = hashlib.sha256(prompt_text.encode()).hexdigest()[:12]
-                source += f", sha256 {digest}"
+            digest = hashlib.sha256(hashed_text.encode()).hexdigest()[:12]
+            source += f", sha256 {digest}"
             self.stdout.write(
                 f"Evaluating {bot_name} with {model} using {prompt_label} ({source})"
             )
 
             try:
-                # Generate bot responses concurrently (this is now parallel!)
                 model_test_cases = await evaluator.evaluate_model(
                     model,
                     bot_test_cases,
@@ -539,320 +492,314 @@ class EvaluationOrchestrator:
                     max_concurrent=max_concurrent,
                     failures=self.failures,
                 )
-                self._record_answers(bot_name, model_test_cases)
-                if _bot_metrics(config, bot_name):
-                    all_llm_test_cases.extend(model_test_cases)
-                if pairwise:
-                    pairwise_cases.extend(model_test_cases)
-
-                # Process batches (loop until remaining < batch_size)
-                while batch_size > 0 and len(all_llm_test_cases) >= batch_size:
-                    batch = all_llm_test_cases[:batch_size]
-                    remaining = all_llm_test_cases[batch_size:]
-
-                    batch_num = len(batch_results) + 1
-                    self.stdout.write(
-                        f"\n===== Evaluating batch {batch_num} for {bot_name} "
-                        f"({len(batch)} test cases) ====="
-                    )
-
-                    batch_result = await asyncio.to_thread(
-                        self._run_deepeval_evaluation,
-                        batch,
-                        config,
-                        max_concurrent,
-                        bot_name=bot_name,
-                    )
-                    batch_results.append(batch_result)
-
-                    # Clear processed test cases to free memory
-                    all_llm_test_cases = remaining
-
-                    self.stdout.write(
-                        f"Batch {batch_num} complete: "
-                        f"{len(batch_result.test_results)} results"
-                    )
-
             except Exception as e:
                 msg = f"Error on {bot_name} with {model} and {prompt_label}: {e}"
                 raise RuntimeError(msg) from e
+            self._record_answers(bot_name, model_test_cases)
+            answered.append((model, prompt_label, digest, model_test_cases))
 
-        # Evaluate any remaining test cases
-        if all_llm_test_cases:
-            if batch_results:
-                # We've been batching, so process the final batch
-                batch_num = len(batch_results) + 1
-                self.stdout.write(
-                    f"\n===== Evaluating final batch {batch_num} for {bot_name} "
-                    f"({len(all_llm_test_cases)} test cases) ====="
-                )
-            else:
-                # No batching was done, evaluate all at once
-                num_cases = len(all_llm_test_cases)
-                self.stdout.write(
-                    f"\nEvaluating all {num_cases} test cases for {bot_name}"
-                )
+        items = [dataset_item(case) for case in bot_test_cases]
+        files = evaluator.data_files
+        dataset = dataset_name(bot_name, files, bot_test_cases)
+        version = await asyncio.to_thread(
+            seed_dataset,
+            dataset,
+            items,
+            app=APP_NAME,
+            description=f"rag_evaluation cases for {bot_name} from {', '.join(files)}",
+        )
+        self.stdout.write(f"Dataset {dataset} {version} ({len(items)} cases)")
 
-            final_result = await asyncio.to_thread(
-                self._run_deepeval_evaluation,
-                all_llm_test_cases,
+        experiments = []
+        for model, prompt_label, digest, answers in answered:
+            side = _side({"model": model, "prompt_label": prompt_label})
+            result = await asyncio.to_thread(
+                self._run_experiment,
+                bot_name,
                 config,
-                max_concurrent,
-                bot_name=bot_name,
+                ExperimentRun(
+                    task=answer_task(
+                        answers,
+                        question_in_context=_question_in_context(config, bot_name),
+                    ),
+                    metrics=_bot_metrics(config, bot_name),
+                    app=APP_NAME,
+                    dataset=dataset,
+                    dataset_version=version,
+                    prompts=(),
+                    name=f"rag_evaluation {bot_name} {side}",
+                    config={
+                        "bot": bot_name,
+                        "model": model,
+                        "prompt_label": prompt_label,
+                        "prompt_sha256": digest,
+                        "judge": config.evaluation_model,
+                        "metric_mode": config.metric_mode,
+                        "data_files": files,
+                    },
+                    tags=["rag_evaluation", f"bot:{bot_name}"],
+                    scoring_key_mapping=SCORING_KEY_MAPPING,
+                    threads=max_concurrent,
+                ),
             )
-            batch_results.append(final_result)
+            experiment = SideExperiment(
+                side=side, model=model, prompt_label=prompt_label, result=result
+            )
+            self._record_scores(bot_name, config, experiment)
+            experiments.append(experiment)
 
         if pairwise:
             await asyncio.to_thread(
                 self._run_pairwise,
                 bot_name,
-                pairwise_cases,
+                experiments,
                 config,
                 by_side=bool(sides),
+                threads=max_concurrent,
             )
 
-        # Merge all batch results for this bot
-        bot_result = self._merge_evaluation_results(batch_results)
         self.stdout.write(
-            f"\nCompleted evaluation for {bot_name}: "
-            f"{len(bot_result.test_results)} total results"
+            f"\nCompleted evaluation for {bot_name}: {len(experiments)} experiments"
         )
+        return experiments
 
-        return bot_result
-
-    def _run_deepeval_evaluation(  # noqa: C901
-        self,
-        test_cases: list,
-        config: EvaluationConfig,
-        max_concurrent: int,
-        *,
-        bot_name: str | None = None,
-    ) -> EvaluationResult:
-        """Run the actual DeepEval evaluation, recording what it couldn't judge.
-
-        Callers must run this off the event loop (asyncio.to_thread). Called
-        from a coroutine, deepeval.evaluate() falls back to nest_asyncio and
-        re-enters the running loop, which on python 3.14 fails the first API
-        call and then hangs the retries indefinitely.
+    def _run_experiment(
+        self, bot_name: str, config: EvaluationConfig, run: ExperimentRun
+    ) -> ExperimentResult:
         """
+        Score one side's answers as an Opik experiment, and report it.
+
+        Run off the event loop (asyncio.to_thread): the judge's sync calls run
+        their coroutines on ol-llm's own loop.
+
+        This calls the experiment backend rather than ol_llm.evaluation.evaluate,
+        which links the prompt versions under test and so refuses prompts that
+        are not in the Opik prompt library; learn-ai's are not yet.  The
+        experiment's config records each side's prompt label and hash instead.
+        """
+        environment = get_settings().environment
         self.stdout.write(
-            f"Running evaluation on {len(test_cases)} test cases "
-            f"with max_concurrent={max_concurrent}"
+            f"Scoring {bot_name}: {run.name}, {len(run.metrics)} metrics, judge "
+            f"{config.evaluation_model}"
         )
-
-        if not test_cases:
-            self.stdout.write("No test cases available - skipping evaluation")
-            return EvaluationResult(
-                test_results=[], confident_link=None, test_run_id=None
+        result = experiment_backend().run_experiment(
+            replace(
+                run,
+                config={"environment": environment, **run.config},
+                tags=[f"app:{APP_NAME}", f"env:{environment}", *run.tags],
             )
-
-        # Create AsyncConfig and log its settings
-        async_config = AsyncConfig(
-            max_concurrent=max_concurrent,
-            throttle_value=0,  # No throttling by default
         )
+        tracing.flush()
         self.stdout.write(
-            f"AsyncConfig: max_concurrent={async_config.max_concurrent}, "
-            f"throttle_value={async_config.throttle_value}"
+            f"Experiment {result.name}: {result.url or result.experiment_id}"
         )
-
-        if max_concurrent < len(test_cases):
-            self.stdout.write(
-                f"NOTE: DeepEval may show 'Evaluating {len(test_cases)} "
-                f"test case(s) in parallel' but will actually limit to "
-                f"{max_concurrent} concurrent executions"
+        if run.metrics:
+            report = score_report(
+                result,
+                [config.metric_thresholds[m.name] for m in run.metrics],
+                mode="advisory",
             )
-
-        metrics = _bot_metrics(config, bot_name)
-        for metric in metrics:
-            if isinstance(metric, TimeoutMetricWrapper):
-                metric.prepare()
-        # With correctness_only, Faithfulness is the only metric that reads the
-        # retrieved material; the default metrics include others that do
-        judged = (
-            [_with_question(case) for case in test_cases]
-            if config.correctness_only
-            and "Faithfulness" in {m.__name__ for m in metrics}
-            else test_cases
-        )
-        result = deepeval.evaluate(
-            test_cases=judged,
-            metrics=metrics,
-            error_config=ErrorConfig(ignore_errors=True),
-            async_config=async_config,
-        )
-        if len(result.test_results) < len(test_cases):
-            self.stdout.write(
-                f"⚠️  deepeval returned {len(result.test_results)} of "
-                f"{len(test_cases)} test cases"
-            )
-        returned = {
-            _answer_key(tr.metadata): tr
-            for tr in result.test_results
-            if isinstance(getattr(tr, "metadata", None), dict)
-        }
-        for case in test_cases:
-            bot = bot_name or (case.metadata or {}).get("bot_name", "unknown")
-            test_result = returned.get(_answer_key(case.metadata))
-            if test_result is None:
-                self.failures.add(bot, "deepeval returned no result", case)
-                continue
-            metrics_data = getattr(test_result, "metrics_data", None) or []
-            record = self.answer_records.get(
-                (bot, case.metadata.get("case_id"), _side(case.metadata)), {}
-            )
-            for metric_data in metrics_data:
-                if error := judge_error(metric_data):
-                    self.failures.add(
-                        bot, "judge error", case, detail=f"{metric_data.name}: {error}"
-                    )
-                else:
-                    # deepeval names them "Correctness [GEval]", "Answer Relevancy"
-                    name = metric_data.name.split(" [")[0].replace(" ", "")
-                    record.setdefault("scores", {})[name] = metric_data.score
-            for name in {m.__name__ for m in metrics} - {m.name for m in metrics_data}:
-                self.failures.add(bot, "judge returned no score", case, detail=name)
+            self.stdout.write(f"Thresholds (advisory):\n{report.describe()}")
+            side = (bot_name, run.config["model"], run.config["prompt_label"])
+            self.threshold_outcomes[side] = {
+                o.threshold.metric: o for o in report.outcomes
+            }
         return result
+
+    def _record_scores(
+        self, bot_name: str, config: EvaluationConfig, experiment: SideExperiment
+    ) -> None:
+        """
+        Note each answer's scores, and every score the judge failed to give.
+
+        A score that is not applicable (ContextRelevance for an answer that
+        retrieved nothing) is neither a failure nor a score: its row says so.
+        """
+        names = [m.name for m in _bot_metrics(config, bot_name)]
+        for item in experiment.result.items:
+            # Its answer failed to generate, which is already a failure
+            if item.output.get(LLM_ERROR_FIELD):
+                continue
+            case_id = item.item["case_id"]
+            where = {
+                "question": item.item["question"],
+                "case_id": case_id,
+                "model": experiment.model,
+                "prompt_label": experiment.prompt_label,
+            }
+            record = self.answer_records.get((bot_name, case_id, experiment.side), {})
+            scores = {score.name: score for score in item.scores}
+            for name in names:
+                score = scores.get(name)
+                if score is None:
+                    self.failures.add(
+                        bot_name, "judge returned no score", detail=name, **where
+                    )
+                    continue
+                failed = score.failed
+                measured = not (failed or score.not_applicable)
+                if failed:
+                    self.failures.add(
+                        bot_name,
+                        "judge error",
+                        detail=f"{name}: {score.reason or 'failed'}",
+                        **where,
+                    )
+                elif measured:
+                    record.setdefault("scores", {})[name] = score.value
+                self.score_rows.append(
+                    {
+                        "bot": bot_name,
+                        "model": experiment.model,
+                        "prompt_label": experiment.prompt_label,
+                        "question": item.item["question"],
+                        "case_id": case_id,
+                        "metric": name,
+                        "score": score.value if measured else None,
+                        "success": measured
+                        and meets_threshold(
+                            config.metric_thresholds[name], score.value
+                        ),
+                        "reason": score.reason or "",
+                        "error": (score.reason or "failed") if failed else None,
+                        "not_applicable": score.not_applicable,
+                        "lower_is_better": config.metric_thresholds[name].better
+                        == "lower",
+                    }
+                )
+
+    def _pairs(
+        self, experiments: list[SideExperiment], *, by_side: bool
+    ) -> list[tuple[SideExperiment, SideExperiment]]:
+        """
+        Pair each candidate with its reference: in a baseline run, the candidate
+        side with the baseline; otherwise, per prompt, each model with the first.
+        """
+        if by_side:
+            return [(experiments[1], experiments[0])]
+        by_prompt: dict[str, list[SideExperiment]] = {}
+        for experiment in experiments:
+            by_prompt.setdefault(experiment.prompt_label, []).append(experiment)
+        return [
+            (candidate, group[0])
+            for group in by_prompt.values()
+            for candidate in group[1:]
+        ]
 
     def _run_pairwise(
         self,
         bot_name: str,
-        test_cases: list,
+        experiments: list[SideExperiment],
         config: EvaluationConfig,
         *,
         by_side: bool = False,
+        threads: int = 1,
     ) -> None:
-        """Ask the judge which model answered each case best.
+        """Ask the judge which side answered each case better, with ol-llm.
 
-        No expected answer is involved.  deepeval shows the judge the answers in
-        random order and under fake names, which reduces position and name bias.
+        No expected answer is involved.  ol-llm asks the judge twice, once with
+        each answer first, and calls it a tie when the two orders disagree, so
+        a judge that favors a position can't decide a case.
         """
-        if not by_side and len(config.models) < MIN_CONTESTANTS:
+        # Before _pairs, which needs a baseline run's two sides
+        pairs = (
+            self._pairs(experiments, by_side=by_side)
+            if len(experiments) >= MIN_CONTESTANTS
+            else []
+        )
+        if not pairs:
             self.stdout.write("⚠️  --pairwise needs two or more models; skipping")
             self.failures.add(bot_name, "pairwise skipped: needs two or more models")
             return
-        arena_metric = ArenaGEval(
-            name="PairwisePreference",
-            criteria=TUTOR_PAIRWISE_CRITERIA
+        criteria = (
+            TUTOR_PAIRWISE_CRITERIA
             if bot_name == "tutor"
-            else (
-                "Choose the response that best serves the learner who asked the "
-                "input question.  Prefer responses that are accurate and fully "
-                "supported by the retrieval context (penalize any claim the "
-                "context does not support), that directly address what was "
-                "asked including qualifiers such as 'basic' or 'free', and that "
-                "are clear and appropriately concise.  For tutoring requests, "
-                "prefer responses that guide the learner toward the solution "
-                "with hints or questions over ones that give the method or "
-                "answer away."
-                + (
-                    RECOMMENDATION_PAIRWISE_CRITERIA
-                    if bot_name == "recommendation"
-                    else ""
-                )
-            ),
-            evaluation_params=[
-                LLMTestCaseParams.INPUT,
-                LLMTestCaseParams.ACTUAL_OUTPUT,
-                LLMTestCaseParams.RETRIEVAL_CONTEXT,
-            ],
-            model=config.evaluation_model,
-            async_mode=False,
+            else GENERAL_PAIRWISE_CRITERIA
+            + (RECOMMENDATION_PAIRWISE_CRITERIA if bot_name == "recommendation" else "")
         )
-        metric = TimeoutMetricWrapper(
-            arena_metric,
-            timeout_seconds=config.timeout_seconds,
-            max_retries=config.max_retries,
-            retry_base_delay=config.retry_delay,
-        )
-        metric.prepare()
-        groups: dict[tuple, dict] = {}
-        for case in test_cases:
-            case_id, model, prompt_label = _answer_key(case.metadata)
-            if by_side:
-                groups.setdefault((case_id, None), {})[_side(case.metadata)] = case
-            else:
-                groups.setdefault((case_id, prompt_label), {})[model] = case
-        names = (n for g in groups.values() for n in g) if by_side else config.models
-        wins = dict.fromkeys(names, 0)
         self.stdout.write(f"\n===== Pairwise preference for {bot_name} =====")
-        for (case_id, prompt_label), by_model in groups.items():
-            some_case = next(iter(by_model.values()))
-            question = some_case.input
-            # Not one model's failure, so model is left out
-            where = {"case": some_case, "model": None}
-            if len(by_model) < MIN_CONTESTANTS:
-                missing = sorted(
-                    set(config.models)
-                    - {c.metadata["model"] for c in by_model.values()}
+        by_pair = self.pairwise_wins.setdefault(bot_name, {})
+        for candidate, reference in pairs:
+            self.stdout.write(f"{candidate.side} against {reference.side} (reference)")
+            try:
+                comparison = judge_pairwise(
+                    candidate.result,
+                    reference.result.experiment_id,
+                    judge=config.judge,
+                    criteria=criteria,
+                    app=APP_NAME,
+                    answer_fields=PAIRWISE_FIELDS,
+                    threads=threads,
+                )
+            except Exception as error:
+                # One pair's judge must not end the run: the other pairs, later
+                # bots and the report still run
+                log.exception(
+                    "Pairwise judge failed on %s: %s against %s",
+                    bot_name,
+                    candidate.side,
+                    reference.side,
                 )
                 self.failures.add(
                     bot_name,
-                    "pairwise skipped: an answer is missing",
-                    detail=", ".join(missing),
-                    **where,
+                    "pairwise judge error",
+                    model=candidate.model,
+                    prompt_label=candidate.prompt_label,
+                    detail=(
+                        f"{candidate.side} against {reference.side}: "
+                        f"{type(error).__name__}: {error}"
+                    ),
                 )
                 continue
-            arena = ArenaTestCase(
-                contestants=[
-                    Contestant(name=model, test_case=case)
-                    for model, case in by_model.items()
-                ]
-            )
-            winner = metric.measure(arena)
-            if metric.error:
-                self.stdout.write(
-                    f"  ❓ {question[:70]}\n     ⚠️ judge error: {metric.error}"
-                )
-                self.failures.add(
-                    bot_name, "pairwise judge error", detail=str(metric.error), **where
-                )
-                self.pairwise_results[(bot_name, case_id, prompt_label)] = None
-                continue
-            wins[winner] = wins.get(winner, 0) + 1
-            self.pairwise_results[(bot_name, case_id, prompt_label)] = winner
-            self.stdout.write(
-                f"  ❓ {question[:70]}\n     🏆 {winner}: {metric.reason}"
-            )
-            record = {
-                "bot": bot_name,
-                "question": question,
-                "case_key": case_id,
-                "winner": winner,
-                "reason": metric.reason,
+            items = {item.dataset_item_id: item.item for item in candidate.result.items}
+            unanswered = {
+                item.dataset_item_id
+                for item in candidate.result.items
+                if item.output.get(LLM_ERROR_FIELD)
             }
-            self.stdout.write(f"PAIRWISE_JSON {json.dumps(record)}")
-        self.stdout.write(f"Pairwise wins for {bot_name}: {wins}")
-        self.pairwise_wins[bot_name] = wins
-
-    def _merge_evaluation_results(
-        self, results_list: list[EvaluationResult]
-    ) -> EvaluationResult:
-        """Merge multiple EvaluationResult objects into one."""
-        if not results_list:
-            return EvaluationResult(
-                test_results=[], confident_link=None, test_run_id=None
+            for skip in (*comparison.unpaired, *comparison.unjudged):
+                missing = skip in comparison.unpaired or skip.dataset_item_id in (
+                    unanswered
+                )
+                item = items.get(skip.dataset_item_id, {})
+                self.failures.add(
+                    bot_name,
+                    "pairwise skipped: an answer is missing"
+                    if missing
+                    else "pairwise judge error",
+                    question=item.get("question", ""),
+                    case_id=item.get("case_id"),
+                    detail=skip.reason,
+                )
+            outcome_sides = {
+                "win": candidate.side,
+                "loss": reference.side,
+                "tie": "tie",
+            }
+            counts = {"win": 0, "loss": 0, "tie": 0}
+            by_pair[(candidate.side, reference.side)] = counts
+            for verdict in comparison.verdicts:
+                item = items[verdict.dataset_item_id]
+                winner = outcome_sides[verdict.outcome]
+                counts[verdict.outcome] += 1
+                if by_side:
+                    self.pairwise_results[(bot_name, item["case_id"], None)] = winner
+                self.stdout.write(
+                    f"  ❓ {item['question'][:70]}\n     🏆 {winner}: {verdict.reason}"
+                )
+                record = {
+                    "bot": bot_name,
+                    "question": item["question"],
+                    "case_key": item["case_id"],
+                    "winner": winner,
+                    "reason": verdict.reason,
+                }
+                self.stdout.write(f"PAIRWISE_JSON {json.dumps(record)}")
+            self.stdout.write(comparison.describe())
+            self.stdout.write(
+                f"Pairwise for {bot_name}: "
+                f"{_pair_counts(candidate.side, reference.side, counts)}"
             )
-
-        if len(results_list) == 1:
-            return results_list[0]
-
-        # Concatenate all test_results
-        all_test_results = []
-        for result in results_list:
-            all_test_results.extend(result.test_results)
-
-        # Use the first non-None confident_link and test_run_id
-        confident_link = next(
-            (r.confident_link for r in results_list if r.confident_link), None
-        )
-        test_run_id = next((r.test_run_id for r in results_list if r.test_run_id), None)
-
-        return EvaluationResult(
-            test_results=all_test_results,
-            confident_link=confident_link,
-            test_run_id=test_run_id,
-        )
 
     def _initialize_error_log(self, error_log_file: str):
         """Initialize error log file with header."""
@@ -882,9 +829,12 @@ Started: {timestamp}
             _side({"model": model, "prompt_label": prompt["name"] if prompt else None})
             for model, prompt in sides
         )
-        thresholds = dict(config.metric_thresholds)
-        if "Faithfulness" not in {m.__name__ for m in _bot_metrics(config, bot_name)}:
-            thresholds.pop("Faithfulness", None)
+        scored = {m.name for m in _bot_metrics(config, bot_name)}
+        thresholds = {
+            name: threshold
+            for name, threshold in config.metric_thresholds.items()
+            if name in scored
+        }
         outcomes, questions = measure_outcomes(
             [r for r in self.answer_records.values() if r["bot"] == bot_name],
             thresholds,
@@ -909,7 +859,31 @@ Started: {timestamp}
             failed=bool(self.failures.for_bot(bot_name)),
         )
 
-    async def run_evaluation(  # noqa: C901, PLR0912, PLR0913, PLR0915
+    def _write_summary(self, error_log_file: str) -> None:
+        """Say whether errors were logged, and list the experiments recorded."""
+        self.stdout.write(f"\n{'=' * 60}")
+        self.stdout.write("EVALUATION COMPLETE - FINAL SUMMARY")
+        self.stdout.write(f"{'=' * 60}")
+
+        # Check if error log file has content (errors occurred)
+        error_log_path = Path(error_log_file)
+        if (
+            error_log_path.exists()
+            and error_log_path.stat().st_size > ERROR_LOG_MIN_SIZE
+        ):
+            self.stdout.write(
+                f"\n⚠️  ERRORS DETECTED - See {error_log_file} for details"
+            )
+
+        self.stdout.write("\nExperiments:")
+        for experiment in self.experiments:
+            result = experiment.result
+            self.stdout.write(
+                f"  - {result.name}: {len(result.items)} items, "
+                f"{result.url or result.experiment_id}"
+            )
+
+    async def run_evaluation(  # noqa: PLR0913
         self,
         config: EvaluationConfig,
         *,
@@ -918,7 +892,6 @@ Started: {timestamp}
         use_prompts: bool | None = True,
         prompts_file: str | None = None,
         max_concurrent: int | None = 10,
-        batch_size: int | None = 0,
         error_log_file: str | None = None,
         pairwise: bool = False,
         sample: int | None = None,
@@ -926,12 +899,12 @@ Started: {timestamp}
         baseline: str | None = None,
         baseline_prompt: dict | None = None,
         candidate_prompt: dict | None = None,
-    ) -> EvaluationResult:
+    ) -> list[SideExperiment]:
         """Run evaluation across specified bots and models.
 
-        This processes one bot at a time, generating responses and evaluating them
-        immediately to avoid memory issues. Results from all bots are accumulated
-        and summarized at the end.
+        This processes one bot at a time: it answers the bot's cases with each
+        model and prompt, then scores each as an Opik experiment on a dataset of
+        the cases.
 
         Args:
             config: Evaluation configuration with models and metrics
@@ -939,17 +912,22 @@ Started: {timestamp}
             data_file: Path to custom data file with test cases
             use_prompts: Whether to use alternative prompts
             prompts_file: Path to prompts file
-            max_concurrent: Maximum concurrent bot response generations
-            batch_size: Number of test cases per batch (0 = no batching)
+            max_concurrent: Maximum concurrent answers, and items scored at once
             error_log_file: Path to error log file (default: rag_evaluation_errors.log)
+
+        Raises:
+            ValueError: if the experiment backend can't run, e.g. Opik tracing is off.
         """
+        if reason := experiment_backend().disabled_reason():
+            msg = (
+                f"{reason}. Set OL_LLM_EXPERIMENT_BACKEND=memory to score in this "
+                "process without recording experiments."
+            )
+            raise ValueError(msg)
+
         # Initialize error log file
         error_log_file = error_log_file or "rag_evaluation_errors.log"
         self._initialize_error_log(error_log_file)
-
-        # Set up DeepEval authentication if API key is available
-        if config.confident_api_key:
-            deepeval.login(config.confident_api_key)
 
         # Determine which bots to evaluate
         self.named_bots = set(bot_names or [])
@@ -965,89 +943,52 @@ Started: {timestamp}
             sides = [(baseline, baseline_prompt), (candidate, candidate_prompt)]
 
         # Process each bot one at a time, accumulating results
-        all_bot_results = []
         for bot_name in bot_names:
             self.stdout.write(f"\n{'=' * 60}")
             self.stdout.write(f"Processing bot: {bot_name}")
             self.stdout.write(f"{'=' * 60}")
 
-            bot_result = await self._collect_and_evaluate_bot(
-                bot_name,
-                config,
-                data_file=data_file,
-                use_prompts=use_prompts,
-                prompts_data=prompts_data,
-                max_concurrent=max_concurrent,
-                batch_size=batch_size,
-                error_log_file=error_log_file,
-                pairwise=pairwise or bool(baseline),
-                sample=sample,
-                seed=seed,
-                sides=sides,
+            self.experiments.extend(
+                await self._collect_and_evaluate_bot(
+                    bot_name,
+                    config,
+                    data_file=data_file,
+                    use_prompts=use_prompts,
+                    prompts_data=prompts_data,
+                    max_concurrent=max_concurrent,
+                    error_log_file=error_log_file,
+                    pairwise=pairwise or bool(baseline),
+                    sample=sample,
+                    seed=seed,
+                    sides=sides,
+                )
             )
-            all_bot_results.append(bot_result)
 
-        # Merge results from all bots
-        results = self._merge_evaluation_results(all_bot_results)
-
-        # Log final summary
-        self.stdout.write(f"\n{'=' * 60}")
-        self.stdout.write("EVALUATION COMPLETE - FINAL SUMMARY")
-        self.stdout.write(f"{'=' * 60}")
-        self.stdout.write(
-            f"\nTotal test results across all bots: {len(results.test_results)}"
-        )
-
-        # Check if error log file has content (errors occurred)
-        error_log_path = Path(error_log_file)
-        if error_log_path.exists():
-            file_size = error_log_path.stat().st_size
-            if file_size > ERROR_LOG_MIN_SIZE:  # More than just the header
-                self.stdout.write(
-                    f"\n⚠️  ERRORS DETECTED - See {error_log_file} for details"
-                )
-
-        # Log test results breakdown by model and bot
-        model_counts = {}
-        bot_counts = {}
-        for tr in results.test_results:
-            model = tr.metadata.get("model", "unknown")
-            bot = tr.metadata.get("bot_name", "unknown")
-            metrics_count = len(tr.metrics_data) if tr.metrics_data else 0
-
-            model_counts[model] = model_counts.get(model, 0) + 1
-            bot_counts[bot] = bot_counts.get(bot, 0) + 1
-
-            if metrics_count == 0:
-                self.stdout.write(
-                    f"WARNING: Test result for model {model} has no metrics_data"
-                )
-
-        self.stdout.write("\nResults by model:")
-        for model, count in model_counts.items():
-            self.stdout.write(f"  - {model}: {count} test results")
-
-        self.stdout.write("\nResults by bot:")
-        for bot, count in bot_counts.items():
-            self.stdout.write(f"  - {bot}: {count} test results")
+        self._write_summary(error_log_file)
 
         # Generate final report
-        metric_names = [m.__name__ for m in config.metrics]
         self.reporter.generate_report(
-            results,
+            self.score_rows,
             config.models,
             bot_names,
             use_prompts=use_prompts,
             metric_thresholds=config.metric_thresholds,
             evaluation_model=config.evaluation_model,
-            metric_names=metric_names,
+            metric_names=[m.name for m in config.metrics],
             failures=self.failures,
             answer_records=list(self.answer_records.values()),
+            threshold_outcomes=self.threshold_outcomes,
         )
         if self.pairwise_wins:
-            self.stdout.write("\n🥊 PAIRWISE WINS (judge, no expected answer)")
-            for bot, wins in self.pairwise_wins.items():
-                self.stdout.write(f"  {bot}: {wins}")
+            self.stdout.write(
+                "\n🥊 PAIRWISE (judge, no expected answer; each side against the "
+                "reference)"
+            )
+            for bot, by_pair in self.pairwise_wins.items():
+                for (candidate, reference), counts in by_pair.items():
+                    self.stdout.write(
+                        f"  {bot}: {_pair_counts(candidate, reference, counts)}"
+                    )
         if baseline:
             self.stdout.write("\n\n⚖️  VERSUS BASELINE")
             self.stdout.write("=" * 80)
@@ -1055,7 +996,7 @@ Started: {timestamp}
                 self._versus_baseline(bot_name, config, sides)
         self.reporter.incomplete_banner(self.failures)
 
-        return results
+        return self.experiments
 
     def get_available_bots(self) -> list[str]:
         """Get list of available bot names."""

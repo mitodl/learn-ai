@@ -326,28 +326,41 @@ The default prompts used for each chatbot are specified either in Langsmith if e
 
 ## RAG Evaluation
 
-A management command (`rag_evaluation`) has been provided to calculate various evaluation metrics on the chatbots. The command takes the following optional parameters:
+A management command (`rag_evaluation`) has been provided to calculate various evaluation metrics on the chatbots. It answers each bot's cases with each model and prompt, then scores the answers as Opik experiments: the cases are seeded as an Opik dataset in the `learn-ai` project, named for the bot, its data files and a hash of the cases, and each model and prompt is one experiment on it. The metrics are Opik's judge metrics, and the judge calls its model through ol-llm under the `eval-judge` use case, so its calls are traced and costed like any other learn-ai call. `OL_LLM_EVAL_JUDGE_TIMEOUT_SECONDS` and `OL_LLM_EVAL_JUDGE_MAX_RETRIES` override its timeout and retries.
 
-- `models`: Comma-delimited list of models that the chatbots will use to answer questions. If none are provided, it will use all the enabled `ai_chatbots.models.LLMModel` objects in the database, so make sure have all the necessary API keys in your environment.
-- `eval_model`: The LLM model that will act as a "judge" and calculate some of the metrics. The default is `gpt-5.5`. The command refuses a judge that is also one of the `models` under test.
+The command needs `OPIK_URL_OVERRIDE` (see [Opik Integration](#opik-integration)) to record experiments. Without an Opik, set `OL_LLM_EXPERIMENT_BACKEND=memory` to score in the process and record nothing. The default judge runs on Bedrock, so it needs AWS credentials that can invoke it (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_DEFAULT_REGION`, or a profile).
+
+The command takes the following optional parameters:
+
+- `models`: Comma-delimited list of models that the chatbots will use to answer questions. If none are provided, it will use all the enabled `ai_chatbots.models.LLMModel` objects in the database, sorted by id, so make sure have all the necessary API keys in your environment.
+- `eval_model`: The LLM model that will act as a "judge" and calculate the metrics, in the ol-llm model catalog's `provider:model` form. The default is `bedrock:us.anthropic.claude-sonnet-5`. The catalog must list it, and the command refuses a judge that is also one of the `models` under test. Without AWS access, use `openai-chat:gpt-5.4` (OpenAI's Chat Completions API), which works as a judge with the packages learn-ai installs. An `openai:` judge (OpenAI's Responses API) currently fails on every judge call: it needs ol-llm's `openai` extra, whose openai 3 the litellm that learn-ai pins does not accept.
 - `bots`: Comma-delimited list of bots to evaluate. If not provided, all chatbots will be evaluated. `syllabus_canvas` is the Canvas syllabus bot, judged on the same `syllabus` cases with its own prompt.
 - `data-file`: Input data file containing questions and expected answers, or several separated by commas. See test_json/rag_evaluation.json for the required format.
 - `prompts`: If true, include alternative prompts to test against in addition to the default prompt per chatbot.
 - `prompts-file`: The file containing alternative prompts to test. See `test_json/rag_evaluation_prompts.json` for the required format.
 - `output-file`: The file to write results to. If not specified, results will only be sent to stdout.
-- `timeout`: The max amount of seconds to wait before aborting a test case and moving on to the next. Default is 360.
-- `max-concurrent`: The max number of test cases to run concurrently. Default is 1.
-- `correctness-only`: Judge answers against their expected answers. Cases without one are skipped, with a count. Correctness passes an answer that answers the question with fewer of the examples or reasons the expected answer lists. The syllabus and video bots are also scored on Faithfulness, which fails any claim their retrieved material doesn't back up.
-- `pairwise`: Also ask the judge which model answered each question best.
+- `max-concurrent`: The max number of test cases to answer, and to score, concurrently. Default is 1.
+- `require-expected`: Score context precision and recall against the expected answers, plus hallucination, answer relevance and context relevance. Cases without an expected answer are skipped, with a count.
+- `correctness-only`: Judge answers against their expected answers. Cases without one are skipped, with a count. Correctness passes an answer that answers the question with fewer of the examples or reasons the expected answer lists. The syllabus and video bots are also scored on hallucination, which fails any claim their retrieved material doesn't back up.
+- `pairwise`: Also ask the judge, for each question, whether each model answered better than the first model in `models` (the reference), with the same prompt. The judge sees the question and both answers with what each retrieved, not the expected answer, and is asked in both orders; when the two orders disagree it is a tie. Each model's wins, losses and ties against the reference are reported separately.
 - `pairwise-only`: Judge only pairwise, with no other metric. For cases without expected answers.
 - `sample`: Judge a seeded random sample of this many cases per bot. Default: every case.
 - `seed`: The sample's seed. The default is fixed, so two runs judge the same cases.
-- `baseline`: Compare the other model in `models` (which may name just that one) with this one and give a verdict (see below). Judged pairwise, plus Correctness (and Faithfulness, for the syllabus and video bots) with `correctness-only`; `--bots tutor` alone is judged on TutoringQuality, against the problem, its solution and the conversation so far.
+- `baseline`: Compare the other model in `models` (which may name just that one) with this one and give a verdict (see below). Judged pairwise, plus Correctness (and hallucination, for the syllabus and video bots) with `correctness-only`; `--bots tutor` alone is judged on TutoringQuality, against the problem, its solution and the conversation so far.
+- `gate`: Run each bot's evaluation gate instead (see below). Takes `bots` to pick the gates, and `max-concurrent`, `output-file` and `error-log-file`. Each gate logs its errors to its own file, named with the bot after the `error-log-file` stem (e.g. `rag_evaluation_errors_syllabus.log`).
 - `baseline-prompt`, `candidate-prompt`: A text file with that side's prompt (default: the bot's own); the file name, without its extension, labels it. Need `baseline` and a single bot. Both sides can use the same model if their prompts' labels differ.
 
 Make sure that you have the `LEARN_ACCESS_TOKEN` env variable set, otherwise most bots will not return valid contentfile search results.
 
-Every run reports what it could not measure instead of dropping it: answers that failed or came back empty, search tools that returned their error result, account tools called for a case without made-up learner records (the live account APIs are never called), results deepeval did not return, judge errors, and pairwise judgements skipped for a missing answer. The report lists each one and says `INCOMPLETE RUN` at the top and bottom. A judge error is never shown as a score: it is left out of means and pass counts ("passed/judged"), and a metric with nothing judged shows "not judged".
+Every run reports what it could not measure instead of dropping it: answers that failed or came back empty, search tools that returned their error result, account tools called for a case without made-up learner records (the live account APIs are never called), judge errors, and pairwise judgements skipped for a missing answer. The report lists each one and says `INCOMPLETE RUN` at the top and bottom. A judge error is never shown as a score: it is left out of means and pass counts ("passed/judged"), and a metric with nothing judged shows "not judged".
+
+### Metrics and thresholds
+
+Without a metric flag, answers are scored on Opik's Hallucination and AnswerRelevance and on two GEval rubrics, Helpfulness and ContextRelevance. deepeval's Faithfulness maps to Hallucination (lower is better), which fails a claim the retrieved material doesn't back as well as one it contradicts. deepeval's ContextualRelevancy has no Opik counterpart that needs no expected answer, so ContextRelevance judges the retrieved material against the question. Each experiment ends with a report of every metric's mean against its threshold (`ai_chatbots/evaluation/metrics.py`). The thresholds are advisory and are a first guess: Opik's scores aren't comparable with deepeval's, so set them again from the first full runs.
+
+### Evaluation gates
+
+`ai_chatbots/evaluation/gates.py` declares each bot's gate: its data files, metrics, judge and thresholds. `--gate` runs them on each bot's default model and prompt. Every gate is advisory: it reports and does not fail the command. The data files are the golden sets, so changing one is a reviewed change, and the Opik dataset a run seeds is named with a hash of its cases.
 
 ### Comparing a candidate with the baseline
 
@@ -360,7 +373,7 @@ One comparison is one run per eval group (data files), for example:
 ```bash
 python manage.py rag_evaluation --bots syllabus --baseline openai/gpt-4o-mini --models openai/gpt-6-luna \
   --correctness-only --data-file test_json/evaluation_sets/account_tools.json \
-  --batch-size 8 --max-concurrent 4 --output-file report.txt
+  --max-concurrent 4 --output-file report.txt
 ```
 
 A chatbot has a regression when any of its runs reports one.

@@ -3,11 +3,11 @@
 from unittest.mock import Mock
 
 import pytest
-from deepeval.test_case import LLMTestCase
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from ai_chatbots.evaluation.base import (
     SAMPLE_SEED,
+    AnswerCase,
     BaseBotEvaluator,
     EvaluationConfig,
     RunFailures,
@@ -63,34 +63,15 @@ class TestBaseBotEvaluator:
         }
         assert spec_dict == expected_dict
 
-    def test_evaluation_config_creation(self, mocker):
-        """Test EvaluationConfig creation with all parameters."""
-        mock_metrics = [mocker.Mock(), mocker.Mock()]
-        metric_thresholds = {"AnswerRelevancy": 0.7, "Hallucination": 0.0}
+    def test_evaluation_config_judge(self, mocker):
+        """The config names its judge by the judge's model."""
+        judge = mocker.Mock(model_name="bedrock:us.anthropic.claude-sonnet-5")
         config = EvaluationConfig(
-            models=["gpt-4", "gpt-3.5"],
-            evaluation_model="gpt-4",
-            metrics=mock_metrics,
-            metric_thresholds=metric_thresholds,
-            confident_api_key="test-key",
+            models=["gpt-4"], judge=judge, metrics=[], metric_thresholds={}
         )
 
-        assert config.models == ["gpt-4", "gpt-3.5"]
-        assert config.evaluation_model == "gpt-4"
-        assert config.metrics == mock_metrics
-        assert config.metric_thresholds == metric_thresholds
-        assert config.confident_api_key == "test-key"
-
-    def test_evaluation_config_optional_api_key(self):
-        """Test EvaluationConfig without API key."""
-        config = EvaluationConfig(
-            models=["gpt-4"],
-            evaluation_model="gpt-4",
-            metrics=[],
-            metric_thresholds={},
-        )
-
-        assert config.confident_api_key is None
+        assert config.evaluation_model == "bedrock:us.anthropic.claude-sonnet-5"
+        assert config.metric_mode == "reference_free"
 
 
 class ConcreteBotEvaluator(BaseBotEvaluator):
@@ -332,7 +313,7 @@ class TestConcreteBotEvaluator:
         tool_calls = evaluator.extract_tool_calls(response)
         assert tool_calls == []
 
-    def test_create_llm_test_case(self, evaluator, mocker):
+    def test_create_answer_case(self, evaluator, mocker):
         """Test LLM test case creation."""
         test_case = TestCaseSpec(
             question="Test question",
@@ -357,22 +338,20 @@ class TestConcreteBotEvaluator:
             ]
         }
 
-        llm_test_case = evaluator.create_llm_test_case(
+        answer_case = evaluator.create_answer_case(
             test_case, response, "gpt-4o", "default"
         )
 
-        assert isinstance(llm_test_case, LLMTestCase)
-        assert llm_test_case.name == "test_bot-gpt-4o-default"
-        assert llm_test_case.input == "Test question"
-        assert llm_test_case.actual_output == "Bot response"
-        assert llm_test_case.expected_output == "Expected output"
-        assert len(llm_test_case.tools_called) == 1
-        assert len(llm_test_case.expected_tools) == 1
-        assert llm_test_case.metadata["bot_name"] == "test_bot"
-        assert llm_test_case.metadata["model"] == "gpt-4o"
-        assert llm_test_case.metadata["prompt_label"] == "default"
+        assert isinstance(answer_case, AnswerCase)
+        assert answer_case.input == "Test question"
+        assert answer_case.actual_output == "Bot response"
+        assert answer_case.expected_output == "Expected output"
+        assert [call.name for call in answer_case.tools_called] == ["test_tool"]
+        assert answer_case.metadata["bot_name"] == "test_bot"
+        assert answer_case.metadata["model"] == "gpt-4o"
+        assert answer_case.metadata["prompt_label"] == "default"
 
-    def test_create_llm_test_case_context(self, evaluator):
+    def test_create_answer_case_context(self, evaluator):
         """Context holds extra_context plus every non-empty tool message."""
         test_case = TestCaseSpec(question="Test question")
         response = {
@@ -387,7 +366,7 @@ class TestConcreteBotEvaluator:
             "extra_context": ["Facts from the system prompt"],
         }
 
-        llm_test_case = evaluator.create_llm_test_case(
+        answer_case = evaluator.create_answer_case(
             test_case, response, "gpt-4o", "default"
         )
 
@@ -396,21 +375,19 @@ class TestConcreteBotEvaluator:
             '{"results": ["a"]}',
             "Second tool output",
         ]
-        assert llm_test_case.context == expected
-        assert llm_test_case.retrieval_context == expected
+        assert answer_case.retrieval_context == expected
 
-    def test_create_llm_test_case_no_context(self, evaluator):
+    def test_create_answer_case_no_context(self, evaluator):
         """A response with no tool calls or extra context has empty context."""
         response = {"messages": [AIMessage(content="Bot response")]}
 
-        llm_test_case = evaluator.create_llm_test_case(
+        answer_case = evaluator.create_answer_case(
             TestCaseSpec(question="Q"), response, "gpt-4o"
         )
 
-        assert llm_test_case.context == []
-        assert llm_test_case.retrieval_context == []
+        assert answer_case.retrieval_context == []
 
-    def test_create_llm_test_case_warns_on_empty_extraction(self, evaluator, caplog):
+    def test_create_answer_case_warns_on_empty_extraction(self, evaluator, caplog):
         """Test that warnings are logged when tools expected but extraction is empty."""
         import logging
 
@@ -427,13 +404,13 @@ class TestConcreteBotEvaluator:
         }
 
         with caplog.at_level(logging.WARNING, logger="ai_chatbots.evaluation.base"):
-            evaluator.create_llm_test_case(test_case, response, "gpt-4o", "default")
+            evaluator.create_answer_case(test_case, response, "gpt-4o", "default")
 
         assert "Empty tool results" in caplog.text
         assert "Empty tool calls" in caplog.text
         assert "search_tool" in caplog.text
 
-    def test_create_llm_test_case_no_warning_without_expected_tools(
+    def test_create_answer_case_no_warning_without_expected_tools(
         self, evaluator, caplog
     ):
         """Test that no warning is logged when no tools were expected."""
@@ -448,7 +425,7 @@ class TestConcreteBotEvaluator:
         }
 
         with caplog.at_level(logging.WARNING, logger="ai_chatbots.evaluation.base"):
-            evaluator.create_llm_test_case(test_case, response, "gpt-4o", "default")
+            evaluator.create_answer_case(test_case, response, "gpt-4o", "default")
 
         assert "Empty tool results" not in caplog.text
         assert "Empty tool calls" not in caplog.text
@@ -462,11 +439,11 @@ class TestConcreteBotEvaluator:
             TestCaseSpec(question="Test 2"),
         ]
 
-        llm_test_cases = await evaluator.evaluate_model("gpt-4o", test_cases)
+        answer_cases = await evaluator.evaluate_model("gpt-4o", test_cases)
 
         # Should only process valid test cases
-        assert len(llm_test_cases) == 2
-        assert all(isinstance(case, LLMTestCase) for case in llm_test_cases)
+        assert len(answer_cases) == 2
+        assert all(isinstance(case, AnswerCase) for case in answer_cases)
 
 
 @pytest.fixture
@@ -549,7 +526,7 @@ async def test_evaluate_model_records_generation_failures(evaluator, mocker):
     mocker.patch.object(
         evaluator, "collect_response", side_effect=[RuntimeError("boom"), None]
     )
-    mocker.patch.object(evaluator, "create_llm_test_case", return_value="answer")
+    mocker.patch.object(evaluator, "create_answer_case", return_value="answer")
     cases = [
         TestCaseSpec(question="Q1", metadata={"case_id": "f#0"}),
         TestCaseSpec(question="Q2", metadata={"case_id": "f#1"}),
@@ -579,7 +556,7 @@ async def test_evaluate_model_records_generation_failures(evaluator, mocker):
         ("search_courses", "not json", False),
     ],
 )
-def test_create_llm_test_case_search_errors(evaluator, name, content, is_error):
+def test_create_answer_case_search_errors(evaluator, name, content, is_error):
     """Only search tools that returned their error result are recorded."""
     response = {
         "messages": [
@@ -588,7 +565,7 @@ def test_create_llm_test_case_search_errors(evaluator, name, content, is_error):
         ],
         "blocked_account_calls": ["get_enrollments"],
     }
-    case = evaluator.create_llm_test_case(
+    case = evaluator.create_answer_case(
         TestCaseSpec(question="Q", metadata={"case_id": "f#0"}), response, "m"
     )
     assert case.metadata["search_errors"] == ([name] if is_error else [])

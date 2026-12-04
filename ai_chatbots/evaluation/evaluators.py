@@ -8,12 +8,22 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from langchain_core.messages import AIMessage
-from open_learning_ai_tutor.prompts import check_prompt_overrides
+from open_learning_ai_tutor.prompts import (
+    PROMPT_NAMES,
+    TUTOR_PROMPT_MAPPING,
+    assessment_prompt_mapping,
+    check_prompt_overrides,
+    get_prompt,
+    get_system_prompt,
+    intent_prompt_mapping,
+)
 
 from ai_chatbots import chatbots, learner_api
 from ai_chatbots.api import get_resource_facts
 from ai_chatbots.evaluation.base import BaseBotEvaluator, TestCaseSpec
 from ai_chatbots.evaluation.checks import HTML_COMMENT
+from ai_chatbots.prompts import SYSTEM_PROMPT_MAPPING
+from ai_chatbots.utils import get_django_cache
 from main.test_utils import load_json_with_settings
 
 # Scored in place of a reply the bot would not ship: with no lookup behind it,
@@ -35,6 +45,11 @@ _blocked_calls: ContextVar[list | None] = ContextVar("blocked_calls", default=No
 # What TutorBot.get_completion streams when it fails
 TUTOR_ERROR_MARKER = '<!-- {"error":'
 
+
+# Every prompt the tutor uses, by name, as the tutor package defaults them
+_TUTOR_DEFAULT_PROMPTS = (
+    TUTOR_PROMPT_MAPPING | intent_prompt_mapping | assessment_prompt_mapping
+)
 
 # The tutor's prompts it fills in with str.format, and their fields. The others
 # are inserted as they are.
@@ -325,6 +340,13 @@ class SupportBotEvaluator(BaseBotEvaluator):
             for case_data in test_data.get("support", [])
         ]
 
+    def default_prompt(self) -> str:
+        """
+        Return the support prompt: SupportBot sets its PROMPT_TEMPLATE per
+        instance, and every case this evaluator keeps has the account tools.
+        """
+        return get_system_prompt("support", SYSTEM_PROMPT_MAPPING, get_django_cache)
+
     def validate_test_case(self, test_case: TestCaseSpec) -> bool:
         """Require the tools: without them there is no answering graph."""
         metadata = test_case.metadata or {}
@@ -453,6 +475,15 @@ class TutorBotEvaluator(BaseBotEvaluator):
             )
             for case_data in test_data.get("tutor", [])
         ]
+
+    def default_prompt(self) -> str:
+        """Return every prompt the tutor uses, by name, as JSON."""
+        return json.dumps(
+            {
+                name: get_prompt(name, _TUTOR_DEFAULT_PROMPTS, None)
+                for name in sorted(PROMPT_NAMES)
+            }
+        )
 
     def validate_test_case(self, test_case: TestCaseSpec) -> bool:
         """EdX problems need edx_module_id; Canvas ones a run and problem set."""
