@@ -99,6 +99,26 @@ def test_valid_rating_serialization():
     assert rating.checkpoint == checkpoint
 
 
+def test_a_saved_rating_is_sent_to_the_trace(
+    mocker, django_capture_on_commit_callbacks
+):
+    """Once the rating is committed, a task records it on the reply's trace."""
+    record = mocker.patch("ai_chatbots.serializers.record_rating_feedback")
+    checkpoint = CheckpointFactory(is_agent=True)
+    serializer = ChatRatingSerializer(
+        data={"rating": "dislike"}, context={"checkpoint": checkpoint}
+    )
+    assert serializer.is_valid()
+
+    with django_capture_on_commit_callbacks(execute=False) as callbacks:
+        serializer.save()
+    record.delay.assert_not_called()
+    for callback in callbacks:
+        callback()
+
+    record.delay.assert_called_once_with(checkpoint.pk)
+
+
 def test_invalid_rating_validation():
     """Test validation of invalid rating values"""
     checkpoint = CheckpointFactory(is_agent=True)

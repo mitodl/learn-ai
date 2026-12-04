@@ -1,6 +1,7 @@
 """Agent service classes for the AI chatbots"""
 
 import asyncio
+import dataclasses
 import json
 import logging
 import re
@@ -57,7 +58,7 @@ from ai_chatbots.api import (
     get_search_tool_metadata,
     query_tutorbot_output,
 )
-from ai_chatbots.constants import APP_NAME, AZURE_MODEL_PREFIX
+from ai_chatbots.constants import APP_NAME, AZURE_MODEL_PREFIX, TRACE_METADATA_KEY
 from ai_chatbots.learner_api import COURSE_KEY_RE
 from ai_chatbots.models import (
     SUPPORT_WIDGET_CANCEL_DEFAULT,
@@ -436,6 +437,10 @@ class BaseChatbot(ABC):
                     *await self.set_callbacks(properties=trace_properties),
                     *chat.callbacks,
                 ]
+                # AsyncDjangoSaver keeps it with each checkpoint of this turn.
+                self.config["configurable"][TRACE_METADATA_KEY] = (
+                    dataclasses.asdict(chat.trace) if chat.trace else None
+                )
                 state = {
                     "messages": [HumanMessage(message)],
                     **(extra_state or {}),
@@ -952,7 +957,10 @@ class TutorBot(BaseChatbot):
             # Save both TutorBotOutput and DjangoCheckpoint objects atomically
             if self.checkpointer:
                 await create_tutorbot_output_and_checkpoints(
-                    self.thread_id, json_output, self.edx_module_id
+                    self.thread_id,
+                    json_output,
+                    self.edx_module_id,
+                    trace=dataclasses.asdict(chat.trace) if chat.trace else None,
                 )
             yield (f"<!-- {await self.get_metadata(debug=debug)} -->")
 

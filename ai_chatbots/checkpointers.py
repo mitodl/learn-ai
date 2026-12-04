@@ -22,6 +22,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.serde.types import SendProtocol
 
 from ai_chatbots.api import WRITES_MAPPING
+from ai_chatbots.constants import TRACE_METADATA_KEY
 from ai_chatbots.models import DjangoCheckpoint, DjangoCheckpointWrite, UserChatSession
 
 USER_MODEL = settings.AUTH_USER_MODEL
@@ -268,6 +269,10 @@ class AsyncDjangoSaver(BaseCheckpointSaver):
         serialized_metadata = _to_json_dict(metadata)
         if not serialized_metadata.get("writes"):
             serialized_metadata["writes"] = calculate_writes(serialized_checkpoint)
+        # The ol-llm trace of the chat turn, so a rating of this checkpoint's reply
+        # can be recorded on it (BaseChatbot.get_completion sets it).
+        if trace := config["configurable"].get(TRACE_METADATA_KEY):
+            serialized_metadata[TRACE_METADATA_KEY] = trace
 
         data = {
             "checkpoint": serialized_checkpoint,

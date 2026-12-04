@@ -93,6 +93,7 @@ from ai_chatbots.chatbots import (
 )
 from ai_chatbots.checkpointers import AsyncDjangoSaver
 from ai_chatbots.conftest import MockAsyncIterator
+from ai_chatbots.constants import TRACE_METADATA_KEY
 from ai_chatbots.consumers import TutorBotHttpConsumer
 from ai_chatbots.factories import (
     AIMessageChunkFactory,
@@ -521,12 +522,8 @@ def opik_spans(span):
     return [span, *(child for sub in span.spans for child in opik_spans(sub))]
 
 
-@pytest.mark.asyncio
-async def test_get_completion_traces_through_ol_llm(
-    mocker, mock_checkpointer, mock_openai_astream, opik_traces
-):
-    """A chat turn is one ol-llm root trace, with the model's span priced inside."""
-    mocker.stop(mock_openai_astream)
+async def recommendation_bot(mocker, checkpointer) -> ResourceRecommendationBot:
+    """Return a recommendation bot with no tools whose model replies once."""
     mocker.patch.object(settings, "POSTHOG_API_HOST", None)
     mocker.patch(
         "ai_chatbots.chatbots.ResourceRecommendationBot.create_tools",
@@ -534,7 +531,7 @@ async def test_get_completion_traces_through_ol_llm(
     )
     chatbot = await sync_to_async(ResourceRecommendationBot)(
         "user-1",
-        mock_checkpointer,
+        checkpointer,
         model="openai/gpt-4o-mini",
         thread_id=uuid4().hex,
     )
@@ -551,11 +548,32 @@ async def test_get_completion_traces_through_ol_llm(
         ]
     )
     chatbot.agent = chatbot.create_agent_graph()
+    return chatbot
 
+
+async def reply_of(chatbot, message: str) -> str:
+    """Return the bot's whole reply to a message."""
     with warnings.catch_warnings():
         # Opik's LangChain tracer reads runs with the deprecated Run.dict().
         warnings.simplefilter("ignore", category=PydanticDeprecatedSince20)
-        reply = "".join([chunk async for chunk in chatbot.get_completion("courses?")])
+        return "".join([chunk async for chunk in chatbot.get_completion(message)])
+
+
+@database_sync_to_async
+def thread_checkpoints(thread_id: str) -> list[DjangoCheckpoint]:
+    """Return a thread's checkpoints, oldest first."""
+    return list(DjangoCheckpoint.objects.filter(thread_id=thread_id).order_by("id"))
+
+
+@pytest.mark.asyncio
+async def test_get_completion_traces_through_ol_llm(
+    mocker, mock_checkpointer, mock_openai_astream, opik_traces
+):
+    """A chat turn is one ol-llm root trace, with the model's span priced inside."""
+    mocker.stop(mock_openai_astream)
+    chatbot = await recommendation_bot(mocker, mock_checkpointer)
+
+    reply = await reply_of(chatbot, "courses?")
 
     assert reply.startswith("Here are some courses")
     [trace] = opik_traces.trace_trees
@@ -577,6 +595,45 @@ async def test_get_completion_traces_through_ol_llm(
     assert (model_span.provider, model_span.model) == ("openai", "gpt-4o-mini")
     assert model_span.usage["prompt_tokens"] == 12
     assert model_span.usage["completion_tokens"] == 5
+
+
+@pytest.mark.asyncio
+async def test_each_checkpoint_of_a_traced_turn_names_its_trace(
+    mocker, mock_checkpointer, mock_openai_astream, opik_traces
+):
+    """A rating of any reply in the turn can be recorded on the turn's trace."""
+    mocker.stop(mock_openai_astream)
+    chatbot = await recommendation_bot(mocker, mock_checkpointer)
+
+    await reply_of(chatbot, "courses?")
+
+    [trace] = opik_traces.trace_trees
+    checkpoints = await thread_checkpoints(chatbot.thread_id)
+    assert any((c.metadata["writes"] or {}).get("agent") for c in checkpoints)
+    assert [c.metadata[TRACE_METADATA_KEY] for c in checkpoints] == [
+        {
+            "destination": "opik",
+            "trace_id": trace.id,
+            "project": "learn-ai",
+            "content": True,
+        }
+    ] * len(checkpoints)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_with_tracing_off_names_no_trace(
+    mocker, mock_checkpointer, mock_openai_astream
+):
+    """An untraced turn keeps no trace, not even the bot's previous turn's."""
+    mocker.stop(mock_openai_astream)
+    chatbot = await recommendation_bot(mocker, mock_checkpointer)
+    chatbot.config["configurable"][TRACE_METADATA_KEY] = {"trace_id": "earlier"}
+
+    await reply_of(chatbot, "courses?")
+
+    checkpoints = await thread_checkpoints(chatbot.thread_id)
+    assert checkpoints
+    assert not [c for c in checkpoints if TRACE_METADATA_KEY in c.metadata]
 
 
 @pytest.mark.parametrize("tracing", [True, False])
@@ -1588,7 +1645,7 @@ async def test_tutor_bot_intitiation(mocker, model, temperature, variant):
 
 @pytest.mark.parametrize("variant", ["edx", "canvas"])
 @pytest.mark.asyncio
-async def test_tutor_get_completion(posthog_settings, mocker, variant):
+async def test_tutor_get_completion(posthog_settings, mocker, variant, opik_traces):
     """Test that the tutor bot get_completion method returns expected values."""
     final_message = [
         "values",
@@ -1743,6 +1800,16 @@ async def test_tutor_get_completion(posthog_settings, mocker, variant):
     assert history.thread_id == thread_id
     assert history.chat_json == expected_chat_json
     assert history.edx_module_id == (edx_module_id or "")
+    # A rating of the reply can be recorded on the turn's one trace.
+    assert [checkpoint.metadata[TRACE_METADATA_KEY]] == [
+        {
+            "destination": "opik",
+            "trace_id": trace.id,
+            "project": "learn-ai",
+            "content": True,
+        }
+        for trace in opik_traces.trace_trees
+    ]
 
 
 @pytest.mark.asyncio

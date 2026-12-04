@@ -1,6 +1,7 @@
 """Serializers for the ai_chatbots app"""
 
 from django.conf import settings
+from django.db import transaction
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -13,6 +14,7 @@ from ai_chatbots.models import (
     SupportWidgetText,
     UserChatSession,
 )
+from ai_chatbots.tasks import record_rating_feedback
 
 
 class TruncatedCharField(serializers.CharField):
@@ -205,6 +207,7 @@ class ChatRatingSerializer(serializers.ModelSerializer):
                 "rating_reason": validated_data.get("rating_reason", ""),
             },
         )
+        transaction.on_commit(lambda: record_rating_feedback.delay(checkpoint.pk))
         return rating
 
     class Meta:
