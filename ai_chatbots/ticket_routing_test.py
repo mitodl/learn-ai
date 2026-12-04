@@ -13,7 +13,7 @@ from ai_chatbots.models import SupportTeam, SupportTicketType
 from ai_chatbots.ticket_routing import (
     UNCLASSIFIED_TAG,
     Routing,
-    load_routing_config,
+    load_ticket_types,
     priority_for,
     redact,
     route_ticket,
@@ -31,14 +31,14 @@ def _config():
         "technical_issue": SupportTicketType(
             key="technical_issue",
             meaning="Something on the site or in a course does not work",
-            zendesk_value="technical_issue",
-            zendesk_ticket_type="incident",
+            ticket_type_value="technical_issue",
+            zendesk_type="incident",
             team=mit_learn,
         ),
         "refund": SupportTicketType(
             key="refund",
             meaning="Asks for money back, or about a payment or a charge",
-            zendesk_value="refund",
+            ticket_type_value="refund",
             team=mit_learn,
         ),
         "learner_feedback": SupportTicketType(
@@ -157,7 +157,7 @@ def classifier_on(settings):
 def configured(mocker):
     """Stand in for the admin's rows, for tests that aren't about reading them."""
     config = _config()
-    mocker.patch("ai_chatbots.ticket_routing.load_routing_config", return_value=config)
+    mocker.patch("ai_chatbots.ticket_routing.load_ticket_types", return_value=config)
     return config
 
 
@@ -337,7 +337,7 @@ async def test_route_ticket_gives_up_on_a_slow_model(mocker, settings):
 async def test_a_slow_config_read_counts_against_the_timeout(mocker, settings):
     settings.AI_TICKET_CLASSIFIER_TIMEOUT = 0.05
     mocker.patch(
-        "ai_chatbots.ticket_routing.load_routing_config",
+        "ai_chatbots.ticket_routing.load_ticket_types",
         side_effect=lambda: time.sleep(0.5),
     )
     complete = _classifies_as(mocker, _ticket())
@@ -351,7 +351,7 @@ async def test_a_slow_config_read_counts_against_the_timeout(mocker, settings):
 @pytest.mark.usefixtures("classifier_on")
 async def test_a_config_that_cannot_be_read_files_unclassified(mocker, caplog):
     mocker.patch(
-        "ai_chatbots.ticket_routing.load_routing_config",
+        "ai_chatbots.ticket_routing.load_ticket_types",
         side_effect=RuntimeError("db down"),
     )
     assert await route_ticket("x") == Routing(tags=[UNCLASSIFIED_TAG])
@@ -398,14 +398,14 @@ async def test_a_ticket_runs_through_a_real_decision_model(  # noqa: PLR0913
 
 def _admin_types(routing_rows):
     """Bug (owned by web, in the dropdown) and other (no team, low, a question)."""
-    routing_rows.bug.zendesk_value = "technical_issue"
+    routing_rows.bug.ticket_type_value = "technical_issue"
     routing_rows.bug.save()
     SupportTicketType.objects.create(
         key="other",
         label="Other",
         meaning="Anything else",
         low_priority=True,
-        zendesk_ticket_type="question",
+        zendesk_type="question",
         order=1,
     )
 
@@ -448,27 +448,27 @@ async def test_route_ticket_asks_from_the_admin_types(
     }
 
 
-def test_load_routing_config_skips_inactive_types(routing_rows):
+def test_load_ticket_types_skips_inactive_types(routing_rows):
     SupportTicketType.objects.create(key="other", label="Other", meaning="m")
     SupportTicketType.objects.create(key="old", label="Old", meaning="m", active=False)
 
-    config = load_routing_config()
+    config = load_ticket_types()
 
     assert set(config) == {"bug", "other"}
     assert config["bug"].team == routing_rows.web
 
 
 def test_one_type_turns_routing_off(routing_rows, caplog):
-    assert load_routing_config() is None
+    assert load_ticket_types() is None
     assert "not routing" in caplog.text
 
 
 def test_any_number_of_types_routes(routing_rows):
     for n in range(14):
         SupportTicketType.objects.create(key=f"t{n}", label="T", meaning="m")
-    assert len(load_routing_config()) == 15
+    assert len(load_ticket_types()) == 15
 
 
 def test_routing_starts_empty():
     assert not SupportTicketType.objects.exists()
-    assert load_routing_config() is None
+    assert load_ticket_types() is None

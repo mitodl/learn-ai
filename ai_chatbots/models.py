@@ -346,7 +346,7 @@ class SupportTicketType(RoutingConfigRow):
     meaning = models.CharField(
         max_length=TICKET_ROUTING_MAX_MEANING_LENGTH, help_text=MEANING_HELP
     )
-    zendesk_value = models.CharField(
+    ticket_type_value = models.CharField(
         max_length=80,
         blank=True,
         help_text=(
@@ -354,16 +354,16 @@ class SupportTicketType(RoutingConfigRow):
             "technical_issue. Blank leaves the field unset."
         ),
     )
-    ZENDESK_TICKET_TYPE_CHOICES = [
+    ZENDESK_TYPE_CHOICES = [
         ("", "Leave unset"),
         ("question", "Question"),
         ("incident", "Incident"),
         ("problem", "Problem"),
         ("task", "Task"),
     ]
-    zendesk_ticket_type = models.CharField(
+    zendesk_type = models.CharField(
         max_length=10,
-        choices=ZENDESK_TICKET_TYPE_CHOICES,
+        choices=ZENDESK_TYPE_CHOICES,
         blank=True,
         help_text="Zendesk's built-in Type field for these tickets.",
     )

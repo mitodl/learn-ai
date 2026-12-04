@@ -76,7 +76,10 @@ DUE_QUESTION = (
     "Does the learner mention a deadline or an exam that is today, tonight, "
     "tomorrow or within two days?"
 )
-STATE_DOC = "A learner's support request, with names, emails and long numbers removed."
+STATE_DOC = (
+    "A learner's support request, with names, emails, phone numbers and long "
+    "numbers removed."
+)
 
 
 def _pick_one(options: dict[str, str]):
@@ -99,13 +102,12 @@ def _classification_model(types: dict[str, str]) -> type[BaseModel]:
     )
 
 
-def load_routing_config() -> dict[str, SupportTicketType] | None:
+def load_ticket_types() -> dict[str, SupportTicketType] | None:
     """Return the active types by key, or None (routing off) with fewer than two."""
     types = {
         row.key: row
         for row in SupportTicketType.objects.filter(active=True).select_related("team")
     }
-    # The model picks one of them, so it needs at least two.
     if len(types) > 1:
         return types
     # Expected until CS fills in the admin: it starts empty.
@@ -204,7 +206,7 @@ async def route_ticket(
         )
         # One budget for reading the admin's types and asking the model.
         async with asyncio.timeout(settings.AI_TICKET_CLASSIFIER_TIMEOUT):
-            types = await database_sync_to_async(load_routing_config)()
+            types = await database_sync_to_async(load_ticket_types)()
             if types is None:
                 return Routing(tags=[])
             result = await ol_llm.complete(
@@ -223,7 +225,7 @@ async def route_ticket(
                 ),
                 # A yes below this reads as no, so a guess never makes a ticket
                 # urgent. Its own setting: it is a probability of yes, not a
-                # top pick out of ten like the type's cutoff.
+                # top pick among the types like the type's cutoff.
                 model_settings={
                     "decision_boolean_threshold": (
                         settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD
@@ -263,8 +265,8 @@ async def route_ticket(
             due_within_48h=classification.due_within_48h,
         ),
         group_id=(team.zendesk_group_id or None) if team else None,
-        type_value=row.zendesk_value or None,
-        zendesk_type=row.zendesk_ticket_type or None,
+        type_value=row.ticket_type_value or None,
+        zendesk_type=row.zendesk_type or None,
     )
     log.info(
         "Ticket routed thread=%s %s team=%s priority=%s",

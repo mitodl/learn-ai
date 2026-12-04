@@ -109,7 +109,7 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 (
-                    "zendesk_value",
+                    "ticket_type_value",
                     models.CharField(
                         blank=True,
                         help_text=(
@@ -120,7 +120,7 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 (
-                    "zendesk_ticket_type",
+                    "zendesk_type",
                     models.CharField(
                         blank=True,
                         choices=[

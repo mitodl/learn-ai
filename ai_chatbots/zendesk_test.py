@@ -1322,7 +1322,7 @@ def routing_on(settings, mocker):
     settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
     # The admin starts empty, and routing is off until it has types.
     mocker.patch(
-        "ai_chatbots.ticket_routing.load_routing_config",
+        "ai_chatbots.ticket_routing.load_ticket_types",
         return_value={
             "technical_issue": SupportTicketType(
                 key="technical_issue",
@@ -1382,7 +1382,7 @@ async def test_a_ticket_still_files_when_the_decision_model_is_down(
     assert "priority" not in ticket
 
 
-async def test_a_type_with_no_zendesk_value_leaves_the_type_field_off(
+async def test_a_type_with_no_ticket_type_value_leaves_the_field_off(
     zendesk_ticket_settings, mocker
 ):
     client = _mock_zendesk_client(
