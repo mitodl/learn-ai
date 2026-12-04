@@ -126,6 +126,9 @@ ZENDESK_DEVICE_DESKTOP_TAG = "tim_device_desktop"
 # nobody has proved belongs to whoever typed it.
 ZENDESK_UNVERIFIED_SUBJECT = "Support request from MIT Open Learning"
 
+# An email address anywhere in a message, apostrophes in the name included.
+EMAIL_IN_MESSAGE = re.compile(r"[^@\s,;<>()\[\]]+@[^@\s,;<>()\[\]]+\.[A-Za-z]{2,}")
+
 # Ticket routing configuration, as edited in the admin. Provisional limits until
 # the Azure decision-model probe measures the real option and token limits.
 TICKET_ROUTING_MAX_OPTIONS = 10

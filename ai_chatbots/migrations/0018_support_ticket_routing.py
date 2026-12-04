@@ -36,7 +36,7 @@ class Migration(migrations.Migration):
                         unique=True,
                         validators=[
                             django.core.validators.RegexValidator(
-                                "^[a-z0-9_]+$",
+                                "^[a-z0-9_]+\\Z",
                                 (
                                     "Lowercase letters, digits and underscores only: "
                                     "the key becomes a Zendesk tag."
@@ -87,7 +87,7 @@ class Migration(migrations.Migration):
                         unique=True,
                         validators=[
                             django.core.validators.RegexValidator(
-                                "^[a-z0-9_]+$",
+                                "^[a-z0-9_]+\\Z",
                                 (
                                     "Lowercase letters, digits and underscores only: "
                                     "the key becomes a Zendesk tag."

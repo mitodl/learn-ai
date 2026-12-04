@@ -193,7 +193,7 @@ def test_a_meaning_is_capped():
         row.full_clean()
 
 
-@pytest.mark.parametrize("key", ["Bug", "bad key", "bug-2", ""])
+@pytest.mark.parametrize("key", ["Bug", "bad key", "bug-2", "", "bug\n"])
 def test_a_key_must_work_as_a_zendesk_tag(key):
     with pytest.raises(ValidationError, match="key"):
         SupportTicketType(key=key, label="Bug", meaning="m").clean_fields()

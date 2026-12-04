@@ -280,7 +280,8 @@ class SupportWidgetText(TimestampedModel):
 
 
 ROUTING_KEY = RegexValidator(
-    r"^[a-z0-9_]+$",
+    # \Z, not $: $ also matches before a trailing newline.
+    r"^[a-z0-9_]+\Z",
     "Lowercase letters, digits and underscores only: the key becomes a Zendesk tag.",
 )
 MEANING_HELP = (

@@ -20,7 +20,11 @@ from django.conf import settings
 from django.utils import timezone
 from pydantic import BaseModel, Field, create_model
 
-from ai_chatbots.constants import APP_NAME, TICKET_ROUTING_MAX_OPTIONS
+from ai_chatbots.constants import (
+    APP_NAME,
+    EMAIL_IN_MESSAGE,
+    TICKET_ROUTING_MAX_OPTIONS,
+)
 from ai_chatbots.models import SupportTicketType
 
 log = logging.getLogger(__name__)
@@ -112,18 +116,22 @@ def load_routing_config() -> dict[str, SupportTicketType] | None:
     return None
 
 
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"(?<!\d)\+?\d[\d\s().-]{7,}\d")
 # A date the phone pattern also matches, with or without a time after it.
-_DATE = re.compile(r"\d{1,4}[./-]\d{1,2}[./-]\d{1,4}")
+_DATE = re.compile(r"\d{1,4}[./-]\d{1,2}[./-]\d{1,4}(?!\d)")
+# More digit groups straight after a date-like start make it a phone number
+# (06.12.34.56.78), unless they are a second date, as in a range.
+_RUNS_ON = re.compile(r"[./-]\d")
 _LONG_NUMBER = re.compile(r"\b\d{6,}\b")
 
 
 def _phone(match: re.Match) -> str:
     text = match[0]
-    if date := _DATE.match(text):
+    date = _DATE.match(text)
+    rest = text[date.end() :] if date else ""
+    if date and (not _RUNS_ON.match(rest) or _DATE.match(rest, 1)):
         # Keep the date, but a phone number can run on straight after it.
-        return date[0] + _PHONE.sub(_phone, text[date.end() :])
+        return date[0] + _PHONE.sub(_phone, rest)
     if sum(c.isdigit() for c in text) < MIN_PHONE_DIGITS:
         return text
     return "[phone]"
@@ -131,7 +139,7 @@ def _phone(match: re.Match) -> str:
 
 def redact(text: str, *, name: str = "", username: str = "") -> str:
     """Strip what identifies the learner before text leaves for a model."""
-    text = _EMAIL.sub("[email]", text)
+    text = EMAIL_IN_MESSAGE.sub("[email]", text)
     text = _PHONE.sub(_phone, text)
     text = _LONG_NUMBER.sub("[number]", text)
     known = {
