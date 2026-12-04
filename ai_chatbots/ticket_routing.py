@@ -121,7 +121,10 @@ _LONG_NUMBER = re.compile(r"\b\d{6,}\b")
 
 def _phone(match: re.Match) -> str:
     text = match[0]
-    if sum(c.isdigit() for c in text) < MIN_PHONE_DIGITS or _DATE.match(text):
+    if date := _DATE.match(text):
+        # Keep the date, but a phone number can run on straight after it.
+        return date[0] + _PHONE.sub(_phone, text[date.end() :])
+    if sum(c.isdigit() for c in text) < MIN_PHONE_DIGITS:
         return text
     return "[phone]"
 

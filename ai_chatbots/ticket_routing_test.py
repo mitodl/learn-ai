@@ -98,6 +98,23 @@ def test_redact_keeps_dates(date):
     assert redact(text) == text
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Exam on 04.12.2026 617 555 0142, please call.",
+            "Exam on 04.12.2026 [phone], please call.",
+        ),
+        (
+            "Runs 03.12.2026-05.12.2026, call 617 555 0142",
+            "Runs 03.12.2026-05.12.2026, call [phone]",
+        ),
+    ],
+)
+def test_redact_removes_a_phone_number_next_to_a_date(text, expected):
+    assert redact(text) == expected
+
+
 def test_redact_keeps_a_name_that_is_also_a_month():
     out = redact("May Chen here, my exam is due May 5.", name="May Chen")
     assert out == "[name] here, my exam is due May 5."
