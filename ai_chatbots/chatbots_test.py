@@ -92,7 +92,7 @@ from ai_chatbots.chatbots import (
     support_email_phrase,
 )
 from ai_chatbots.checkpointers import AsyncDjangoSaver
-from ai_chatbots.conftest import MockAsyncIterator
+from ai_chatbots.conftest import MockAsyncIterator, stored_opik_trace
 from ai_chatbots.constants import TRACE_METADATA_KEY
 from ai_chatbots.consumers import TutorBotHttpConsumer
 from ai_chatbots.factories import (
@@ -611,12 +611,7 @@ async def test_each_checkpoint_of_a_traced_turn_names_its_trace(
     checkpoints = await thread_checkpoints(chatbot.thread_id)
     assert any((c.metadata["writes"] or {}).get("agent") for c in checkpoints)
     assert [c.metadata[TRACE_METADATA_KEY] for c in checkpoints] == [
-        {
-            "destination": "opik",
-            "trace_id": trace.id,
-            "project": "learn-ai",
-            "content": True,
-        }
+        stored_opik_trace(trace.id)
     ] * len(checkpoints)
 
 
@@ -1802,13 +1797,7 @@ async def test_tutor_get_completion(posthog_settings, mocker, variant, opik_trac
     assert history.edx_module_id == (edx_module_id or "")
     # A rating of the reply can be recorded on the turn's one trace.
     assert [checkpoint.metadata[TRACE_METADATA_KEY]] == [
-        {
-            "destination": "opik",
-            "trace_id": trace.id,
-            "project": "learn-ai",
-            "content": True,
-        }
-        for trace in opik_traces.trace_trees
+        stored_opik_trace(trace.id) for trace in opik_traces.trace_trees
     ]
 
 
@@ -2509,12 +2498,9 @@ async def test_the_answer_attempt_runs_inside_an_ol_llm_trace(
     assert chatbot._answering_agent.get_graph.called is tracing  # noqa: SLF001
     chat.record.assert_called_once_with(answer)
     # The answer's checkpoint keeps the trace a rating of it is recorded on.
-    assert chatbot.config["configurable"][TRACE_METADATA_KEY] == {
-        "destination": "opik",
-        "trace_id": "t-1",
-        "project": "learn-ai",
-        "content": True,
-    }
+    assert chatbot.config["configurable"][TRACE_METADATA_KEY] == stored_opik_trace(
+        "t-1"
+    )
 
 
 @pytest.mark.asyncio
@@ -2935,12 +2921,9 @@ async def test_a_support_answer_names_its_trace_and_a_scripted_reply_none(
         if t.input == {"user_prompt": "what am I enrolled in?"}
     ]
     checkpoints = {c.pk: c for c in await thread_checkpoints(thread_id)}
-    assert checkpoints[answered["checkpoint_pk"]].metadata[TRACE_METADATA_KEY] == {
-        "destination": "opik",
-        "trace_id": trace.id,
-        "project": "learn-ai",
-        "content": True,
-    }
+    assert checkpoints[answered["checkpoint_pk"]].metadata[
+        TRACE_METADATA_KEY
+    ] == stored_opik_trace(trace.id)
     assert TRACE_METADATA_KEY not in checkpoints[scripted["checkpoint_pk"]].metadata
 
 

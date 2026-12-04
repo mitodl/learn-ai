@@ -9,6 +9,7 @@ import pytest
 from freezegun import freeze_time
 
 from ai_chatbots.chatbots import ResourceRecommendationBot, SearchSummaryBot
+from ai_chatbots.conftest import stored_opik_trace
 from ai_chatbots.constants import TRACE_METADATA_KEY
 from ai_chatbots.factories import (
     ChatResponseRatingFactory,
@@ -111,12 +112,7 @@ def test_delete_stale_sessions_search_summary(is_anon):
         assert DjangoCheckpoint.objects.filter(session=session).count() > 0
 
 
-STORED_TRACE = {
-    "destination": "opik",
-    "trace_id": "0193f0a1-trace",
-    "project": "learn-ai",
-    "content": True,
-}
+STORED_TRACE = stored_opik_trace("0193f0a1-trace")
 
 
 @pytest.fixture

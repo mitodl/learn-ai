@@ -21,6 +21,7 @@ from ai_chatbots.api import (
     get_resource_facts,
 )
 from ai_chatbots.chatbots import SystemMessage
+from ai_chatbots.conftest import stored_opik_trace
 from ai_chatbots.constants import TRACE_METADATA_KEY
 from ai_chatbots.models import DjangoCheckpoint, TutorBotOutput, UserChatSession
 
@@ -240,15 +241,7 @@ async def test_create_tutorbot_output_and_checkpoints_with_previous():
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "trace",
-    [
-        None,
-        {
-            "destination": "opik",
-            "trace_id": "t-1",
-            "project": "learn-ai",
-            "content": True,
-        },
-    ],
+    [None, stored_opik_trace("t-1")],
 )
 async def test_tutor_checkpoints_name_the_turns_trace(trace):
     """Each checkpoint of a tutor turn names the turn's trace when it has one."""
