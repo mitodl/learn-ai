@@ -10,6 +10,7 @@ tag.
 
 import asyncio
 import calendar
+import datetime
 import logging
 import re
 from typing import Annotated, Literal, NamedTuple, Union
@@ -42,6 +43,9 @@ CALENDAR_WORDS = frozenset(
 )
 # Fewer digits is a date (04.12.2026 has 8) or a short local number.
 MIN_PHONE_DIGITS = 10
+# A date's year outside these is more likely part of a phone number.
+MIN_YEAR = 1900
+MAX_YEAR = 2100
 
 
 class Routing(NamedTuple):
@@ -126,11 +130,38 @@ _RUNS_ON = re.compile(r"[./-]\d")
 _LONG_NUMBER = re.compile(r"\b\d{6,}\b")
 
 
+def _is_calendar_date(text: str) -> bool:
+    """Say whether the parts make a real date as y-m-d, d-m-y or m-d-y."""
+    first, middle, last = re.split(r"[./-]", text)
+    for year, month, day in (
+        (first, middle, last),
+        (last, middle, first),
+        (last, first, middle),
+    ):
+        if len(year) not in (2, 4):
+            continue
+        full_year = int(year) + (2000 if len(year) == 2 else 0)  # noqa: PLR2004
+        if not MIN_YEAR <= full_year <= MAX_YEAR:
+            continue
+        try:
+            datetime.date(full_year, int(month), int(day))
+        except ValueError:
+            continue
+        return True
+    return False
+
+
+def _date_at(text: str, pos: int = 0) -> re.Match | None:
+    """Return a real date at pos, so a phone like 0120-12-3456 isn't one."""
+    found = _DATE.match(text, pos)
+    return found if found and _is_calendar_date(found[0]) else None
+
+
 def _phone(match: re.Match) -> str:
     text = match[0]
-    date = _DATE.match(text)
+    date = _date_at(text)
     rest = text[date.end() :] if date else ""
-    if date and (not _RUNS_ON.match(rest) or _DATE.match(rest, 1)):
+    if date and (not _RUNS_ON.match(rest) or _date_at(rest, 1)):
         # Keep the date, but a phone number can run on straight after it.
         return date[0] + _PHONE.sub(_phone, rest)
     if sum(c.isdigit() for c in text) < MIN_PHONE_DIGITS:
@@ -206,7 +237,11 @@ async def route_ticket(
         )
         # One budget for reading the admin's types and asking the model.
         async with asyncio.timeout(settings.AI_TICKET_CLASSIFIER_TIMEOUT):
-            types = await database_sync_to_async(load_ticket_types)()
+            # Off the shared thread: a stuck read there would also hold up the
+            # cache lookups filing does after this times out.
+            types = await database_sync_to_async(
+                load_ticket_types, thread_sensitive=False
+            )()
             if types is None:
                 return Routing(tags=[])
             result = await ol_llm.complete(

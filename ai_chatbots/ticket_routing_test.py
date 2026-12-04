@@ -116,7 +116,14 @@ def test_redact_removes_a_phone_number_next_to_a_date(text, expected):
 
 
 @pytest.mark.parametrize(
-    "phone", ["06.12.34.56.78", "06-12-34-56-78", "0475.12.34.56", "44-20-7946-0958"]
+    "phone",
+    [
+        "06.12.34.56.78",
+        "06-12-34-56-78",
+        "0475.12.34.56",
+        "44-20-7946-0958",
+        "0120-12-3456",
+    ],
 )
 def test_redact_removes_a_phone_number_that_starts_like_a_date(phone):
     assert redact(f"Call me on {phone} please") == "Call me on [phone] please"
