@@ -111,7 +111,7 @@ class LLMModel(models.Model):
     provider = models.CharField(max_length=255)
     name = models.CharField(max_length=255)
     enabled = models.BooleanField(default=True)
-    temperature = models.FloatField(default=None, null=True)
+    temperature = models.FloatField(default=None, null=True, blank=True)
     reasoning_effort = models.CharField(max_length=16, blank=True)
 
     def __str__(self):
