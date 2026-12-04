@@ -309,8 +309,9 @@ class SupportTeam(RoutingConfigRow):
         unique=True,
         validators=[ROUTING_KEY],
         help_text=(
-            "Used in the tim_team_<key> tag. Name it after its Zendesk group, such "
-            "as mit_learn."
+            # No angle brackets: admin renders help_text as HTML.
+            "Used in the ticket's tag, such as tim_team_mit_learn. Name it after "
+            "its Zendesk group."
         ),
     )
     label = models.CharField(max_length=80)
@@ -337,8 +338,8 @@ class SupportTicketType(RoutingConfigRow):
         unique=True,
         validators=[ROUTING_KEY],
         help_text=(
-            "Used in the tim_type_<key> tag. Use the Ticket Type option's value "
-            "where there is one, such as technical_issue."
+            "Used in the ticket's tag, such as tim_type_technical_issue. Use the "
+            "Ticket Type option's value where there is one."
         ),
     )
     label = models.CharField(max_length=80)

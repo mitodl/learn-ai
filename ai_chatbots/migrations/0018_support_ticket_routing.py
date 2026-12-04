@@ -29,8 +29,8 @@ class Migration(migrations.Migration):
                     "key",
                     models.CharField(
                         help_text=(
-                            "Used in the tim_team_<key> tag. Name it after its "
-                            "Zendesk group, such as mit_learn."
+                            "Used in the ticket's tag, such as tim_team_mit_learn. "
+                            "Name it after its Zendesk group."
                         ),
                         max_length=40,
                         unique=True,
@@ -79,9 +79,9 @@ class Migration(migrations.Migration):
                     "key",
                     models.CharField(
                         help_text=(
-                            "Used in the tim_type_<key> tag. Use the Ticket Type "
-                            "option's value where there is one, such as "
-                            "technical_issue."
+                            "Used in the ticket's tag, such as "
+                            "tim_type_technical_issue. Use the Ticket Type "
+                            "option's value where there is one."
                         ),
                         max_length=40,
                         unique=True,
