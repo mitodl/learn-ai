@@ -54,6 +54,44 @@ LEARN_ACCESS_TOKEN=<your_learn_access_token>
 
 You can obtain the value for this from the kubernetes RC learn-ai-app pod for learn-ai.
 
+### Azure OpenAI models
+
+The `azure/` models (e.g. `azure/gpt-4o`, `azure/gpt-5.2`) authenticate with an Entra token, not an API key, because the Azure OpenAI accounts have key auth turned off. Locally the token comes from an `az login` session inside the containers. That needs an MIT account in the `ol-eng-developer` Entra group, which can call the CI Azure OpenAI accounts and nothing else (ask the owners of the `owner-ol-eng-developer` list to be added). Without it, keep using `OPENAI_API_KEY`. Leave `AI_PROXY_CLASS` unset: with a proxy configured, `azure/` models go to the proxy and the login is never used.
+
+1. Build the images with the Azure CLI. It is left out by default because it adds about 700 MB. Export the variable from your shell profile so later rebuilds keep it:
+
+   ```
+   export LEARN_AI_INSTALL_AZURE_CLI=true
+   docker compose build web celery
+   ```
+
+2. Add to `backend.local.env`:
+
+   ```
+   AZURE_OPENAI_ENDPOINT=https://ol-openai-learn-ai-ci.openai.azure.com/
+   AZURE_OPENAI_API_VERSION=v1
+   AZURE_TOKEN_CREDENTIALS=AzureCliCredential
+   ```
+
+   `AZURE_TOKEN_CREDENTIALS` sends `DefaultAzureCredential` straight to the CLI login instead of probing for a managed identity first.
+
+3. Start the stack and log in once. The login lives in the `azure_cli` volume, which `web` and `celery` share, so it survives container restarts. To log out of both, run `docker compose exec web az logout`, then `docker compose restart web celery`, because each running process keeps the token it already has until that token nears expiry (`docker compose down -v` also deletes the database volume):
+
+   ```
+   docker compose up -d
+   docker compose exec web az login --allow-no-subscriptions --use-device-code
+   ```
+
+4. The `azure/` models are added disabled. Enable the ones you want under LLM models in the Django admin, then pick one in the sandbox or set it as a default (e.g. `AI_DEFAULT_MODEL=azure/gpt-4o`).
+
+To check the login and the role assignment without going through a chatbot:
+
+```
+docker compose exec web python manage.py shell -c "import litellm; from ai_chatbots.utils import get_azure_openai_kwargs; kw = get_azure_openai_kwargs(); print(litellm.completion(model='azure/gpt-4o', api_base=kw['api_base'], messages=[{'role': 'user', 'content': 'Reply with OK'}], **kw['model_kwargs']).choices[0].message.content)"
+```
+
+A 401 `AuthenticationError` saying your account "lacks the required data action" means the login worked but your account is not in the group yet. If you were added recently, run `az login` again, then `docker compose restart web celery` so the running processes drop their cached token.
+
 ### Frontend Configuration & EdX integration
 
 The local Docker environment points MIT Learn and OpenEdx integrations to RC by default so course, block, contentfile, and transcript data all come from the same environment. If you need to point local development at production instead, override the related MIT Learn and OpenEdx URLs together in your local env files.
