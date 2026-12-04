@@ -14,6 +14,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.http.cookie import parse_cookie
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
+from freezegun import freeze_time
 from langgraph.checkpoint.memory import InMemorySaver
 from openai import AsyncOpenAI
 from rest_framework.exceptions import ValidationError
@@ -768,7 +769,10 @@ async def test_assign_thread_cookie(  # noqa: PLR0913
         ):  # User must have logged out, so current thread id should be in anon cookie
             assert (
                 str(cookies[1])
-                == f"{anon_cookie_name}={encoded_thread_id};Path=/;{cookie_attrs}"
+                == f"{anon_cookie_name}={cookies[1].value};Path=/;{cookie_attrs}"
+            )
+            assert parse_thread_cookie(cookies[1].value) == ThreadCookie(
+                thread_id=thread_id, object_id="", signed=True
             )
             # The user cookie is kept, to resume when the user logs back in
             assert (
@@ -840,7 +844,7 @@ async def test_assign_thread_cookie_ignores_a_signed_in_users_thread(
     thread_id, cookies = await syllabus_consumer.assign_thread_cookies(AnonymousUser())
 
     assert thread_id != owned_thread_id
-    assert cookies[1].value == urlsafe_base64_encode(force_bytes(thread_id))
+    assert parse_thread_cookie(cookies[1].value).thread_id == thread_id
     # Kept for when the user logs back in
     assert cookies[0].value == urlsafe_base64_encode(force_bytes(owned_thread_id))
 
@@ -956,7 +960,7 @@ async def test_assign_thread_cookie_anon_thread_needs_its_session(
 ):
     """
     An anonymous thread in the cookie is only resumed by the session that
-    started it, signed or not, so rolling back from signing keeps it.
+    started it, signed or not, and the response sets a signed cookie.
     """
     anon_thread_id = uuid4().hex
     anon_cookie_name = (
@@ -981,7 +985,7 @@ async def test_assign_thread_cookie_anon_thread_needs_its_session(
 
     assert (thread_id == anon_thread_id) is same_session
     assert parse_thread_cookie(cookies[1].value) == ThreadCookie(
-        thread_id=thread_id, object_id="this_course", signed=False
+        thread_id=thread_id, object_id="this_course", signed=True
     )
     # Lasts as long as the thread cookie, so the thread survives a browser restart
     assert cookies[2].max_age == settings.AI_CHATBOTS_COOKIE_MAX_AGE
@@ -1053,79 +1057,130 @@ def set_cookie_values(send_headers) -> dict[str, str]:
     return values
 
 
-def canvas_request(consumer_class, thread_id, *, sign=False):
+def canvas_request(consumer_class, thread_id, session, *, sign=True, object_id=""):
     """Build a Canvas xblock request: anonymous, with only the thread cookie."""
     consumer = consumer_class()
     consumer.scope = {
         "user": AnonymousUser(),
+        "session": session,
         "cookies": {
             f"{consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}": (
-                encode_thread_cookie(thread_id, "", sign=sign)
+                encode_thread_cookie(thread_id, object_id, sign=sign)
             )
         },
     }
     return consumer
 
 
+CANVAS_CONSUMERS = [
+    consumers.CanvasSyllabusBotHttpConsumer,
+    consumers.CanvasTutorBotHttpConsumer,
+]
+
+
+@pytest.mark.parametrize("consumer_class", CANVAS_CONSUMERS)
 @pytest.mark.parametrize(
-    "consumer_class",
-    [consumers.CanvasSyllabusBotHttpConsumer, consumers.CanvasTutorBotHttpConsumer],
+    "stored_key",
+    [
+        None,
+        "5f1c0de7a9b24c6e8d3f1a2b4c6d8e0f",
+        # Rows saved while every Canvas request shared one key
+        "canvas-tutor",
+    ],
 )
-@pytest.mark.parametrize("sign", [False, True])
-async def test_canvas_consumer_continues_its_anonymous_thread(
-    consumer_class, sign, django_session
+async def test_canvas_consumer_continues_with_its_signed_cookie(
+    consumer_class, stored_key, django_session
 ):
-    """The xblock sends no session key, so its threads share the consumer's."""
+    """
+    The xblock sends back only the thread cookie, so a signed one is what shows
+    the thread is the caller's, whatever session key the thread was saved with.
+    """
     thread_id = uuid4().hex
-    consumer = canvas_request(consumer_class, thread_id, sign=sign)
-    consumer.scope["session"] = django_session
-    await UserChatSession.objects.acreate(
-        thread_id=thread_id,
-        agent=consumer.ROOM_NAME,
-        dj_session_key=consumer_class.shared_session_key,
-    )
+    consumer = canvas_request(consumer_class, thread_id, django_session)
+    if stored_key is not None:
+        await UserChatSession.objects.acreate(
+            thread_id=thread_id, agent=consumer.ROOM_NAME, dj_session_key=stored_key
+        )
 
     assigned, cookies = await consumer.assign_thread_cookies(AnonymousUser())
 
     assert assigned == thread_id
-    assert consumer.session_key == consumer_class.shared_session_key
-    # The browser-facing cookie never carries the shared key
-    session_cookie = next(c for c in cookies if c.name == AI_SESSION_COOKIE_KEY)
-    assert re.fullmatch(r"[0-9a-f]{32}", session_cookie.value)
-
-
-@pytest.mark.parametrize("owner", ["signed_in_user", "other_agent", "browser"])
-@pytest.mark.parametrize(
-    "consumer_class",
-    [consumers.CanvasSyllabusBotHttpConsumer, consumers.CanvasTutorBotHttpConsumer],
-)
-async def test_canvas_consumer_needs_the_key_for_other_threads(
-    consumer_class, owner, async_user, django_session
-):
-    """Only threads started through the same Canvas consumer continue."""
-    thread_id = uuid4().hex
-    consumer = canvas_request(consumer_class, thread_id)
-    consumer.scope["session"] = django_session
-    await UserChatSession.objects.acreate(
-        thread_id=thread_id,
-        user=async_user if owner == "signed_in_user" else None,
-        agent=("SupportBot" if owner == "other_agent" else consumer.ROOM_NAME),
-        dj_session_key=(
-            consumer_class.shared_session_key
-            if owner == "signed_in_user"
-            else uuid4().hex
-        ),
+    # New rows get a random key of their own, never a shared one
+    assert re.fullmatch(r"[0-9a-f]{32}", consumer.session_key)
+    anon_cookie = next(
+        c for c in cookies if c.name.endswith(AI_THREADS_ANONYMOUS_COOKIE_KEY)
+    )
+    assert parse_thread_cookie(anon_cookie.value) == ThreadCookie(
+        thread_id=thread_id, object_id="", signed=True
     )
 
-    assigned, _ = await consumer.assign_thread_cookies(AnonymousUser())
+
+@pytest.mark.parametrize("consumer_class", CANVAS_CONSUMERS)
+@pytest.mark.parametrize(
+    "case",
+    ["unsigned", "signed_in_user", "other_agent", "body_only"],
+)
+async def test_canvas_consumer_refuses_threads_it_cannot_prove(
+    consumer_class, case, async_user, django_session
+):
+    """
+    Knowing a thread id isn't enough to continue it on Canvas: it takes the
+    cookie learn-ai signed for that thread, for an anonymous thread of this bot.
+    """
+    thread_id = uuid4().hex
+    consumer = canvas_request(
+        consumer_class, thread_id, django_session, sign=case != "unsigned"
+    )
+    body_thread_id = None
+    if case == "body_only":
+        consumer.scope["cookies"] = {}
+        body_thread_id = thread_id
+    await UserChatSession.objects.acreate(
+        thread_id=thread_id,
+        user=async_user if case == "signed_in_user" else None,
+        agent="SupportBot" if case == "other_agent" else consumer.ROOM_NAME,
+        dj_session_key=uuid4().hex,
+    )
+
+    assigned, _ = await consumer.assign_thread_cookies(
+        AnonymousUser(), thread_id=body_thread_id
+    )
 
     assert assigned != thread_id
 
 
+async def test_canvas_tutor_keeps_problem_sets_apart(django_session):
+    """
+    The xblock sends the same cookie for every problem set in a block, so a
+    thread only continues for the problem set it was started for.
+    """
+    thread_id = uuid4().hex
+    consumer = canvas_request(
+        consumers.CanvasTutorBotHttpConsumer,
+        thread_id,
+        django_session,
+        object_id="run - Set 1",
+    )
+    await UserChatSession.objects.acreate(
+        thread_id=thread_id, agent=consumer.ROOM_NAME, dj_session_key=uuid4().hex
+    )
+
+    same, _ = await consumer.assign_thread_cookies(
+        AnonymousUser(), object_id="run - Set 1"
+    )
+    other, _ = await consumer.assign_thread_cookies(
+        AnonymousUser(), object_id="run - Set 2"
+    )
+
+    assert same == thread_id
+    assert other != thread_id
+
+
 async def test_canvas_consumer_keeps_a_valid_session_cookie(django_session):
     """The session cookie a Canvas response sets is the caller's own key."""
-    consumer = canvas_request(consumers.CanvasSyllabusBotHttpConsumer, uuid4().hex)
-    consumer.scope["session"] = django_session
+    consumer = canvas_request(
+        consumers.CanvasSyllabusBotHttpConsumer, uuid4().hex, django_session
+    )
     consumer.scope["cookies"][AI_SESSION_COOKIE_KEY] = SESSION_KEY
 
     _, cookies = await consumer.assign_thread_cookies(AnonymousUser())
@@ -1134,34 +1189,7 @@ async def test_canvas_consumer_keeps_a_valid_session_cookie(django_session):
     assert session_cookie.value == SESSION_KEY
 
 
-@pytest.mark.parametrize(
-    "consumer_class",
-    [consumers.CanvasSyllabusBotHttpConsumer, consumers.CanvasTutorBotHttpConsumer],
-)
-async def test_canvas_consumer_shared_key_is_only_for_anonymous_requests(
-    consumer_class, async_user, django_session
-):
-    """A signed-in request gets its own key, so sign-in leaves Canvas threads alone."""
-    thread_ids = [uuid4().hex, uuid4().hex]
-    consumer = canvas_request(consumer_class, thread_ids[0])
-    consumer.scope["session"] = django_session
-    consumer.scope["user"] = async_user
-    consumer.scope["cookies"][AI_SESSION_COOKIE_KEY] = consumer_class.shared_session_key
-    for thread_id in thread_ids:
-        await UserChatSession.objects.acreate(
-            thread_id=thread_id,
-            agent=consumer.ROOM_NAME,
-            dj_session_key=consumer_class.shared_session_key,
-        )
-
-    await consumer.assign_thread_cookies(async_user)
-
-    assert consumer.session_key != consumer_class.shared_session_key
-    assert not await UserChatSession.objects.filter(
-        thread_id__in=thread_ids, user__isnull=False
-    ).aexists()
-
-
+@pytest.mark.parametrize("sign", [False, True])
 @pytest.mark.parametrize(
     "consumer_class",
     [
@@ -1170,12 +1198,11 @@ async def test_canvas_consumer_shared_key_is_only_for_anonymous_requests(
     ],
 )
 async def test_demo_canvas_consumer_needs_the_session_key(
-    consumer_class, django_session
+    consumer_class, sign, django_session
 ):
     """The browser calls the demo consumers, so they keep the session-key rule."""
     thread_id = uuid4().hex
-    consumer = canvas_request(consumer_class, thread_id)
-    consumer.scope["session"] = django_session
+    consumer = canvas_request(consumer_class, thread_id, django_session, sign=sign)
     await UserChatSession.objects.acreate(
         thread_id=thread_id, agent=consumer.ROOM_NAME, dj_session_key=uuid4().hex
     )
@@ -1277,7 +1304,10 @@ async def test_assign_thread_cookie_passed_thread(
         else original_thread_id
     )
     assert (encoded_requested_id == cookies[0].value) is (is_authorized and not is_anon)
-    assert (encoded_requested_id == cookies[1].value) is (is_anon and same_key)
+    anon_cookie = parse_thread_cookie(cookies[1].value)
+    assert (
+        anon_cookie is not None and anon_cookie.thread_id == requested_thread_id
+    ) is (is_anon and same_key)
 
 
 async def test_consumer_handle(mocker, mock_http_consumer_send, syllabus_consumer):
@@ -1519,6 +1549,43 @@ async def test_response_sends_back_only_cookies_we_could_issue(
         assert auth_cookie_name not in values
     else:
         assert values[auth_cookie_name] == ""
+
+
+async def test_throttled_response_re_signs_a_signed_cookie(
+    mock_http_consumer_send, mocker, django_session
+):
+    """
+    A throttled response renews the cookie's lifetime, so it renews the
+    signature too. Otherwise the browser keeps a cookie whose signature has
+    already expired.
+    """
+    mocker.patch(
+        "ai_chatbots.consumers.SyllabusBotHttpConsumer.check_throttles",
+        side_effect=AsyncThrottled(30),
+    )
+    consumer = consumers.SyllabusBotHttpConsumer()
+    consumer.channel_name = "test_channel"
+    anon_cookie_name = f"{consumer.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
+    thread_id = uuid4().hex
+    with freeze_time("2026-12-01 12:00:00"):
+        signed_value = encode_thread_cookie(thread_id, "MITx+6.00.1x", sign=True)
+    consumer.scope = {
+        "user": AnonymousUser(),
+        "session": django_session,
+        "cookies": {anon_cookie_name: signed_value},
+    }
+
+    with freeze_time("2026-12-07 12:00:00"):
+        await consumer.handle('{"message": "hello", "course_id": "MITx+6.00.1x"}')
+
+    resent = set_cookie_values(mock_http_consumer_send.send_headers)[anon_cookie_name]
+    assert resent != signed_value
+    # 7 days after the first signature, but only 1 after the new one
+    with freeze_time("2026-12-08 12:00:01"):
+        assert parse_thread_cookie(signed_value) is None
+        assert parse_thread_cookie(resent) == ThreadCookie(
+            thread_id=thread_id, object_id="MITx+6.00.1x", signed=True
+        )
 
 
 async def test_edx_tutor_handle_traces_edx_module_id(
