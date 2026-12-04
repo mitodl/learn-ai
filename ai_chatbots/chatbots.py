@@ -677,7 +677,7 @@ class SyllabusAgentState(SummaryState):
     course_id: Annotated[list[str], add]
     platform: Annotated[list[str] | None, add]
     collection_name: Annotated[list[str], add]
-    related_courses: Annotated[list[str], add]
+    related_courses: Annotated[list[list[str]], add]
     # str representation of a boolean value, because the
     # langgraph JsonPlusSerializer can't handle booleans
     exclude_canvas: Annotated[list[str] | None, add]

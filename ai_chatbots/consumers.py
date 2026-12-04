@@ -21,6 +21,7 @@ from langsmith import trace
 from rest_framework.exceptions import ValidationError
 from rest_framework.status import HTTP_200_OK
 
+from ai_chatbots.api import get_program_courses
 from ai_chatbots.chatbots import (
     CanvasSyllabusBot,
     ResourceRecommendationBot,
@@ -652,7 +653,13 @@ class SyllabusBotHttpConsumer(BaseBotHttpConsumer):
         temperature = serializer.validated_data.pop("temperature", None)
         instructions = serializer.validated_data.pop("instructions", None)
         model = serializer.validated_data.pop("model", None)
-        enable_related_courses = bool(serializer.validated_data.get("related_courses"))
+        course_id = serializer.validated_data.get("course_id")
+        platform = serializer.validated_data.get("platform")
+        # When the resource is a program, the related courses are its courses,
+        # looked up in Learn rather than taken from the client.
+        # process_extra_state puts them in the agent state.
+        related_courses = get_program_courses(course_id, platform)
+        serializer.validated_data["related_courses"] = related_courses
 
         return self.bot_class(
             self.user_id,
@@ -661,10 +668,10 @@ class SyllabusBotHttpConsumer(BaseBotHttpConsumer):
             instructions=instructions,
             model=model,
             thread_id=self.thread_id,
-            enable_related_courses=enable_related_courses,
+            enable_related_courses=bool(related_courses),
             enable_account_tools=self.account_tools_enabled(ACCOUNT_TOOLS_FEATURE_FLAG),
-            course_id=serializer.validated_data.get("course_id"),
-            platform=serializer.validated_data.get("platform"),
+            course_id=course_id,
+            platform=platform,
         )
 
     def process_extra_state(self, data: dict) -> dict:
@@ -677,7 +684,7 @@ class SyllabusBotHttpConsumer(BaseBotHttpConsumer):
             "exclude_canvas": [str(not user or user.is_anonymous or not user.is_staff)],
         }
         if related_courses:
-            params["related_courses"] = related_courses
+            params["related_courses"] = [related_courses]
         if data.get("platform"):
             # A readable id can match resources on two platforms; when the
             # request says which one, the tools scope their searches to it.

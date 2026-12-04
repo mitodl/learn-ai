@@ -481,9 +481,46 @@ async def test_syllabus_create_chatbot(
 
 
 async def test_syllabus_create_chatbot_with_related_courses(
+    mocker, mock_http_consumer_send, syllabus_consumer, async_user
+):
+    """
+    For a program, the related courses should be its courses as looked up in
+    Learn, not whatever the request sent.
+    """
+    program_courses = ["course-v1:MITx+14.73x", "course-v1:MITx+14.310x"]
+    lookup = mocker.patch(
+        "ai_chatbots.consumers.get_program_courses", return_value=program_courses
+    )
+    serializer = consumers.SyllabusChatRequestSerializer(
+        data={
+            "message": "hello",
+            "course_id": "program-v1:MITx+DEDP",
+            "platform": "mitxonline",
+            "related_courses": ["course-v1:UAI+12"],
+        }
+    )
+    serializer.is_valid(raise_exception=True)
+    await syllabus_consumer.prepare_response(serializer)
+    chatbot = await sync_to_async(syllabus_consumer.create_chatbot)(
+        serializer, InMemorySaver()
+    )
+    lookup.assert_called_once_with("program-v1:MITx+DEDP", "mitxonline")
+    assert isinstance(chatbot, SyllabusBot)
+    assert chatbot.enable_related_courses is True
+    assert "search_related_course_content_files" in [
+        tool.name for tool in chatbot.create_tools()
+    ]
+    extra_state = syllabus_consumer.process_extra_state(serializer.validated_data)
+    assert extra_state["related_courses"] == [program_courses]
+
+
+async def test_syllabus_create_chatbot_without_related_courses(
     mock_http_consumer_send, syllabus_consumer, async_user
 ):
-    """SyllabusBotHttpConsumer should enable related courses when related_courses provided."""
+    """
+    A resource that is not a program has no related courses, even if the
+    request sends some.
+    """
     serializer = consumers.SyllabusChatRequestSerializer(
         data={
             "message": "hello",
@@ -497,32 +534,12 @@ async def test_syllabus_create_chatbot_with_related_courses(
         serializer, InMemorySaver()
     )
     assert isinstance(chatbot, SyllabusBot)
-    assert chatbot.enable_related_courses is True
-    assert "search_related_course_content_files" in [
-        tool.name for tool in chatbot.create_tools()
-    ]
-
-
-async def test_syllabus_create_chatbot_without_related_courses(
-    mock_http_consumer_send, syllabus_consumer, async_user
-):
-    """SyllabusBotHttpConsumer should not enable related courses when related_courses absent."""
-    serializer = consumers.SyllabusChatRequestSerializer(
-        data={
-            "message": "hello",
-            "course_id": "MITx+6.00.1x",
-        }
-    )
-    serializer.is_valid(raise_exception=True)
-    await syllabus_consumer.prepare_response(serializer)
-    chatbot = await sync_to_async(syllabus_consumer.create_chatbot)(
-        serializer, InMemorySaver()
-    )
-    assert isinstance(chatbot, SyllabusBot)
     assert chatbot.enable_related_courses is False
     assert "search_related_course_content_files" not in [
         tool.name for tool in chatbot.create_tools()
     ]
+    extra_state = syllabus_consumer.process_extra_state(serializer.validated_data)
+    assert "related_courses" not in extra_state
 
 
 @pytest.mark.parametrize(
@@ -624,7 +641,9 @@ def test_syllabus_process_extra_state_with_related_courses(syllabus_consumer):
             "related_courses": related,
         }
     )
-    assert result["related_courses"] == related
+    # One entry per turn, like the other state fields, so turns don't
+    # concatenate their course ids
+    assert result["related_courses"] == [related]
 
 
 @pytest.mark.parametrize("platform", ["xpro", None])

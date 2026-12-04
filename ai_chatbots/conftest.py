@@ -36,6 +36,12 @@ def _no_resource_facts_lookup(mocker):
     mocker.patch("ai_chatbots.chatbots.get_resource_facts", return_value="")
 
 
+@pytest.fixture(autouse=True)
+def _no_program_courses_lookup(mocker):
+    """Stub the program courses lookup that the syllabus consumers make."""
+    mocker.patch("ai_chatbots.consumers.get_program_courses", return_value=[])
+
+
 @pytest.fixture
 def mock_stdout(mocker):
     """Create mock stdout for testing."""
