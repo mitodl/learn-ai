@@ -183,3 +183,35 @@ def test_posthog_flag_cache_timeout(mocker, settings):
     assert features.is_enabled("test_function")
     get_feature_flag_mock.assert_called()
     time_freezer.stop()
+
+
+def test_uncached_read_asks_posthog(mocker, settings):
+    """cached=False ignores a cached answer, so a changed flag is seen now."""
+    get_feature_flag_mock = mocker.patch(
+        "posthog.get_feature_flag", autospec=True, return_value=True
+    )
+    settings.POSTHOG_PROJECT_API_KEY = "fake key"
+    caches["durable"].clear()
+    assert features.is_enabled("testing_function", opt_unique_id="u1")
+    get_feature_flag_mock.return_value = False
+    assert features.is_enabled("testing_function", opt_unique_id="u1")
+    assert not features.is_enabled("testing_function", opt_unique_id="u1", cached=False)
+
+
+@pytest.mark.parametrize(
+    ("value_in_settings", "default", "expected"),
+    [
+        (None, False, False),
+        (None, True, True),
+        (True, False, True),
+        (False, True, False),
+    ],
+)
+def test_strict_default(settings, value_in_settings, default, expected):
+    """strict_default uses default, even False, over MITOL_FEATURES_DEFAULT."""
+    key = "feature_key_we_will_never_use"
+    settings.MITOL_FEATURES_DEFAULT = True
+    settings.POSTHOG_PROJECT_API_KEY = None
+    settings.FEATURES = {} if value_in_settings is None else {key: value_in_settings}
+
+    assert features.is_enabled(key, default=default, strict_default=True) is expected

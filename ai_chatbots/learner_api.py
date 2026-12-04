@@ -216,6 +216,11 @@ async def get_program_certificates() -> list[dict]:
     return await _get("get_program_certificates", LEARN, "api/v0/program_certificates/")
 
 
+async def get_profile() -> dict:
+    """Get the learner's MIT Learn profile, with their onboarding answers."""
+    return await _get("get_profile", LEARN, "api/v0/profiles/me/")
+
+
 async def _get_certificate(operation: str, kind: str, certificate_uuid) -> dict:
     """GET one MITx Online certificate by its uuid, with its digital credential."""
     try:
