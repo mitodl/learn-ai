@@ -14,8 +14,6 @@ from channels.layers import get_channel_layer
 from django.conf import settings
 from django.http.request import split_domain_port, validate_host
 from django.middleware.csrf import _get_new_csrf_string
-from django.utils.encoding import force_bytes
-from django.utils.http import urlsafe_base64_encode
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langsmith import trace
 from rest_framework.exceptions import ValidationError
@@ -50,11 +48,15 @@ from ai_chatbots.serializers import (
     TutorChatRequestSerializer,
     VideoGPTRequestSerializer,
 )
-from ai_chatbots.utils import comment_safe_json
+from ai_chatbots.utils import (
+    comment_safe_json,
+    encode_thread_cookie,
+    parse_thread_cookie,
+)
 from main.consumers import BaseThrottledAsyncConsumer
 from main.exceptions import AsyncThrottled
 from main.features import is_enabled as feature_is_enabled
-from main.utils import decode_value, format_seconds
+from main.utils import format_seconds
 from users.models import User
 
 log = logging.getLogger(__name__)
@@ -254,17 +256,50 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
     ) -> str | None:
         """Return the first thread id in the cookies that this user may continue."""
         for key in cookie_keys:
-            thread_id = decode_value(self.scope["cookies"].get(key) or "")
-            if "|" in thread_id:
-                # Object-specific thread, ensure it's the same object
-                thread_id, cookie_object_id = thread_id.split("|")
-                if object_id and object_id != cookie_object_id:
-                    continue
-            if not thread_id:
+            cookie = parse_thread_cookie(self.scope["cookies"].get(key))
+            if not cookie:
                 continue
-            if await self.may_continue_thread(thread_id, user):
-                return thread_id
+            # Object-specific thread, ensure it's the same object
+            if cookie.object_id and object_id and object_id != cookie.object_id:
+                continue
+            if await self.may_continue_thread(cookie.thread_id, user):
+                return cookie.thread_id
         return None
+
+    @property
+    def user_cookie_key(self) -> str:
+        """Name of the signed-in user's thread cookie for this bot."""
+        return f"{self.ROOM_NAME}_{AI_THREAD_COOKIE_KEY}"
+
+    @property
+    def anon_cookie_key(self) -> str:
+        """Name of the anonymous thread cookie for this bot."""
+        return f"{self.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
+
+    def request_session_key(self) -> str:
+        """Return the request's session key if it's in the format we issue."""
+        key = (self.scope.get("cookies") or {}).get(AI_SESSION_COOKIE_KEY) or ""
+        return key if re.fullmatch(r"[0-9a-f]{32}", key) else ""
+
+    def request_cookies_to_resend(self) -> list[ChatbotCookie]:
+        """
+        Return the request's own valid thread and session cookies, for a
+        response that assigns none.
+        """
+        request_cookies = self.scope.get("cookies") or {}
+        max_age = settings.AI_CHATBOTS_COOKIE_MAX_AGE
+        cookies = [
+            ChatbotCookie(name=key, value=request_cookies[key], max_age=max_age)
+            for key in (self.user_cookie_key, self.anon_cookie_key)
+            if parse_thread_cookie(request_cookies.get(key))
+        ]
+        if session_key := self.request_session_key():
+            cookies.append(
+                ChatbotCookie(
+                    name=AI_SESSION_COOKIE_KEY, value=session_key, max_age=max_age
+                )
+            )
+        return cookies
 
     async def assign_thread_cookies(
         self,
@@ -273,7 +308,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         clear_history: bool | None = False,
         thread_id: str | None = None,
         object_id: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """
         Extract and update separate cookie values for logged in vs anonymous users.
         Each chatbot should have its own thread_id cookies.
@@ -282,16 +317,14 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         """
         if not object_id:
             object_id = ""
-        latest_cookie_key = f"{self.ROOM_NAME}_{AI_THREAD_COOKIE_KEY}"
-        anon_cookie_key = f"{self.ROOM_NAME}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
+        latest_cookie_key = self.user_cookie_key
+        anon_cookie_key = self.anon_cookie_key
 
         current_thread_id = None
         self.ident = self.get_ident()
         self.user_id = self.get_trace_ident()
         # A random key in the format we issue, independent of the Django session
-        cookie_session_key = self.scope["cookies"].get(AI_SESSION_COOKIE_KEY) or ""
-        if not re.fullmatch(r"[0-9a-f]{32}", cookie_session_key):
-            cookie_session_key = uuid4().hex
+        cookie_session_key = self.request_session_key() or uuid4().hex
         shared_key = self.shared_session_key if user.is_anonymous else None
         self.session_key = shared_key or cookie_session_key
         if clear_history:
@@ -318,21 +351,18 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             )
         current_thread_id = current_thread_id or uuid4().hex
 
-        # Incorporate object id into cookie value if present
-        cookie_value = urlsafe_base64_encode(
-            force_bytes(f"{current_thread_id}{f'|{object_id}' if object_id else ''}")
-        )
+        cookie_value = encode_thread_cookie(current_thread_id, object_id, sign=False)
         # assign the cookie values
         max_age = settings.AI_CHATBOTS_COOKIE_MAX_AGE
+        # Kept while anonymous, so logging back in resumes that thread. Only a
+        # value we could have issued is sent back.
+        kept_user_cookie = self.scope["cookies"].get(latest_cookie_key)
+        if not parse_thread_cookie(kept_user_cookie):
+            kept_user_cookie = ""
         cookies = [
             ChatbotCookie(
                 name=latest_cookie_key,
-                # Kept while anonymous, so logging back in resumes that thread
-                value=(
-                    self.scope["cookies"].get(latest_cookie_key, "")
-                    if user.is_anonymous
-                    else cookie_value
-                ),
+                value=(kept_user_cookie if user.is_anonymous else cookie_value),
                 max_age=max_age,
             ),
             ChatbotCookie(
@@ -352,7 +382,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
 
     async def prepare_response(
         self, serializer: ChatRequestSerializer, object_id_field: str | None = None
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Prepare consumer for the API response"""
         if object_id_field:
             object_id = f"{serializer.validated_data.get(object_id_field, '')}"
@@ -380,10 +410,10 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
 
     async def start_response(
         self,
-        thread_id: str | None = None,
         status: int | None = HTTP_200_OK,
-        cookies: list[str] | None = None,
+        cookies: list[ChatbotCookie] | None = None,
     ):
+        """Send the response headers, setting any cookies given."""
         headers = (
             [
                 (b"Cache-Control", b"no-cache"),
@@ -408,7 +438,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             ]
         )
 
-        if thread_id and cookies:
+        if cookies:
             headers.extend(
                 [
                     (
@@ -429,17 +459,16 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         # Headers are only sent after the first body event.
         await self.send_chunk("")
 
-    async def send_error_response(
-        self, status: int, error: Exception, cookies: list[str]
-    ):
+    async def send_error_response(self, status: int, error: Exception):
         """
         Send the appropriate error response. Send error status code if the
         headers have not yet been sent; otherwise it is too late.
+        An error response sets no thread cookies.
         """
         log.exception("Error in consumer handle")
         error_msg = {"error": {"message": str(error)}}
         if not self.headers_sent:
-            await self.start_response(status=status, cookies=cookies)
+            await self.start_response(status=status)
             await self.send_chunk(json.dumps(error_msg))
         else:
             await self.send_chunk(f"<!-- {comment_safe_json(error_msg)} -->")
@@ -463,7 +492,6 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         """Handle the incoming message and send the response."""
         if not message:
             return
-        cookies = None
         try:
             self.check_origin()
             await self.check_throttles()
@@ -481,7 +509,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             )
             extra_state = self.process_extra_state(serializer.validated_data)
             # Start to send the response, including the headers
-            await self.start_response(thread_id=thread_id, status=200, cookies=cookies)
+            await self.start_response(status=200, cookies=cookies)
             # Stream an LLM
             with trace(
                 name=self.bot.JOB_ID,
@@ -507,13 +535,13 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
                 langsmith_trace.end(outputs={"output": "".join(output)})
         except CrossOriginRequestError as err:
             log.warning("Rejected chat request from origin %s", err)
-            await self.start_response(thread_id=None, status=403, cookies=cookies)
+            await self.start_response(status=403)
             await self.send_chunk(
                 json.dumps({"error": {"message": "Origin not allowed."}})
             )
         except (ValidationError, json.JSONDecodeError) as err:
             log.exception("Bad request")
-            await self.send_error_response(400, err, cookies)
+            await self.send_error_response(400, err)
         except AsyncThrottled as err:
             # The throttle key, unless it's a raw session key, which stays hashed.
             ident = (
@@ -536,14 +564,18 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
                     f" peer {request.META['REMOTE_ADDR']})"
                 )
             log.info(log_msg)
-            await self.start_response(thread_id=None, status=200, cookies=cookies)
+            # Cookies aren't assigned yet; the xblock stores whatever a
+            # response sets, so send the request's own back.
+            await self.start_response(
+                status=200, cookies=self.request_cookies_to_resend()
+            )
             await self.send_chunk(
                 f"You have reached the maximum number of chat requests.\
                 \nPlease try again in {format_seconds(err.wait)}."
             )
         except Exception as err:
             log.exception("An error occured in consumer handle")
-            await self.send_error_response(500, err, cookies)
+            await self.send_error_response(500, err)
         finally:
             await self.send_chunk("", more_body=False)
             await self.disconnect()
@@ -688,7 +720,7 @@ class SyllabusBotHttpConsumer(BaseBotHttpConsumer):
         self,
         serializer: SyllabusChatRequestSerializer,
         object_id_field: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Set the course id as the default object id field"""
         object_id_field = object_id_field or "course_id"
         return super().prepare_response(serializer, object_id_field=object_id_field)
@@ -792,7 +824,7 @@ class TutorBotHttpConsumer(BaseBotHttpConsumer):
         self,
         serializer: TutorChatRequestSerializer,
         object_id_field: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Set the edx_module_id as the default object id field"""
         object_id_field = object_id_field or "edx_module_id"
         return super().prepare_response(serializer, object_id_field=object_id_field)
@@ -850,7 +882,7 @@ class CanvasTutorBotHttpConsumer(BaseBotHttpConsumer):
         self,
         serializer: TutorChatRequestSerializer,
         object_id_field: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Set the edx_module_id as the default object id field"""
         object_id_field = "object_id"
         return super().prepare_response(serializer, object_id_field=object_id_field)
@@ -933,7 +965,7 @@ class VideoGPTBotHttpConsumer(BaseBotHttpConsumer):
         self,
         serializer: VideoGPTRequestSerializer,
         object_id_field: str | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[str, list[ChatbotCookie]]:
         """Set the problem code as the default object id field"""
         object_id_field = object_id_field or "transcript_asset_id"
         return super().prepare_response(serializer, object_id_field=object_id_field)
