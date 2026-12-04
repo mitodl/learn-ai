@@ -117,10 +117,9 @@ class SyllabusChatRequestSerializer(ChatRequestSerializer):
     collection_name = serializers.CharField(
         required=False, allow_blank=True, allow_null=True
     )
-    related_courses = serializers.ListField(
-        required=False,
-        child=serializers.CharField(),
-    )
+    # No related_courses field: SyllabusBotHttpConsumer looks a program's
+    # courses up in Learn, and a related_courses sent by an older client is
+    # dropped like any other unknown field.
 
 
 class VideoGPTRequestSerializer(ChatRequestSerializer):

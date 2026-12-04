@@ -18,6 +18,7 @@ from ai_chatbots.api import (
     _should_create_checkpoint,
     create_tutor_checkpoints,
     create_tutorbot_output_and_checkpoints,
+    get_program_courses,
     get_resource_facts,
 )
 from ai_chatbots.chatbots import SystemMessage
@@ -723,3 +724,119 @@ async def test_get_resource_facts_from_async_context(
         facts = await sync_to_async(get_resource_facts)(readable_id)
         assert "- Title: A New Imperative for AI Governance and Ethics" in facts
     assert client.get.call_count == 2
+
+
+DEDP_PROGRAM = {
+    "id": 101,
+    "readable_id": "program-v1:MITx+DEDP",
+    "resource_type": "program",
+    "platform": {"code": "mitxonline", "name": "MITx Online"},
+}
+
+DEDP_ITEMS = [
+    {
+        "relation_type": "PROGRAM_COURSES",
+        "resource": {"readable_id": "course-v1:MITx+14.73x"},
+    },
+    {
+        "relation_type": "PROGRAM_PROGRAMS",
+        "resource": {"readable_id": "program-v1:MITx+DEDP_elective"},
+    },
+    {
+        "relation_type": "PROGRAM_COURSES",
+        "resource": {"readable_id": "course-v1:MITx+14.310x"},
+    },
+]
+
+
+@pytest.fixture
+def mock_program_lookup(mocker):
+    """Mock the Learn client calls that a program courses lookup makes"""
+    # the redis cache is a dummy in tests, so point the lookup at locmem
+    cache = caches["default"]
+    cache.clear()
+    mocker.patch("ai_chatbots.api.get_django_cache", return_value=cache)
+
+    def _mock(resources, items=None, status_error=None):
+        return (
+            mocker.patch(
+                "ai_chatbots.learn_api.learning_resources",
+                side_effect=status_error,
+                return_value=resources,
+            ),
+            mocker.patch(
+                "ai_chatbots.learn_api.learning_resource_items",
+                return_value=items or [],
+            ),
+        )
+
+    return _mock
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("platform", ["mitxonline", None])
+def test_get_program_courses(mock_program_lookup, platform):
+    """A program's related courses are its course items, in program order"""
+    lookup, items_lookup = mock_program_lookup([DEDP_PROGRAM], DEDP_ITEMS)
+    assert get_program_courses("program-v1:MITx+DEDP", platform) == [
+        "course-v1:MITx+14.73x",
+        "course-v1:MITx+14.310x",
+    ]
+    lookup.assert_called_once_with("program-v1:MITx+DEDP", platform)
+    items_lookup.assert_called_once_with(101)
+
+
+@pytest.mark.django_db
+def test_get_program_courses_two_platforms(mock_program_lookup):
+    """A program on two platforms should list each course once"""
+    _, items_lookup = mock_program_lookup(
+        [DEDP_PROGRAM, {**DEDP_PROGRAM, "id": 202}], DEDP_ITEMS
+    )
+    assert get_program_courses("program-v1:MITx+DEDP") == [
+        "course-v1:MITx+14.73x",
+        "course-v1:MITx+14.310x",
+    ]
+    assert [call.args for call in items_lookup.call_args_list] == [(101,), (202,)]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("resources", [[], [{**AIGE_XPRO, "id": 7}]])
+def test_get_program_courses_not_a_program(mock_program_lookup, resources):
+    """A course, or an unknown resource, has no related courses"""
+    resources = [{**r, "resource_type": "course"} for r in resources]
+    _, items_lookup = mock_program_lookup(resources, DEDP_ITEMS)
+    assert get_program_courses("course-v1:PRO+AIGE") == []
+    items_lookup.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_get_program_courses_error(mock_program_lookup):
+    """A failed lookup should produce no related courses rather than raising"""
+    lookup, _ = mock_program_lookup(
+        [DEDP_PROGRAM],
+        DEDP_ITEMS,
+        status_error=learn_api.LearnError("API is down", "https://mit.edu", {}),
+    )
+    assert get_program_courses("program-v1:MITx+DEDP") == []
+    # The failure is cached too, so a down API is not retried every message
+    assert get_program_courses("program-v1:MITx+DEDP") == []
+    assert lookup.call_count == 1
+
+
+@pytest.mark.django_db
+def test_get_program_courses_blank_readable_id(mock_program_lookup):
+    """A resource with no readable id should not be looked up at all"""
+    lookup, _ = mock_program_lookup([DEDP_PROGRAM], DEDP_ITEMS)
+    assert get_program_courses(None) == []
+    lookup.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_get_program_courses_cached(mock_program_lookup):
+    """The lookup should only happen once per resource and platform"""
+    lookup, items_lookup = mock_program_lookup([DEDP_PROGRAM], DEDP_ITEMS)
+    first = get_program_courses("program-v1:MITx+DEDP", "mitxonline")
+    second = get_program_courses("program-v1:MITx+DEDP", "mitxonline")
+    assert first == second
+    assert lookup.call_count == 1
+    assert items_lookup.call_count == 1
