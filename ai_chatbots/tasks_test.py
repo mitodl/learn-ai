@@ -123,8 +123,8 @@ STORED_TRACE = {
 def feedback(mocker):
     """Capture what ol-llm is asked to record and flush."""
     return SimpleNamespace(
-        log=mocker.patch.object(ol_llm.tracing, "log_feedback"),
-        flush=mocker.patch.object(ol_llm.tracing, "flush"),
+        log=mocker.patch.object(ol_llm.tracing, "log_feedback", autospec=True),
+        flush=mocker.patch.object(ol_llm.tracing, "flush", autospec=True),
     )
 
 
