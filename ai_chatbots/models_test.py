@@ -3,10 +3,7 @@
 import pytest
 from django.core.exceptions import ValidationError
 
-from ai_chatbots.constants import (
-    TICKET_ROUTING_MAX_MEANING_LENGTH,
-    TICKET_ROUTING_MAX_OPTIONS,
-)
+from ai_chatbots.constants import TICKET_ROUTING_MAX_MEANING_LENGTH
 from ai_chatbots.models import (
     SupportTicketType,
     SupportWidgetText,
@@ -169,19 +166,6 @@ def test_support_widget_text_trims_before_checking_length():
     text = SupportWidgetText(send_label="  " + "x" * 40 + "\ufeff")
     text.full_clean()
     assert text.send_label == "x" * 40
-
-
-@pytest.mark.django_db
-def test_active_types_are_capped(routing_rows):
-    SupportTicketType.objects.bulk_create(
-        SupportTicketType(key=f"t{n}", label="T", meaning="m")
-        for n in range(TICKET_ROUTING_MAX_OPTIONS - 1)
-    )
-    extra = SupportTicketType(key="extra", label="Extra", meaning="m")
-    with pytest.raises(ValidationError, match="active"):
-        extra.full_clean()
-    extra.active = False
-    extra.full_clean()
 
 
 @pytest.mark.django_db

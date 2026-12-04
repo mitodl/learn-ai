@@ -8,7 +8,6 @@ from django.db import models
 
 from ai_chatbots.constants import (
     TICKET_ROUTING_MAX_MEANING_LENGTH,
-    TICKET_ROUTING_MAX_OPTIONS,
     ChatResponseScore,
 )
 from main import settings
@@ -390,20 +389,3 @@ class SupportTicketType(RoutingConfigRow):
 
     def __str__(self):
         return self.label
-
-    def clean(self):
-        if (
-            self.active
-            and SupportTicketType.objects.filter(active=True)
-            .exclude(pk=self.pk)
-            .count()
-            >= TICKET_ROUTING_MAX_OPTIONS
-        ):
-            raise ValidationError(
-                {
-                    "active": (
-                        f"At most {TICKET_ROUTING_MAX_OPTIONS} types can be active, "
-                        "the most tried with the model."
-                    )
-                }
-            )

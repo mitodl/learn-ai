@@ -20,11 +20,7 @@ from django.conf import settings
 from django.utils import timezone
 from pydantic import BaseModel, Field, create_model
 
-from ai_chatbots.constants import (
-    APP_NAME,
-    EMAIL_IN_MESSAGE,
-    TICKET_ROUTING_MAX_OPTIONS,
-)
+from ai_chatbots.constants import APP_NAME, EMAIL_IN_MESSAGE
 from ai_chatbots.models import SupportTicketType
 
 log = logging.getLogger(__name__)
@@ -104,15 +100,18 @@ def _classification_model(types: dict[str, str]) -> type[BaseModel]:
 
 
 def load_routing_config() -> dict[str, SupportTicketType] | None:
-    """Return the active types by key, or None (routing off) if they are unusable."""
+    """Return the active types by key, or None (routing off) with fewer than two."""
     types = {
         row.key: row
         for row in SupportTicketType.objects.filter(active=True).select_related("team")
     }
-    if 1 < len(types) <= TICKET_ROUTING_MAX_OPTIONS:
+    # The model picks one of them, so it needs at least two.
+    if len(types) > 1:
         return types
     # Expected until CS fills in the admin: it starts empty.
-    log.warning("Ticket routing needs 2 to 10 active types in the admin; not routing")
+    log.warning(
+        "Ticket routing needs at least 2 active types in the admin; not routing"
+    )
     return None
 
 

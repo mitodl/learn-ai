@@ -458,14 +458,15 @@ def test_load_routing_config_skips_inactive_types(routing_rows):
     assert config["bug"].team == routing_rows.web
 
 
-@pytest.mark.parametrize("extra_types", [0, 10], ids=["one_type", "too_many_types"])
-def test_an_unusable_config_turns_routing_off(routing_rows, extra_types, caplog):
-    SupportTicketType.objects.bulk_create(
-        SupportTicketType(key=f"t{n}", label="T", meaning="m")
-        for n in range(extra_types)
-    )
+def test_one_type_turns_routing_off(routing_rows, caplog):
     assert load_routing_config() is None
     assert "not routing" in caplog.text
+
+
+def test_any_number_of_types_routes(routing_rows):
+    for n in range(14):
+        SupportTicketType.objects.create(key=f"t{n}", label="T", meaning="m")
+    assert len(load_routing_config()) == 15
 
 
 def test_routing_starts_empty():

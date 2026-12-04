@@ -129,9 +129,8 @@ ZENDESK_UNVERIFIED_SUBJECT = "Support request from MIT Open Learning"
 # An email address anywhere in a message, apostrophes in the name included.
 EMAIL_IN_MESSAGE = re.compile(r"[^@\s,;<>()\[\]]+@[^@\s,;<>()\[\]]+\.[A-Za-z]{2,}")
 
-# Ticket routing configuration, as edited in the admin. Provisional limits until
-# the Azure decision-model probe measures the real option and token limits.
-TICKET_ROUTING_MAX_OPTIONS = 10
+# The longest meaning a ticket type sends the model. Provisional: the decision
+# model's per-question token limit is unknown.
 TICKET_ROUTING_MAX_MEANING_LENGTH = 200
 
 # Zendesk help center category ids, as listed by the public category endpoint:
