@@ -20,7 +20,7 @@ from langsmith import Client as LangsmithClient
 from typing_extensions import TypedDict
 
 from ai_chatbots import learn_api
-from ai_chatbots.constants import WRITES_MAPPING
+from ai_chatbots.constants import TRACE_METADATA_KEY, WRITES_MAPPING
 from ai_chatbots.models import DjangoCheckpoint, TutorBotOutput, UserChatSession
 from ai_chatbots.utils import get_django_cache
 from main.utils import now_in_utc
@@ -107,9 +107,17 @@ def query_tutorbot_output(thread_id: str) -> TutorBotOutput | None:
 
 @database_sync_to_async
 def create_tutorbot_output_and_checkpoints(
-    thread_id: str, chat_json: Union[str, dict], edx_module_id: str | None
+    thread_id: str,
+    chat_json: Union[str, dict],
+    edx_module_id: str | None,
+    trace: dict | None = None,
 ) -> tuple[TutorBotOutput, list[DjangoCheckpoint]]:
-    """Atomically create both TutorBotOutput and DjangoCheckpoint objects"""
+    """
+    Atomically create both TutorBotOutput and DjangoCheckpoint objects
+
+    :param trace: the turn's ol-llm trace, as dataclasses.asdict(TraceRef), to keep
+        with the new checkpoints
+    """
     with transaction.atomic():
         # Get the previous TutorBotOutput to compare messages
         previous_output = (
@@ -125,7 +133,9 @@ def create_tutorbot_output_and_checkpoints(
             edx_module_id=edx_module_id or "",
         )
 
-        checkpoints = create_tutor_checkpoints(thread_id, chat_json, previous_chat_json)
+        checkpoints = create_tutor_checkpoints(
+            thread_id, chat_json, previous_chat_json, trace=trace
+        )
 
         return tutorbot_output, checkpoints
 
@@ -227,8 +237,15 @@ def create_tutor_checkpoints(
     thread_id: str,
     chat_json: Union[str, dict],
     previous_chat_json: Union[str, dict] | None = None,
+    *,
+    trace: dict | None = None,
 ) -> list[DjangoCheckpoint]:
-    """Create DjangoCheckpoint records from tutor chat data (synchronous)"""
+    """
+    Create DjangoCheckpoint records from tutor chat data (synchronous)
+
+    :param trace: the turn's ol-llm trace, as dataclasses.asdict(TraceRef), to keep
+        in each new checkpoint's metadata
+    """
     # Get the associated session
     try:
         session = UserChatSession.objects.get(thread_id=thread_id)
@@ -285,6 +302,8 @@ def create_tutor_checkpoints(
         metadata = _create_checkpoint_metadata(
             chat_data.get("metadata", {}), langchain_message, step, thread_id
         )
+        if trace:
+            metadata[TRACE_METADATA_KEY] = trace
 
         # Create and save the checkpoint
         checkpoint, _ = DjangoCheckpoint.objects.update_or_create(
