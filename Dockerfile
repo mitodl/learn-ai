@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 # hadolint global ignore=DL3008,DL3042
 
-FROM mitodl/ol-python-base:3.14 AS deps
+FROM mitodl/ol-python-base:3.14@sha256:b4c4c48084fd8d4dd510413fa3f5a566e1eb5f9b3ed1e6320cf9738ee3b53bed AS deps
 LABEL maintainer="ODL DevOps <mitx-devops@mit.edu>"
 
 # learn-ai has no app-specific apt extras; all required packages are in
@@ -69,7 +69,7 @@ CMD ["sh", "-c", "exec granian --interface asgi --host 0.0.0.0 --port ${PORT:-80
 # Built apart from the source so a source edit re-copies it rather than
 # reinstalling it, and as mitodl so it leaves nothing root-owned in the shared
 # uv cache.
-FROM mitodl/ol-python-base:3.14 AS azure-cli
+FROM mitodl/ol-python-base:3.14@sha256:b4c4c48084fd8d4dd510413fa3f5a566e1eb5f9b3ed1e6320cf9738ee3b53bed AS azure-cli
 ARG INSTALL_AZURE_CLI=false
 ARG AZURE_CLI_VERSION=2.94.0
 RUN install -d -o mitodl -g mitodl /opt/azure-cli
