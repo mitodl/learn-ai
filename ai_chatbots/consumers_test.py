@@ -511,7 +511,7 @@ async def test_syllabus_create_chatbot_with_related_courses(
         tool.name for tool in chatbot.create_tools()
     ]
     extra_state = syllabus_consumer.process_extra_state(serializer.validated_data)
-    assert extra_state["related_courses"] == program_courses
+    assert extra_state["related_courses"] == [program_courses]
 
 
 async def test_syllabus_create_chatbot_without_related_courses(
@@ -641,7 +641,9 @@ def test_syllabus_process_extra_state_with_related_courses(syllabus_consumer):
             "related_courses": related,
         }
     )
-    assert result["related_courses"] == related
+    # One entry per turn, like the other state fields, so turns don't
+    # concatenate their course ids
+    assert result["related_courses"] == [related]
 
 
 @pytest.mark.parametrize("platform", ["xpro", None])

@@ -684,7 +684,7 @@ class SyllabusBotHttpConsumer(BaseBotHttpConsumer):
             "exclude_canvas": [str(not user or user.is_anonymous or not user.is_staff)],
         }
         if related_courses:
-            params["related_courses"] = related_courses
+            params["related_courses"] = [related_courses]
         if data.get("platform"):
             # A readable id can match resources on two platforms; when the
             # request says which one, the tools scope their searches to it.
