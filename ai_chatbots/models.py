@@ -403,7 +403,7 @@ class SupportTicketType(RoutingConfigRow):
                 {
                     "active": (
                         f"At most {TICKET_ROUTING_MAX_OPTIONS} types can be active, "
-                        "the most the model can choose between."
+                        "the most tried with the model."
                     )
                 }
             )
