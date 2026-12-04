@@ -137,10 +137,18 @@ def rated_reply(rating: str, reason: str = "", trace: dict | None = STORED_TRACE
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(("rating", "value"), [("like", 1.0), ("dislike", 0.0)])
-def test_a_rating_is_recorded_on_the_replys_trace(feedback, rating, value):
-    """The rating and its reason become a feedback score on the reply's trace."""
-    rated = rated_reply(rating, reason="Wildly inaccurate")
+@pytest.mark.parametrize(
+    ("rating", "reason", "value", "sent_reason"),
+    [
+        ("like", "Wildly inaccurate", 1.0, "Wildly inaccurate"),
+        ("dislike", "", 0.0, None),
+    ],
+)
+def test_a_rating_is_recorded_on_the_replys_trace(
+    feedback, rating, reason, value, sent_reason
+):
+    """The rating, and its reason if any, become a feedback score on the trace."""
+    rated = rated_reply(rating, reason=reason)
 
     record_rating_feedback(rated.checkpoint.pk)
 
@@ -148,19 +156,9 @@ def test_a_rating_is_recorded_on_the_replys_trace(feedback, rating, value):
         ol_llm.TraceRef(**STORED_TRACE),
         "learner_rating",
         value,
-        reason="Wildly inaccurate",
+        reason=sent_reason,
     )
     feedback.flush.assert_called_once_with()
-
-
-@pytest.mark.django_db
-def test_a_rating_without_a_reason_records_none(feedback):
-    """An empty reason is no reason."""
-    rated = rated_reply("like")
-
-    record_rating_feedback(rated.checkpoint.pk)
-
-    assert feedback.log.call_args.kwargs == {"reason": None}
 
 
 @pytest.mark.django_db
