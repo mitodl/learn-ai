@@ -157,5 +157,6 @@ volumes:
   pgdata:
   # note: these are here instead of docker-compose.apps.yml because `extends` doesn't pull them in
   django_media:
+  azure_cli:
   yarn-cache:
   keycloak-store:

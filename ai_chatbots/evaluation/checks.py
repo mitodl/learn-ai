@@ -134,7 +134,7 @@ def follow_up_offer(case) -> list[str]:
     return ends_with_offer(case.actual_output)
 
 
-# Each check, run on an LLMTestCase
+# Each check, run on an AnswerCase
 CHECKS = {
     "tool_use": lambda case: tool_use(case.metadata or {}),
     "follow_up_offer": follow_up_offer,

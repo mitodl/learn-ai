@@ -5,11 +5,13 @@ from django.contrib.admin.sites import AdminSite
 from django.test import RequestFactory
 
 from ai_chatbots.admin import (
+    LLMModelAdmin,
     SupportTeamAdmin,
     SupportTicketTypeAdmin,
     SupportWidgetTextAdmin,
 )
 from ai_chatbots.models import (
+    LLMModel,
     SupportTeam,
     SupportTicketType,
     SupportWidgetText,
@@ -68,3 +70,35 @@ def test_routing_options_are_never_deleted(
     assert not model_admin.has_delete_permission(superuser_request, obj)
     assert "key" in model_admin.get_readonly_fields(superuser_request, obj)
     assert "key" not in model_admin.get_readonly_fields(superuser_request)
+
+
+def test_llm_model_admin_saves_empty_temperature_and_reasoning_effort(
+    superuser_request,
+):
+    """Leaving temperature and reasoning effort empty saves no override"""
+    request = superuser_request
+    model = LLMModel.objects.create(
+        litellm_id="openai/x-test",
+        provider="openai",
+        name="x-test",
+        temperature=0.5,
+        reasoning_effort="low",
+    )
+    form_class = LLMModelAdmin(LLMModel, AdminSite()).get_form(request, model)
+    form = form_class(
+        instance=model,
+        data={
+            "litellm_id": model.litellm_id,
+            "provider": model.provider,
+            "name": model.name,
+            "enabled": "on",
+            "temperature": "",
+            "reasoning_effort": "",
+        },
+    )
+
+    assert form.is_valid(), form.errors
+    form.save()
+    model.refresh_from_db()
+    assert model.temperature is None
+    assert model.reasoning_effort == ""

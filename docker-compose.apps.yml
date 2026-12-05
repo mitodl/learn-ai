@@ -4,6 +4,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: development
+      args:
+        INSTALL_AZURE_CLI: ${LEARN_AI_INSTALL_AZURE_CLI:-false}
     mem_limit: 1gb
     cpus: 2
     command: ./scripts/run-django-dev.sh
@@ -20,12 +22,16 @@ services:
     volumes:
       - .:/src
       - django_media:/var/media
+      # `az login` state, shared by web and celery
+      - azure_cli:/home/mitodl/.azure
 
   celery:
     build:
       context: .
       dockerfile: Dockerfile
       target: development
+      args:
+        INSTALL_AZURE_CLI: ${LEARN_AI_INSTALL_AZURE_CLI:-false}
     command: >
       /bin/bash -c '
       sleep 3;
@@ -38,6 +44,7 @@ services:
     volumes:
       - .:/src
       - django_media:/var/media
+      - azure_cli:/home/mitodl/.azure
 
   watch:
     working_dir: /src

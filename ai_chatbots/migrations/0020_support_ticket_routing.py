@@ -7,7 +7,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("ai_chatbots", "0017_gpt_6_models"),
+        ("ai_chatbots", "0019_llm_model_temperature_blank"),
     ]
 
     operations = [

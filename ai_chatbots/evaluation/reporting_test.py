@@ -5,13 +5,12 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from deepeval.evaluate.types import EvaluationResult
+from ol_llm.evaluation import MetricOutcome, Threshold
 
 from ai_chatbots.evaluation.base import RunFailures
 from ai_chatbots.evaluation.reporting import (
     DualOutputWrapper,
     EvaluationReporter,
-    SummaryReporter,
 )
 
 
@@ -113,83 +112,50 @@ class TestEvaluationReporter:
     """Test cases for EvaluationReporter."""
 
     @pytest.fixture
-    def mock_evaluation_results(self, mocker):
-        """Create mock evaluation results."""
-        # Create mock test results
-        test_result1 = mocker.Mock()
-        test_result1.metadata = {
-            "bot_name": "recommendation",
-            "model": "gpt-4",
-            "prompt_label": "default",
-            "question": "What courses are available?",
-        }
-        test_result1.name = "recommendation-gpt-4"
+    def score_rows(self):
+        """Rows as the orchestrator records them, one per answer and metric."""
 
-        # Create mock metrics data
-        metric1 = mocker.Mock()
-        metric1.name = "ContextualRelevancy"
-        metric1.score = 0.85
-        metric1.success = True
-        metric1.reason = ""
+        def row(bot, model, prompt, question, metric, score, **kwargs):  # noqa: PLR0913
+            return {
+                "bot": bot,
+                "model": model,
+                "prompt_label": prompt,
+                "question": question,
+                "case_id": f"f.json#{question}",
+                "metric": metric,
+                "score": score,
+                "success": kwargs.get("success", True),
+                "reason": kwargs.get("reason", ""),
+                "error": None,
+                "lower_is_better": False,
+            }
 
-        metric2 = mocker.Mock()
-        metric2.name = "AnswerRelevancy"
-        metric2.score = 0.45
-        metric2.success = False
-        metric2.reason = "Answer was not relevant to the question"
-
-        test_result1.metrics_data = [metric1, metric2]
-
-        # Create second test result
-        test_result2 = mocker.Mock()
-        test_result2.metadata = {
-            "bot_name": "syllabus",
-            "model": "gpt-3.5",
-            "prompt_label": "#1",
-            "question": "Who teaches this course?",
-        }
-        test_result2.name = "syllabus-gpt-3.5"
-
-        metric3 = mocker.Mock()
-        metric3.name = "ContextualRelevancy"
-        metric3.score = 0.75
-        metric3.success = True
-        metric3.reason = ""
-
-        test_result2.metrics_data = [metric3]
-
-        # Create mock evaluation result
-        results = mocker.Mock(spec=EvaluationResult)
-        results.test_results = [test_result1, test_result2]
-
-        return results
+        return [
+            row("recommendation", "gpt-4", "default", "Courses?", "Helpfulness", 0.85),
+            row(
+                "recommendation",
+                "gpt-4",
+                "default",
+                "Courses?",
+                "answer_relevance_metric",
+                0.45,
+                success=False,
+                reason="Answer was not relevant to the question",
+            ),
+            row("syllabus", "gpt-3.5", "#1", "Who teaches?", "Helpfulness", 0.75),
+        ]
 
     def test_reporter_initialization(self, reporter, mock_stdout):
         """Test reporter initialization."""
         assert reporter.stdout == mock_stdout
 
-    def test_create_results_dataframe(self, reporter, mock_evaluation_results):
+    def test_create_results_dataframe(self, reporter, score_rows):
         """Test creation of results DataFrame."""
-        df = reporter.create_results_dataframe(mock_evaluation_results)
+        df = reporter.create_results_dataframe(score_rows)
 
         assert isinstance(df, pd.DataFrame)
-        assert len(df) == 3  # Two test results with 2 and 1 metrics respectively
-
-        # Check column names
-        expected_columns = [
-            "bot",
-            "model",
-            "prompt_label",
-            "test_case",
-            "question",
-            "case_id",
-            "metric",
-            "score",
-            "success",
-            "reason",
-            "error",
-        ]
-        assert list(df.columns) == expected_columns
+        assert len(df) == 3
+        assert list(df.columns) == list(score_rows[0])
 
         # Check some values
         assert "recommendation" in df["bot"].values
@@ -247,15 +213,24 @@ class TestEvaluationReporter:
         assert "gpt-4" in output_text
         assert "gpt-3.5" in output_text
 
-    def test_summary_threshold_ignores_geval_suffix(self, reporter, mock_stdout):
-        """A GEval score is held to its metric's threshold, despite the suffix."""
+    @pytest.mark.parametrize(
+        ("threshold", "status"),
+        [
+            (Threshold(metric="m", minimum=0.7), "FAIL"),
+            (Threshold(metric="m", maximum=0.7), "PASS"),
+        ],
+    )
+    def test_summary_threshold_direction(
+        self, reporter, mock_stdout, threshold, status
+    ):
+        """The summary shows the threshold report's result for the metric."""
         df = pd.DataFrame(
             [
                 {
                     "bot": "tutor",
                     "model": "gpt-4",
                     "prompt_label": "default",
-                    "metric": "TutoringQuality [GEval]",
+                    "metric": "m",
                     "score": 0.6,
                     "success": False,
                     "reason": "",
@@ -263,13 +238,14 @@ class TestEvaluationReporter:
             ]
         )
 
+        outcome = MetricOutcome(threshold=threshold, mean=0.6, scored=1, unscored=0)
+
         reporter.summarize_per_bot_model(
-            df, ["gpt-4"], ["tutor"], {"TutoringQuality": 0.7}
+            df, ["gpt-4"], ["tutor"], {("tutor", "gpt-4", "default"): {"m": outcome}}
         )
 
         output = " ".join(c[0][0] for c in mock_stdout.write.call_args_list)
-        assert "FAIL" in output
-        assert "PASS" not in output
+        assert f"m: 0.600 ✅ {status}" in output or f"m: 0.600 ❌ {status}" in output
 
     def test_model_comparison(self, reporter, mock_stdout):
         """Test model comparison functionality."""
@@ -373,17 +349,17 @@ class TestEvaluationReporter:
         assert "RECOMMENDATION BOT" in output_text
         assert "Test question" in output_text
 
-    def test_generate_report(self, reporter, mock_evaluation_results, mock_stdout):
+    def test_generate_report(self, reporter, score_rows, mock_stdout):
         """Test complete report generation."""
         models = ["gpt-4", "gpt-3.5"]
         bot_names = ["recommendation", "syllabus"]
 
         reporter.generate_report(
-            mock_evaluation_results,
+            score_rows,
             models,
             bot_names,
             evaluation_model="gpt-4o-mini",
-            metric_names=["ContextualRelevancy", "AnswerRelevancy"],
+            metric_names=["Helpfulness", "answer_relevance_metric"],
         )
 
         # Verify report sections were generated
@@ -421,7 +397,11 @@ class TestEvaluationReporter:
             ["recommendation", "syllabus"],
             evaluation_model="gpt-4o-mini",
             metric_names=["Faithfulness", "Hallucination", "AnswerRelevancy"],
-            metric_thresholds={"Faithfulness": 0.7, "Hallucination": 0.8},
+            metric_thresholds={
+                "hallucination_metric": Threshold(
+                    metric="hallucination_metric", maximum=0.3
+                )
+            },
             use_prompts=True,
         )
 
@@ -432,7 +412,7 @@ class TestEvaluationReporter:
         assert "claude-3" in output_text
         assert "gpt-4o-mini" in output_text
         assert "recommendation" in output_text
-        assert "Faithfulness" in output_text
+        assert "hallucination_metric <= 0.30" in output_text
         assert "Prompt sweep: enabled" in output_text
 
     def test_run_manifest_prompts_disabled(self, reporter, mock_stdout):
@@ -529,29 +509,33 @@ class TestEvaluationReporter:
         assert "Metric weights used" in output_text
 
     def test_composite_leaderboard_with_hallucination(self, reporter, mock_stdout):
-        """Test composite leaderboard ranks hallucination like any other metric."""
+        """A lower-is-better metric ranks its lowest mean first."""
         data = [
             {
                 "bot": "recommendation",
                 "model": "gpt-4",
-                "metric": "Hallucination",
+                "metric": "hallucination_metric",
                 "score": 0.9,
+                "lower_is_better": True,
             },
             {
                 "bot": "recommendation",
                 "model": "gpt-3.5",
-                "metric": "Hallucination",
+                "metric": "hallucination_metric",
                 "score": 0.5,
+                "lower_is_better": True,
             },
         ]
         df = pd.DataFrame(data)
 
         reporter.composite_leaderboard(df)
+        reporter.model_comparison(df)
 
         calls = [call[0][0] for call in mock_stdout.write.call_args_list]
-        # 1 is a pass for hallucination, so gpt-4 (0.9) ranks first
-        assert any("1. gpt-4" in c for c in calls)
-        assert any("2. gpt-3.5" in c for c in calls)
+        assert any("1. gpt-3.5 / recommendation: 0.500" in c for c in calls)
+        assert any("2. gpt-4 / recommendation: 0.100" in c for c in calls)
+        # The mean as scored, the lowest first
+        assert any("1. gpt-3.5: 0.500" in c for c in calls)
 
     def test_composite_leaderboard_empty_df(self, reporter, mock_stdout):
         """Test composite leaderboard handles empty DataFrame."""
@@ -563,240 +547,65 @@ class TestEvaluationReporter:
         assert "No data for composite leaderboard" in output_text
 
 
-class TestSummaryReporter:
-    """Test cases for SummaryReporter."""
-
-    @pytest.fixture
-    def summary_reporter(self, mock_stdout):
-        """Create summary reporter for testing."""
-        return SummaryReporter(mock_stdout)
-
-    @pytest.fixture
-    def mock_simple_results(self, mocker):
-        """Create simple mock results for summary testing."""
-        test_result = mocker.Mock()
-        test_result.metadata = {
-            "bot_name": "recommendation",
-            "model": "gpt-4",
-            "prompt_label": "default",
-        }
-
-        metric1 = mocker.Mock()
-        metric1.name = "ContextualRelevancy"
-        metric1.success = True
-
-        metric2 = mocker.Mock()
-        metric2.name = "AnswerRelevancy"
-        metric2.success = False
-
-        test_result.metrics_data = [metric1, metric2]
-
-        results = mocker.Mock(spec=EvaluationResult)
-        results.test_results = [test_result]
-
-        return results
-
-    def test_summary_reporter_initialization(self, summary_reporter, mock_stdout):
-        """Test summary reporter initialization."""
-        assert summary_reporter.stdout == mock_stdout
-
-    def test_create_results_dataframe(self, summary_reporter, mock_simple_results):
-        """Test DataFrame creation for summary."""
-        df = summary_reporter.create_results_dataframe(mock_simple_results)
-
-        assert isinstance(df, pd.DataFrame)
-        assert len(df) == 2  # Two metrics
-
-        expected_columns = ["bot", "model", "metric", "success"]
-        assert list(df.columns) == expected_columns
-
-    def test_generate_summary(self, summary_reporter, mock_simple_results, mock_stdout):
-        """Test summary generation."""
-        summary_reporter.generate_summary(mock_simple_results)
-
-        # Verify summary was generated
-        assert mock_stdout.write.call_count > 0
-
-        calls = [call[0][0] for call in mock_stdout.write.call_args_list]
-        output_text = " ".join(calls)
-
-        assert "EVALUATION SUMMARY" in output_text
-        assert "Total Tests:" in output_text
-        assert "Passed:" in output_text
-        assert "Failed:" in output_text
-        assert "Pass Rate:" in output_text
-
-    def test_generate_summary_empty_results(
-        self, summary_reporter, mock_stdout, mocker
-    ):
-        """Test summary generation with empty results."""
-        empty_results = mocker.Mock(spec=EvaluationResult)
-        empty_results.test_results = []
-
-        summary_reporter.generate_summary(empty_results)
-
-        # Should handle empty results gracefully
-        assert mock_stdout.write.call_count > 0
-
-        calls = [call[0][0] for call in mock_stdout.write.call_args_list]
-        output_text = " ".join(calls)
-        assert "No test results to summarize" in output_text
-
-    def test_generate_summary_calculations(self, summary_reporter, mock_stdout, mocker):
-        """Test summary calculations are correct."""
-        # Create results with known pass/fail counts
-        test_results = []
-
-        # Create 3 test results with 2 metrics each (6 total metrics)
-        for i in range(3):
-            test_result = mocker.Mock()
-            test_result.metadata = {
-                "bot_name": f"bot{i}",
-                "model": "gpt-4",
-                "prompt_label": "default",
-            }
-
-            # First metric passes, second fails
-            metric1 = mocker.Mock()
-            metric1.name = "Metric1"
-            metric1.success = True
-
-            metric2 = mocker.Mock()
-            metric2.name = "Metric2"
-            metric2.success = False
-
-            test_result.metrics_data = [metric1, metric2]
-            test_results.append(test_result)
-
-        results = mocker.Mock(spec=EvaluationResult)
-        results.test_results = test_results
-
-        summary_reporter.generate_summary(results)
-
-        calls = [call[0][0] for call in mock_stdout.write.call_args_list]
-        output_text = " ".join(calls)
-
-        # Should be 6 total tests, 3 passed, 3 failed, 50% pass rate
-        assert "Total Tests: 6" in output_text
-        assert "Passed: 3" in output_text
-        assert "Failed: 3" in output_text
-        assert "Pass Rate: 50.0%" in output_text
-
-
-class TestReportingIntegration:
-    """Integration tests for reporting functionality."""
-
-    def test_end_to_end_reporting(self, mocker):
-        """Test end-to-end reporting workflow."""
-        mock_stdout = mocker.Mock()
-        reporter = EvaluationReporter(mock_stdout)
-
-        # Create comprehensive test data
-        test_result = mocker.Mock()
-        test_result.metadata = {
-            "bot_name": "recommendation",
-            "model": "gpt-4",
-            "prompt_label": "default",
-            "question": "What courses are available?",
-        }
-        test_result.name = "recommendation-gpt-4"
-
-        metric = mocker.Mock()
-        metric.name = "ContextualRelevancy"
-        metric.score = 0.85
-        metric.success = True
-        metric.reason = ""
-
-        test_result.metrics_data = [metric]
-
-        results = mocker.Mock(spec=EvaluationResult)
-        results.test_results = [test_result]
-
-        # Generate full report
-        reporter.generate_report(results, ["gpt-4"], ["recommendation"])
-
-        # Verify all sections were included
-        assert mock_stdout.write.call_count > 0
-
-        calls = [call[0][0] for call in mock_stdout.write.call_args_list]
-        output_text = " ".join(calls)
-
-        # Check all major sections are present
-        required_sections = [
-            "RAG EVALUATION REPORT",
-            "RUN CONFIGURATION",
-            "SUMMARY BY BOT, MODEL, PROMPT",
-            "MODEL COMPARISON",
-            "PROMPT COMPARISON",
-            "OVERALL PERFORMANCE",
-            "COMPOSITE LEADERBOARD",
-            "DETAILED RESULTS",
-        ]
-
-        for section in required_sections:
-            assert section in output_text
-
-    def test_both_reporters_together(self, mocker, mock_stdout):
-        """Test using both evaluation and summary reporters."""
-
-        evaluation_reporter = EvaluationReporter(mock_stdout)
-        summary_reporter = SummaryReporter(mock_stdout)
-
-        # Create test data
-        results = mocker.Mock(spec=EvaluationResult)
-        results.test_results = []
-
-        # Use both reporters
-        summary_reporter.generate_summary(results)
-        evaluation_reporter.generate_report(results, [], [])
-
-        # Both should work without conflicts
-        assert mock_stdout.write.call_count > 0
-
-
-def _metric(mocker, name, score, *, success=True, error=None):
-    metric = mocker.Mock(score=score, success=success, reason="", error=error)
-    metric.name = name
-    return metric
-
-
-def _result(mocker, model, metrics):
-    result = mocker.Mock()
-    result.metadata = {
-        "bot_name": "syllabus",
+def _row(model, metric, score, *, error=None, question="How is this graded?"):
+    return {
+        "bot": "syllabus",
         "model": model,
         "prompt_label": "default",
+        "question": question,
+        "case_id": "f#1",
+        "metric": metric,
+        "score": score,
+        "success": error is None,
+        "reason": "",
+        "error": error,
+        "lower_is_better": False,
     }
-    result.name = f"syllabus-{model}"
-    result.metrics_data = metrics
-    return result
+
+
+def _not_applicable_row(model, metric, question="What should I study?"):
+    return _row(model, metric, None, question=question) | {
+        "success": False,
+        "reason": "nothing was retrieved",
+        "not_applicable": True,
+    }
 
 
 def _output(stdout):
     return "\n".join(str(c.args[0]) for c in stdout.write.call_args_list)
 
 
-def test_judge_error_is_not_a_score(reporter, mock_stdout, mocker):
+def test_end_to_end_reporting(reporter, mock_stdout):
+    """Every section of the report is written."""
+    reporter.generate_report(
+        [_row("gpt-4", "Helpfulness", 0.85)], ["gpt-4"], ["syllabus"]
+    )
+
+    output = _output(mock_stdout)
+    for section in (
+        "RAG EVALUATION REPORT",
+        "RUN CONFIGURATION",
+        "SUMMARY BY BOT, MODEL, PROMPT",
+        "MODEL COMPARISON",
+        "PROMPT COMPARISON",
+        "OVERALL PERFORMANCE",
+        "COMPOSITE LEADERBOARD",
+        "DETAILED RESULTS",
+    ):
+        assert section in output
+
+
+def test_judge_error_is_not_a_score(reporter, mock_stdout):
     """A judge error is left out of scores; nothing judged shows "not judged"."""
-    results = mocker.Mock(spec=EvaluationResult)
-    results.test_results = [
-        _result(
-            mocker,
-            "model-a",
-            [
-                _metric(mocker, "Correctness", None, success=False, error="timed out"),
-                _metric(mocker, "Helpfulness", 0.8),
-            ],
-        ),
-        _result(
-            mocker,
-            "model-b",
-            [_metric(mocker, "Correctness", 0.9), _metric(mocker, "Helpfulness", 0.6)],
-        ),
+    rows = [
+        _row("model-a", "Correctness", None, error="timed out"),
+        _row("model-a", "Helpfulness", 0.8),
+        _row("model-b", "Correctness", 0.9),
+        _row("model-b", "Helpfulness", 0.6),
     ]
 
     reporter.generate_report(
-        results, ["model-a", "model-b"], ["syllabus"], use_prompts=False
+        rows, ["model-a", "model-b"], ["syllabus"], use_prompts=False
     )
 
     output = _output(mock_stdout)
@@ -809,8 +618,40 @@ def test_judge_error_is_not_a_score(reporter, mock_stdout, mocker):
     assert "model-a / syllabus: 0.800" in output
 
 
+def test_not_applicable_is_neither_a_score_nor_an_error(reporter, mock_stdout):
+    """A score that doesn't apply is counted apart, and shown as such."""
+    rows = [
+        _row("model-a", "ContextRelevance", 0.8),
+        _not_applicable_row("model-a", "ContextRelevance"),
+        _not_applicable_row("model-a", "Helpfulness"),
+    ]
+
+    threshold = Threshold(metric="ContextRelevance", minimum=0.5)
+    outcome = MetricOutcome(
+        threshold=threshold, mean=0.8, scored=1, unscored=0, not_applicable=1
+    )
+
+    reporter.generate_report(
+        rows,
+        ["model-a"],
+        ["syllabus"],
+        use_prompts=False,
+        threshold_outcomes={
+            ("syllabus", "model-a", "default"): {"ContextRelevance": outcome}
+        },
+    )
+
+    output = _output(mock_stdout)
+    assert "1/1 judged metric checks passed, 2 not applicable)" in output
+    assert "judge errors" not in output
+    assert "ContextRelevance: 0.800 ✅ PASS (1 not applicable)" in output
+    assert "Helpfulness: not applicable" in output
+    assert "⏭️ ContextRelevance: not applicable: nothing was retrieved" in output
+    assert "model-a / syllabus: 0.800" in output
+
+
 @pytest.mark.parametrize("failed", [True, False])
-def test_failures_section_and_banner(reporter, mock_stdout, mocker, failed):
+def test_failures_section_and_banner(reporter, mock_stdout, failed):
     """Every failure is listed and the run marked incomplete; a clean run isn't."""
     failures = RunFailures()
     if failed:
@@ -823,11 +664,9 @@ def test_failures_section_and_banner(reporter, mock_stdout, mocker, failed):
             prompt_label="default",
             detail="search_content_files",
         )
-    results = mocker.Mock(spec=EvaluationResult)
-    results.test_results = []
 
     reporter.generate_report(
-        results, ["model-a"], ["syllabus"], use_prompts=False, failures=failures
+        [], ["model-a"], ["syllabus"], use_prompts=False, failures=failures
     )
 
     output = _output(mock_stdout)
