@@ -55,6 +55,7 @@ def decision_setting(request, settings):
     """Each decision model setting, checked with the other one unset."""
     for name in DECISION_MODEL_SETTINGS:
         setattr(settings, name, "")
+    settings.OL_LLM_AZURE_DECISION_ENDPOINT = "https://decision.example.com/"
     return request.param
 
 
@@ -88,3 +89,13 @@ def test_uncataloged_decision_model_is_a_warning(settings, decision_setting):
     setattr(settings, decision_setting, "azure-decision:Decison-1.1")
 
     assert [error.id for error in check_decision_model(None)] == ["ai_chatbots.W001"]
+
+
+def test_azure_decision_model_without_an_endpoint_is_an_error(
+    settings, decision_setting
+):
+    """ol-llm would refuse it on every call, and the ticket or reply falls back."""
+    setattr(settings, decision_setting, "azure-decision:Decision-1.1")
+    settings.OL_LLM_AZURE_DECISION_ENDPOINT = ""
+
+    assert [error.id for error in check_decision_model(None)] == ["ai_chatbots.E003"]

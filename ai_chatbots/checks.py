@@ -57,6 +57,18 @@ def check_decision_model(app_configs, **kwargs):  # noqa: ARG001
         model = getattr(settings, name)
         if not model:
             continue
+        if (
+            model.startswith("azure-decision:")
+            and not settings.OL_LLM_AZURE_DECISION_ENDPOINT
+        ):
+            # The catalog accepts the id; ol-llm only refuses it on the first call.
+            errors.append(
+                Error(
+                    f"{name}={model!r} needs OL_LLM_AZURE_DECISION_ENDPOINT",
+                    id="ai_chatbots.E003",
+                )
+            )
+            continue
         try:
             entry = load_catalog().buildable(model, kind="decision")
         except ValueError as error:
