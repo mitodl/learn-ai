@@ -13,6 +13,7 @@ import calendar
 import datetime
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal, NamedTuple, Union
 
 import ol_llm
@@ -27,6 +28,9 @@ from ai_chatbots.models import SupportTicketType
 log = logging.getLogger(__name__)
 
 UNCLASSIFIED_TAG = "tim_unclassified"
+# Its own threads: a timeout stops waiting but not a stuck read, and on the
+# shared default pool stuck reads would starve Zendesk's DNS lookups.
+_READS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ticket-routing")
 # Shorter fragments of a name ("Al", "Li") would redact ordinary words.
 MIN_NAME_PART_LENGTH = 3
 # Names that are also calendar words ("May", "June", "Jan") stay, or "due May 5"
@@ -121,18 +125,17 @@ def load_ticket_types() -> dict[str, SupportTicketType] | None:
     return None
 
 
-_PHONE = re.compile(r"(?<!\d)\+?\d[\d\s().-]{7,}\d")
-# A date the phone pattern also matches, with or without a time after it.
-_DATE = re.compile(r"\d{1,4}[./-]\d{1,2}[./-]\d{1,4}(?!\d)")
-# More digit groups straight after a date-like start make it a phone number
-# (06.12.34.56.78), unless they are a second date, as in a range.
-_RUNS_ON = re.compile(r"[./-]\d")
-_LONG_NUMBER = re.compile(r"\b\d{6,}\b")
+_PHONE = re.compile(r"(?<!\d)\+?\d[\d\s().\-/\u2013]{7,}\d")
+# Dates and times the phone pattern would otherwise swallow, as in
+# "23:59 2026-12-05". One separator throughout a date.
+_DATE = re.compile(r"(?<!\d)\d{1,4}([./ -])\d{1,2}\1\d{1,4}(?!\d)")
+_TIME = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)")
+_LONG_NUMBER = re.compile(r"(?<!\d)\d{6,}(?!\d)")
 
 
-def _is_calendar_date(text: str) -> bool:
+def _is_calendar_date(date: re.Match) -> bool:
     """Say whether the parts make a real date as y-m-d, d-m-y or m-d-y."""
-    first, middle, last = re.split(r"[./-]", text)
+    first, middle, last = date[0].split(date[1])
     for year, month, day in (
         (first, middle, last),
         (last, middle, first),
@@ -151,32 +154,65 @@ def _is_calendar_date(text: str) -> bool:
     return False
 
 
-def _date_at(text: str, pos: int = 0) -> re.Match | None:
-    """Return a real date at pos, so a phone like 0120-12-3456 isn't one."""
-    found = _DATE.match(text, pos)
-    return found if found and _is_calendar_date(found[0]) else None
+def _kept_spans(text: str) -> list[tuple[int, int]]:
+    """Return where the times and real dates are, which phone redaction skips."""
+    times = [found.span() for found in _TIME.finditer(text)]
+    dates = [found for found in _DATE.finditer(text) if _is_calendar_date(found)]
+    covered = {
+        i for start, end in times + [d.span() for d in dates] for i in range(start, end)
+    }
+
+    def runs_on(sep: str, sep_at: int, digit_at: int) -> bool:
+        # A date that carries on with its own separator into more digits is part
+        # of a phone number (06.12.34.56.78), unless those are a time or a date.
+        return (
+            0 <= digit_at < len(text)
+            and text[sep_at] == sep
+            and text[digit_at].isdigit()
+            and digit_at not in covered
+        )
+
+    kept = times + [
+        date.span()
+        for date in dates
+        if not runs_on(date[1], date.end(), date.end() + 1)
+        and not (
+            date.start() > 1 and runs_on(date[1], date.start() - 1, date.start() - 2)
+        )
+    ]
+    return sorted(kept)
 
 
 def _phone(match: re.Match) -> str:
-    text = match[0]
-    date = _date_at(text)
-    rest = text[date.end() :] if date else ""
-    if date and (not _RUNS_ON.match(rest) or _date_at(rest, 1)):
-        # Keep the date, but a phone number can run on straight after it.
-        return date[0] + _PHONE.sub(_phone, rest)
-    if sum(c.isdigit() for c in text) < MIN_PHONE_DIGITS:
-        return text
+    if sum(c.isdigit() for c in match[0]) < MIN_PHONE_DIGITS:
+        return match[0]
     return "[phone]"
 
 
+def _redact_phones(text: str) -> str:
+    parts, pos = [], 0
+    for start, end in _kept_spans(text):
+        if start < pos:
+            continue
+        parts += [_PHONE.sub(_phone, text[pos:start]), text[start:end]]
+        pos = end
+    parts.append(_PHONE.sub(_phone, text[pos:]))
+    return "".join(parts)
+
+
 def redact(text: str, *, name: str = "", username: str = "") -> str:
-    """Strip what identifies the learner before text leaves for a model."""
+    """
+    Strip what identifies the learner before text leaves for a model.
+
+    Best effort: patterns miss some ways of writing a phone number or a name.
+    """
     text = EMAIL_IN_MESSAGE.sub("[email]", text)
-    text = _PHONE.sub(_phone, text)
+    text = _redact_phones(text)
     text = _LONG_NUMBER.sub("[number]", text)
     known = {
         value
-        for value in (username, name, *name.split())
+        # Word parts too, so "Lovelace, Ada" and "Mary-Jane" are caught.
+        for value in (username, name, *re.findall(r"\w+", name))
         if len(value) >= MIN_NAME_PART_LENGTH and value.lower() not in CALENDAR_WORDS
     }
     for value in sorted(known, key=len, reverse=True):
@@ -213,7 +249,12 @@ def _runner_up(result, pick: str) -> tuple[str, float]:
 
 
 async def route_ticket(
-    description: str, *, name: str = "", username: str = "", thread_id: str = ""
+    description: str,
+    *,
+    name: str = "",
+    username: str = "",
+    thread_id: str = "",
+    verified: bool = True,
 ) -> Routing:
     """
     Return what routing adds to a ticket: nothing when routing is off.
@@ -222,7 +263,8 @@ async def route_ticket(
     unclassified tag (plus urgency, when the learner is blocked or due), and the
     ticket is filed regardless. Logs one line per ticket, with no learner text;
     thread_id is the ticket's external_id, and names the model call's trace
-    (Opik).
+    (Opik). An unverified requester's ticket is never urgent: anyone can claim
+    a deadline without signing in.
     """
     if not settings.AI_TICKET_CLASSIFIER:
         return Routing(tags=[])
@@ -237,10 +279,8 @@ async def route_ticket(
         )
         # One budget for reading the admin's types and asking the model.
         async with asyncio.timeout(settings.AI_TICKET_CLASSIFIER_TIMEOUT):
-            # Off the shared thread: a stuck read there would also hold up the
-            # cache lookups filing does after this times out.
             types = await database_sync_to_async(
-                load_ticket_types, thread_sensitive=False
+                load_ticket_types, thread_sensitive=False, executor=_READS
             )()
             if types is None:
                 return Routing(tags=[])
@@ -284,7 +324,9 @@ async def route_ticket(
             "Ticket classification failed thread=%s (%s)", thread, type(exc).__name__
         )
         return Routing(tags=[UNCLASSIFIED_TAG])
-    urgent = classification.blocked or classification.due_within_48h
+    blocked = classification.blocked and verified
+    due = classification.due_within_48h and verified
+    urgent = blocked or due
     if unsure:
         # Tells an unsure pick from a failure when tuning the cutoff.
         log.info("Ticket unrouted (unsure) thread=%s %s", thread, picked)
@@ -296,8 +338,8 @@ async def route_ticket(
         tags=[f"tim_type_{row.key}", *([f"tim_team_{team.key}"] if team else [])],
         priority=priority_for(
             low=row.low_priority,
-            blocked=classification.blocked,
-            due_within_48h=classification.due_within_48h,
+            blocked=blocked,
+            due_within_48h=due,
         ),
         group_id=(team.zendesk_group_id or None) if team else None,
         type_value=row.ticket_type_value or None,

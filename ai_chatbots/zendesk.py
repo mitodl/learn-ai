@@ -356,7 +356,11 @@ async def file_support_ticket(  # noqa: PLR0913
         tags.append(device_tag)
 
     routing = await route_ticket(
-        description, name=name, username=username, thread_id=thread_id
+        description,
+        name=name,
+        username=username,
+        thread_id=thread_id,
+        verified=email_verified,
     )
     tags.extend(routing.tags)
     custom_fields = _custom_fields(page_url, name, username, routing)

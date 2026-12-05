@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import threading
 import time
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ import ol_llm
 import pytest
 from channels.db import database_sync_to_async
 
-from ai_chatbots.models import SupportTeam, SupportTicketType
+from ai_chatbots.models import SupportTicketType
 from ai_chatbots.ticket_routing import (
     UNCLASSIFIED_TAG,
     Routing,
@@ -20,33 +21,6 @@ from ai_chatbots.ticket_routing import (
 )
 
 pytestmark = pytest.mark.django_db
-
-DECISION_MODEL = "azure-decision:Decision-1.1"
-
-
-def _config():
-    """Named the Zendesk way: types after Ticket Type options, teams after groups."""
-    mit_learn = SupportTeam(key="mit_learn", label="MIT Learn", zendesk_group_id=123)
-    return {
-        "technical_issue": SupportTicketType(
-            key="technical_issue",
-            meaning="Something on the site or in a course does not work",
-            ticket_type_value="technical_issue",
-            zendesk_type="incident",
-            team=mit_learn,
-        ),
-        "refund": SupportTicketType(
-            key="refund",
-            meaning="Asks for money back, or about a payment or a charge",
-            ticket_type_value="refund",
-            team=mit_learn,
-        ),
-        "learner_feedback": SupportTicketType(
-            key="learner_feedback",
-            meaning="Gives an opinion without asking for help",
-            low_priority=True,
-        ),
-    }
 
 
 def _ticket(kind="technical_issue", *, blocked=False, due=False):
@@ -129,6 +103,61 @@ def test_redact_removes_a_phone_number_that_starts_like_a_date(phone):
     assert redact(f"Call me on {phone} please") == "Call me on [phone] please"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "exam closes 23:59 2026-12-05",
+        "due at 9:00 05.12.2026",
+        "on 04 12 2026 10:00 it closes",
+        "from 10:00 to 12:30 on 2026-12-05",
+    ],
+)
+def test_redact_keeps_a_date_next_to_a_time(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("call 617/555-1234 today", "call [phone] today"),
+        ("call 617\u2013555\u20131234 today", "call [phone] today"),
+        ("tel:617-555-1234", "tel:[phone]"),
+        ("617-555-1234: call me", "[phone]: call me"),
+        ("Phone 1:617-555-1234", "Phone 1:[phone]"),
+        (
+            "closes 23:59 2026-12-05, call 617-555-1234",
+            "closes 23:59 2026-12-05, call [phone]",
+        ),
+    ],
+)
+def test_redact_removes_phone_numbers_written_other_ways(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("passport X12345678", "passport X[number]"),
+        ("id 912345678", "id [number]"),
+    ],
+)
+def test_redact_removes_a_long_number_after_a_letter(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("Lovelace, Ada", "Ada Lovelace here"),
+        ("Mary-Jane Watson", "Mary Jane here, MJ to friends"),
+    ],
+)
+def test_redact_removes_each_part_of_a_punctuated_name(name, text):
+    out = redact(text, name=name)
+    for part in ("Ada", "Lovelace", "Mary", "Jane"):
+        assert part not in out
+
+
 @pytest.mark.parametrize("email", ["jane.o'neil@mit.edu", "pat&sam.lee@mit.edu"])
 def test_redact_removes_the_whole_email(email):
     assert redact(f"Write to {email} today") == "Write to [email] today"
@@ -151,21 +180,6 @@ def test_redact_keeps_a_name_that_is_also_a_month():
 )
 def test_priority_follows_impact_and_deadline(low, blocked, due, expected):
     assert priority_for(low=low, blocked=blocked, due_within_48h=due) == expected
-
-
-@pytest.fixture
-def classifier_on(settings):
-    settings.AI_TICKET_CLASSIFIER = DECISION_MODEL
-    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
-    settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD = 0.6
-
-
-@pytest.fixture
-def configured(mocker):
-    """Stand in for the admin's rows, for tests that aren't about reading them."""
-    config = _config()
-    mocker.patch("ai_chatbots.ticket_routing.load_ticket_types", return_value=config)
-    return config
 
 
 def _classifies_as(mocker, classification, *, probability=0.95, error=None):
@@ -324,13 +338,14 @@ async def test_a_routed_ticket_logs_one_line_without_the_description(mocker, cap
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
-async def test_route_ticket_files_unclassified_when_the_model_is_not_set_up():
+async def test_route_ticket_files_unclassified_when_the_model_is_not_set_up(caplog):
     # No decision endpoint is configured in tests, so ol-llm refuses to build it.
     assert await route_ticket("x") == Routing(tags=[UNCLASSIFIED_TAG])
+    assert "ValueError" in caplog.text
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
-async def test_route_ticket_gives_up_on_a_slow_model(mocker, settings):
+async def test_route_ticket_gives_up_on_a_slow_model(mocker, settings, caplog):
     settings.AI_TICKET_CLASSIFIER_TIMEOUT = 0.01
 
     async def slow(*_args, **_kwargs):
@@ -338,6 +353,36 @@ async def test_route_ticket_gives_up_on_a_slow_model(mocker, settings):
 
     mocker.patch.object(ol_llm, "complete", slow)
     assert await route_ticket("x") == Routing(tags=[UNCLASSIFIED_TAG])
+    # The filing lock's TTL counts on this being the timeout, not another error.
+    assert "TimeoutError" in caplog.text
+
+
+@pytest.mark.usefixtures("classifier_on")
+async def test_the_admin_read_runs_on_its_own_threads(mocker):
+    """A stuck read must not take a thread Zendesk's DNS lookups need."""
+    threads = []
+    mocker.patch(
+        "ai_chatbots.ticket_routing.load_ticket_types",
+        side_effect=lambda: threads.append(threading.current_thread().name),
+    )
+    await route_ticket("x")
+    assert threads[0].startswith("ticket-routing")
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.parametrize(
+    ("kind", "priority"), [("technical_issue", "normal"), ("learner_feedback", "low")]
+)
+async def test_an_unverified_requester_is_never_urgent(mocker, kind, priority):
+    _classifies_as(mocker, _ticket(kind, blocked=True, due=True))
+    routing = await route_ticket("x", verified=False)
+    assert routing.priority == priority
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+async def test_an_unverified_unsure_ticket_is_not_urgent(mocker):
+    _classifies_as(mocker, _ticket(blocked=True), probability=0.5)
+    assert await route_ticket("x", verified=False) == Routing(tags=[UNCLASSIFIED_TAG])
 
 
 @pytest.mark.usefixtures("classifier_on")

@@ -398,3 +398,43 @@ def routing_rows():
         key="bug", label="Bug", meaning="Broken", team=web
     )
     return SimpleNamespace(bug=bug, triage=triage, web=web)
+
+
+def _routing_config():
+    """Named the Zendesk way: types after Ticket Type options, teams after groups."""
+    mit_learn = SupportTeam(key="mit_learn", label="MIT Learn", zendesk_group_id=123)
+    return {
+        "technical_issue": SupportTicketType(
+            key="technical_issue",
+            meaning="Something on the site or in a course does not work",
+            ticket_type_value="technical_issue",
+            zendesk_type="incident",
+            team=mit_learn,
+        ),
+        "refund": SupportTicketType(
+            key="refund",
+            meaning="Asks for money back, or about a payment or a charge",
+            ticket_type_value="refund",
+            team=mit_learn,
+        ),
+        "learner_feedback": SupportTicketType(
+            key="learner_feedback",
+            meaning="Gives an opinion without asking for help",
+            low_priority=True,
+        ),
+    }
+
+
+@pytest.fixture
+def classifier_on(settings):
+    settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
+    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
+    settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD = 0.6
+
+
+@pytest.fixture
+def configured(mocker):
+    """Stand in for the admin's rows, for tests that aren't about reading them."""
+    config = _routing_config()
+    mocker.patch("ai_chatbots.ticket_routing.load_ticket_types", return_value=config)
+    return config
