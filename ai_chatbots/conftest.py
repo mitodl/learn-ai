@@ -123,6 +123,16 @@ async def mock_checkpointer(mocker) -> AsyncDjangoSaver:  # noqa: ARG001
     )
 
 
+def stored_opik_trace(trace_id: str) -> dict:
+    """Return the checkpoint metadata for a learn-ai trace in Opik."""
+    return {
+        "destination": "opik",
+        "trace_id": trace_id,
+        "project": "learn-ai",
+        "content": True,
+    }
+
+
 class MockAsyncIterator:
     """An async iterator for testing purposes."""
 

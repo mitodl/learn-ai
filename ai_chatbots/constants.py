@@ -176,6 +176,19 @@ class ChatResponseScore(ExtendedEnum):
     no_rating = ""
 
 
+# The checkpoint metadata key holding the ol-llm trace of the turn that wrote the
+# checkpoint, as dataclasses.asdict(ol_llm.tracing.TraceRef), so a rating of the
+# reply can be recorded on that trace.
+TRACE_METADATA_KEY = "ol_llm_trace"
+# The Opik feedback score a learner's rating is recorded as, and its value per
+# rating. A cleared rating has none: ol-llm has no way to remove a recorded score.
+RATING_FEEDBACK_NAME = "learner_rating"
+RATING_FEEDBACK_VALUES = {
+    ChatResponseScore.like.value: 1.0,
+    ChatResponseScore.dislike.value: 0.0,
+}
+
+
 @dataclasses.dataclass
 class ChatbotCookie:
     name: str
