@@ -7,6 +7,7 @@ from http.cookies import SimpleCookie
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+import posthog
 from asgiref.sync import sync_to_async
 from channels.exceptions import StopConsumer
 from channels.generic.http import AsyncHttpConsumer
@@ -54,7 +55,7 @@ from ai_chatbots.utils import comment_safe_json
 from main.consumers import BaseThrottledAsyncConsumer
 from main.exceptions import AsyncThrottled
 from main.features import is_enabled as feature_is_enabled
-from main.utils import decode_value, format_seconds
+from main.utils import anonymize_ident, decode_value, format_seconds
 from users.models import User
 
 log = logging.getLogger(__name__)
@@ -536,6 +537,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
                     f" peer {request.META['REMOTE_ADDR']})"
                 )
             log.info(log_msg)
+            self.report_throttled(err.wait)
             await self.start_response(thread_id=None, status=200, cookies=cookies)
             await self.send_chunk(
                 f"You have reached the maximum number of chat requests.\
@@ -547,6 +549,25 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         finally:
             await self.send_chunk("", more_body=False)
             await self.disconnect()
+
+    def report_throttled(self, wait):
+        """Count a throttled request in PostHog, to tune limits (mitodl/hq#13968)."""
+        if not posthog.default_client:
+            return
+        signed_in = isinstance(self.scope.get("user"), User)
+        # No client address over a unix socket.
+        ident = self.get_throttle_ident() or "unknown"
+        posthog.default_client.capture(
+            "chat_throttled",
+            # Anonymous keys are hashed so a raw IP never reaches PostHog.
+            distinct_id=ident if signed_in else anonymize_ident(ident),
+            properties={
+                "throttle_scope": self.throttle_scope,
+                "signed_in": signed_in,
+                "wait_seconds": wait,
+                "$process_person_profile": False,
+            },
+        )
 
     async def disconnect(self):
         """Discard the group when the connection is closed."""

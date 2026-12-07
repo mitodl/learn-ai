@@ -36,6 +36,7 @@ from ai_chatbots.learner_api import forwarded_learner_session, has_learner_sessi
 from ai_chatbots.models import UserChatSession
 from main.exceptions import AsyncThrottled
 from main.factories import UserFactory
+from main.utils import anonymize_ident
 
 pytestmark = pytest.mark.django_db
 
@@ -1933,6 +1934,38 @@ async def test_throttle_log_names_the_bucket_not_the_session_key(  # noqa: PLR09
     assert f"User {expected} throttled" in caplog.text
     chain = "(X-Forwarded-For '203.0.113.5', peer 10.0.0.2)"
     assert (chain in caplog.text) is by_address
+
+
+@pytest.mark.parametrize("posthog_configured", [True, False])
+async def test_throttle_sends_a_posthog_event(
+    mocker, anonymous_consumer_setup, test_session_key, posthog_configured
+):
+    """A throttled request is counted in PostHog, without the raw address."""
+    mocker.patch(
+        "ai_chatbots.consumers.SyllabusBotHttpConsumer.check_throttles",
+        side_effect=AsyncThrottled(30),
+    )
+    mocker.patch("ai_chatbots.consumers.AsyncHttpConsumer.send", new_callable=AsyncMock)
+    mocker.patch("ai_chatbots.consumers.SyllabusBotHttpConsumer.send_chunk")
+    client = mocker.Mock() if posthog_configured else None
+    mocker.patch("ai_chatbots.consumers.posthog.default_client", client)
+    consumer = anonymous_consumer_setup(test_session_key)
+    consumer.scope["client"] = ("203.0.113.5", 54321)
+
+    await consumer.handle('{"message": "hello", "course_id": "MITx+6.00.1x"}')
+
+    if not posthog_configured:
+        return
+    client.capture.assert_called_once_with(
+        "chat_throttled",
+        distinct_id=anonymize_ident("203.0.113.5"),
+        properties={
+            "throttle_scope": "syllabus_bot",
+            "signed_in": False,
+            "wait_seconds": 30,
+            "$process_person_profile": False,
+        },
+    )
 
 
 def test_support_process_extra_state_trusts_only_the_session_email(
