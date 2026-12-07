@@ -22,8 +22,13 @@ from django.conf import settings
 from django.utils import timezone
 from pydantic import BaseModel, Field, create_model
 
-from ai_chatbots.constants import APP_NAME, EMAIL_IN_MESSAGE
+from ai_chatbots.constants import (
+    APP_NAME,
+    EMAIL_IN_MESSAGE,
+    TICKET_ROUTING_FEATURE_FLAG,
+)
 from ai_chatbots.models import SupportTicketType
+from main.features import is_enabled
 
 log = logging.getLogger(__name__)
 
@@ -246,6 +251,14 @@ def _runner_up(result, pick: str) -> tuple[str, float]:
     return key, others[key]
 
 
+def _types_if_enabled() -> dict[str, SupportTicketType] | None:
+    """Return the admin's types, or None while the flag is off."""
+    # The flag can call PostHog, so it shares the read's thread and time budget.
+    if not is_enabled(TICKET_ROUTING_FEATURE_FLAG, default=False):
+        return None
+    return load_ticket_types()
+
+
 async def route_ticket(
     description: str,
     *,
@@ -278,7 +291,7 @@ async def route_ticket(
         # One budget for reading the admin's types and asking the model.
         async with asyncio.timeout(settings.AI_TICKET_CLASSIFIER_TIMEOUT):
             types = await database_sync_to_async(
-                load_ticket_types, thread_sensitive=False, executor=_READS
+                _types_if_enabled, thread_sensitive=False, executor=_READS
             )()
             if types is None:
                 return Routing(tags=[])

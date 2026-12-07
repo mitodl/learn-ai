@@ -210,6 +210,14 @@ async def test_route_ticket_does_nothing_when_off(settings, mocker):
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
+async def test_route_ticket_does_nothing_when_the_flag_is_off(settings, mocker):
+    settings.FEATURES = {}
+    complete = _classifies_as(mocker, _ticket())
+    assert await route_ticket("My video won't play") == Routing(tags=[])
+    complete.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
 async def test_route_ticket_tags_and_prioritises(mocker, settings):
     settings.AI_TICKET_CLASSIFIER_TIMEOUT = 2.5
     complete = _classifies_as(mocker, _ticket("technical_issue", blocked=True))
