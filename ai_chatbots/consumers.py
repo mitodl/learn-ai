@@ -3,6 +3,7 @@ import logging
 import re
 from abc import ABC, abstractmethod
 from contextlib import aclosing
+from functools import cache
 from http.cookies import SimpleCookie
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -59,6 +60,23 @@ from main.utils import anonymize_ident, decode_value, format_seconds
 from users.models import User
 
 log = logging.getLogger(__name__)
+
+
+@cache
+def posthog_events_client():
+    """
+    Return a PostHog client that sends events, or None if PostHog isn't set up.
+
+    Not posthog.default_client: main.features builds that one with send=None
+    for feature flags only, so it drops every captured event.
+    """
+    if settings.POSTHOG_PROJECT_API_KEY and settings.POSTHOG_API_HOST:
+        return posthog.Posthog(
+            settings.POSTHOG_PROJECT_API_KEY,
+            host=settings.POSTHOG_API_HOST,
+            disable_geoip=True,
+        )
+    return None
 
 
 class CrossOriginRequestError(Exception):
@@ -552,12 +570,13 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
 
     def report_throttled(self, wait):
         """Count a throttled request in PostHog, to tune limits (mitodl/hq#13968)."""
-        if not posthog.default_client:
+        client = posthog_events_client()
+        if not client:
             return
         signed_in = isinstance(self.scope.get("user"), User)
         # No client address over a unix socket.
         ident = self.get_throttle_ident() or "unknown"
-        posthog.default_client.capture(
+        client.capture(
             "chat_throttled",
             # Anonymous keys are hashed so a raw IP never reaches PostHog.
             distinct_id=ident if signed_in else anonymize_ident(ident),

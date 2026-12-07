@@ -82,6 +82,12 @@ def mock_check_throttles(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _no_posthog_events(mocker):
+    """Keep throttled-request events from queueing on a real PostHog client."""
+    mocker.patch("ai_chatbots.consumers.posthog_events_client", return_value=None)
+
+
+@pytest.fixture(autouse=True)
 def ai_settings(settings, mocker):
     """Assign default AI settings"""
     utils.sync_http_client = None

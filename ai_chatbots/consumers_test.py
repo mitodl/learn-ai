@@ -1948,7 +1948,7 @@ async def test_throttle_sends_a_posthog_event(
     mocker.patch("ai_chatbots.consumers.AsyncHttpConsumer.send", new_callable=AsyncMock)
     mocker.patch("ai_chatbots.consumers.SyllabusBotHttpConsumer.send_chunk")
     client = mocker.Mock() if posthog_configured else None
-    mocker.patch("ai_chatbots.consumers.posthog.default_client", client)
+    mocker.patch("ai_chatbots.consumers.posthog_events_client", return_value=client)
     consumer = anonymous_consumer_setup(test_session_key)
     consumer.scope["client"] = ("203.0.113.5", 54321)
 
@@ -1966,6 +1966,21 @@ async def test_throttle_sends_a_posthog_event(
             "$process_person_profile": False,
         },
     )
+
+
+@pytest.mark.parametrize("api_key", ["fake_key", ""])
+def test_posthog_events_client_sends(mocker, settings, api_key):
+    """The events client sends what it captures, unlike the feature-flag client."""
+    mocker.stopall()
+    settings.POSTHOG_PROJECT_API_KEY = api_key
+    consumers.posthog_events_client.cache_clear()
+    client = consumers.posthog_events_client()
+    consumers.posthog_events_client.cache_clear()
+    if api_key:
+        assert client.send is True
+        client.shutdown()
+    else:
+        assert client is None
 
 
 def test_support_process_extra_state_trusts_only_the_session_email(
