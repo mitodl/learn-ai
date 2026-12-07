@@ -31,7 +31,7 @@ from main.envs import (
 from main.sentry import init_sentry
 from openapi.settings_spectacular import open_spectacular_settings
 
-VERSION = "2026.12.1.1"
+VERSION = "2026.12.2.1"
 
 log = logging.getLogger()
 
