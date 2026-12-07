@@ -6,6 +6,7 @@ emit a tool call, so this returns a dict rather than tools.py's JSON string.
 """
 
 import logging
+import math
 from http import HTTPStatus
 from uuid import uuid4
 
@@ -19,12 +20,14 @@ from ai_chatbots.constants import (
     ZENDESK_DEVICE_MOBILE_TAG,
     ZENDESK_DEVICE_TABLET_TAG,
     ZENDESK_OAUTH_TOKEN_PATH,
+    ZENDESK_ROUTING_REFUSED_TAG,
     ZENDESK_SUPPORT_INTAKE_TAG,
     ZENDESK_TICKET_PATH,
     ZENDESK_UNVERIFIED_REQUESTER_NOTE,
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
     ZENDESK_UNVERIFIED_SUBJECT,
 )
+from ai_chatbots.ticket_routing import Routing, route_ticket
 from ai_chatbots.utils import get_async_http_client, get_django_cache
 
 log = logging.getLogger(__name__)
@@ -86,7 +89,13 @@ def max_filing_seconds() -> int:
     Longest a file_support_ticket call can run before every request has timed
     out. Read at call time so it tracks a changed REQUESTS_TIMEOUT.
     """
-    return settings.REQUESTS_TIMEOUT * HTTPX_TIMEOUT_PHASES * WORST_PATH_REQUESTS
+    budget = settings.REQUESTS_TIMEOUT * HTTPX_TIMEOUT_PHASES * WORST_PATH_REQUESTS
+    if settings.AI_TICKET_CLASSIFIER:
+        # The classifier, and the re-post without routing fields after Zendesk
+        # refuses them: a token mint (if the cache lost it) plus the POST.
+        budget += math.ceil(settings.AI_TICKET_CLASSIFIER_TIMEOUT)
+        budget += settings.REQUESTS_TIMEOUT * HTTPX_TIMEOUT_PHASES * 2
+    return budget
 
 
 def _outcome_is_unknown(exc: Exception) -> bool:
@@ -175,7 +184,62 @@ async def _post_ticket(
     )
 
 
-def _custom_fields(page_url: str, name: str, username: str) -> list[dict]:
+def _without_routing_fields(ticket_data: dict) -> dict:
+    """Drop the group, Type and Ticket Type option routing set; keep priority."""
+    unrouted = {
+        key: value
+        for key, value in ticket_data.items()
+        if key not in ("group_id", "type")
+    }
+    fields = [
+        field
+        for field in ticket_data.get("custom_fields", [])
+        if field["id"] != settings.AI_ZENDESK_TYPE_FIELD_ID
+    ]
+    unrouted.pop("custom_fields", None)
+    if fields:
+        unrouted["custom_fields"] = fields
+    return unrouted
+
+
+async def _unrouted_if_refused(client, response, ticket_data: dict, thread_id: str):
+    """
+    File the ticket again without its routing fields if Zendesk refused it.
+
+    Zendesk refuses the whole ticket for a group id it doesn't know (a typo in
+    the admin), and may for a Ticket Type option it doesn't have, so it is
+    filed without them rather than not at all. Priority stays: it comes from a
+    fixed list Zendesk always accepts. A new key: the refused request created
+    nothing to de-duplicate.
+    """
+    if response.status_code != HTTPStatus.UNPROCESSABLE_ENTITY:
+        return response
+    unrouted = _without_routing_fields(ticket_data)
+    if unrouted == ticket_data:
+        # Routing set nothing Zendesk could refuse, so a re-post fails the same way.
+        return response
+    try:
+        # Field names only: the values can hold the learner's email.
+        refused = sorted(response.json().get("details", {}))
+    except (ValueError, AttributeError, TypeError):
+        refused = []
+    # The details may name a field routing didn't set; the re-post tells which.
+    log.warning(
+        "Zendesk refused the ticket (422, fields %s); filing it again without "
+        "the routing group and type",
+        refused,
+    )
+    unrouted["tags"] = [*ticket_data["tags"], ZENDESK_ROUTING_REFUSED_TAG]
+    return await _post_ticket(
+        client,
+        unrouted,
+        idempotency_key=f"{thread_id}:unrouted" if thread_id else "",
+    )
+
+
+def _custom_fields(
+    page_url: str, name: str, username: str, routing: Routing
+) -> list[dict]:
     """
     Pair each value with the field id configured for this Zendesk instance.
 
@@ -191,6 +255,7 @@ def _custom_fields(page_url: str, name: str, username: str) -> list[dict]:
             (settings.AI_ZENDESK_URL_FIELD_ID, page_url),
             (settings.AI_ZENDESK_NAME_FIELD_ID, name),
             (settings.AI_ZENDESK_USERNAME_FIELD_ID, username),
+            (settings.AI_ZENDESK_TYPE_FIELD_ID, routing.type_value),
         )
         if field_id and value
     ]
@@ -313,7 +378,15 @@ async def file_support_ticket(  # noqa: PLR0913
     if device_tag:
         tags.append(device_tag)
 
-    custom_fields = _custom_fields(page_url, name, username)
+    routing = await route_ticket(
+        description,
+        name=name,
+        username=username,
+        thread_id=thread_id,
+        verified=email_verified,
+    )
+    tags.extend(routing.tags)
+    custom_fields = _custom_fields(page_url, name, username, routing)
 
     try:
         client = get_async_http_client()
@@ -328,6 +401,7 @@ async def file_support_ticket(  # noqa: PLR0913
         }
         if custom_fields:
             ticket_data["custom_fields"] = custom_fields
+        ticket_data.update(routing.ticket_fields())
         ticket_data.update(_brand_and_form())
         if thread_id:
             # Zendesk de-duplicates on the header; external_id is what lets a
@@ -339,6 +413,7 @@ async def file_support_ticket(  # noqa: PLR0913
             response = await _post_ticket(
                 client, ticket_data, idempotency_key=thread_id, force_refresh=True
             )
+        response = await _unrouted_if_refused(client, response, ticket_data, thread_id)
         response.raise_for_status()
     except Exception as exc:  # noqa: BLE001
         uncertain = _outcome_is_unknown(exc)

@@ -14,6 +14,9 @@ ACCOUNT_TOOLS_FEATURE_FLAG = "bot_account_tools_enabled"
 # to answer at all, so a later tool set inherits it, and so support answering
 # can be turned off without taking AskTIM's account tools with it.
 SUPPORT_ANSWERS_FEATURE_FLAG = "support_bot_answers_enabled"
+# One switch for every ticket, not per learner: anonymous learners have no
+# stable id. Lets routing stop without a redeploy.
+TICKET_ROUTING_FEATURE_FLAG = "support_ticket_routing_enabled"
 # MIT Learn search filters a client can pin for a recommendation thread,
 # e.g. a channel page's topic. The search tool always applies them.
 RECOMMENDATION_SEARCH_FILTERS = (
@@ -101,6 +104,10 @@ ZENDESK_SUPPORT_INTAKE_TAG = "tim_support_intake"
 # from an authenticated session, so support does not read it as confirmed.
 ZENDESK_UNVERIFIED_REQUESTER_TAG = "tim_unverified_requester"
 
+# Zendesk refused the routed ticket (422), so it was filed without its group,
+# Type and Ticket Type option.
+ZENDESK_ROUTING_REFUSED_TAG = "tim_routing_refused"
+
 # The same warning in the body. The name and username fields look no different
 # when a learner typed them than when a session vouched for them, and an agent
 # about to act on the ticket reads the body rather than the tag list.
@@ -121,6 +128,13 @@ ZENDESK_DEVICE_DESKTOP_TAG = "tim_device_desktop"
 # received-request trigger puts the subject straight into an email to an address
 # nobody has proved belongs to whoever typed it.
 ZENDESK_UNVERIFIED_SUBJECT = "Support request from MIT Open Learning"
+
+# An email address anywhere in a message, apostrophes in the name included.
+EMAIL_IN_MESSAGE = re.compile(r"[^@\s,;<>()\[\]]+@[^@\s,;<>()\[\]]+\.[A-Za-z]{2,}")
+
+# The longest meaning a ticket type sends the model. Provisional: the decision
+# model's per-question token limit is unknown.
+TICKET_ROUTING_MAX_MEANING_LENGTH = 200
 
 # Zendesk help center category ids, as listed by the public category endpoint:
 #   curl -sL https://support.learn.mit.edu/api/v2/help_center/categories.json

@@ -3,8 +3,10 @@
 import pytest
 from django.core.exceptions import ValidationError
 
+from ai_chatbots.constants import TICKET_ROUTING_MAX_MEANING_LENGTH
 from ai_chatbots.models import (
     LLMModel,
+    SupportTicketType,
     SupportWidgetText,
     is_plain_label,
     request_label,
@@ -165,6 +167,27 @@ def test_support_widget_text_trims_before_checking_length():
     text = SupportWidgetText(send_label="  " + "x" * 40 + "\ufeff")
     text.full_clean()
     assert text.send_label == "x" * 40
+
+
+@pytest.mark.django_db
+def test_a_meaning_is_capped():
+    row = SupportTicketType(
+        key="bug2", label="Bug", meaning="x" * (TICKET_ROUTING_MAX_MEANING_LENGTH + 1)
+    )
+    with pytest.raises(ValidationError, match="meaning"):
+        row.full_clean()
+
+
+@pytest.mark.parametrize("key", ["Bug", "bad key", "bug-2", "", "bug\n"])
+def test_a_key_must_work_as_a_zendesk_tag(key):
+    with pytest.raises(ValidationError, match="key"):
+        SupportTicketType(key=key, label="Bug", meaning="m").clean_fields()
+
+
+@pytest.mark.django_db
+def test_a_routing_row_is_checked_on_every_save():
+    with pytest.raises(ValidationError, match="key"):
+        SupportTicketType.objects.create(key="Bug Fix", label="Bug", meaning="m")
 
 
 @pytest.mark.django_db
