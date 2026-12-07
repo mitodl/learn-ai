@@ -27,6 +27,7 @@ from ai_chatbots.constants import (
     AI_THREADS_ANONYMOUS_COOKIE_KEY,
     SUPPORT_ANSWERS_FEATURE_FLAG,
 )
+from ai_chatbots.consumers import posthog_events_client as real_events_client
 from ai_chatbots.factories import (
     LLMModelFactory,
     SystemMessageFactory,
@@ -1969,13 +1970,12 @@ async def test_throttle_sends_a_posthog_event(
 
 
 @pytest.mark.parametrize("api_key", ["fake_key", ""])
-def test_posthog_events_client_sends(mocker, settings, api_key):
+def test_posthog_events_client_sends(settings, api_key):
     """The events client sends what it captures, unlike the feature-flag client."""
-    mocker.stopall()
     settings.POSTHOG_PROJECT_API_KEY = api_key
-    consumers.posthog_events_client.cache_clear()
-    client = consumers.posthog_events_client()
-    consumers.posthog_events_client.cache_clear()
+    real_events_client.cache_clear()
+    client = real_events_client()
+    real_events_client.cache_clear()
     if api_key:
         assert client.send is True
         client.shutdown()
