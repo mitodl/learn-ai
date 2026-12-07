@@ -91,8 +91,8 @@ def max_filing_seconds() -> int:
     """
     budget = settings.REQUESTS_TIMEOUT * HTTPX_TIMEOUT_PHASES * WORST_PATH_REQUESTS
     if settings.AI_TICKET_CLASSIFIER:
-        # The classifier, and the re-post without a group after Zendesk refuses
-        # one: a token mint (if the cache lost it) plus the POST.
+        # The classifier, and the re-post without routing fields after Zendesk
+        # refuses them: a token mint (if the cache lost it) plus the POST.
         budget += math.ceil(settings.AI_TICKET_CLASSIFIER_TIMEOUT)
         budget += settings.REQUESTS_TIMEOUT * HTTPX_TIMEOUT_PHASES * 2
     return budget

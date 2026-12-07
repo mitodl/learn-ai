@@ -1336,7 +1336,7 @@ def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
     off = max_filing_seconds()
     settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
     settings.AI_TICKET_CLASSIFIER_TIMEOUT = 4.5
-    # The classifier rounded up, plus a mint and a re-post after a refused group.
+    # The classifier rounded up, plus a mint and a re-post after a 422.
     assert max_filing_seconds() == off + 5 + 2 * 10 * HTTPX_TIMEOUT_PHASES
 
 
