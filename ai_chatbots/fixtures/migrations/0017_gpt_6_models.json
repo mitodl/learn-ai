@@ -15,14 +15,14 @@
   },
   {
     "provider": "azure",
-    "name": "gpt-6-luna",
+    "name": "azure/gpt-6-luna",
     "litellm_id": "azure/gpt-6-luna",
     "enabled": false,
     "reasoning_effort": "none"
   },
   {
     "provider": "azure",
-    "name": "gpt-6-sol",
+    "name": "azure/gpt-6-sol",
     "litellm_id": "azure/gpt-6-sol",
     "enabled": false,
     "reasoning_effort": "none"

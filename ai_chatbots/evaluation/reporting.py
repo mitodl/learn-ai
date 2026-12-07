@@ -5,20 +5,66 @@ from pathlib import Path
 from typing import TextIO
 
 import pandas as pd
-from deepeval.evaluate.types import EvaluationResult
 from django.core.management.base import OutputWrapper
+from ol_llm.evaluation import MetricOutcome, Threshold
 
-from ai_chatbots.evaluation.base import judge_error
-
-# Constants
-DEFAULT_PASS_THRESHOLD = 0.5  # Default threshold for metrics without explicit threshold
 NOT_JUDGED = "not judged"
+NOT_APPLICABLE = "not applicable"
 QUESTION_WIDTH = 70
 
 
+def _flag(value) -> bool:
+    """Read a row's flag, which is missing (NaN) in rows that don't set it."""
+    return bool(value) if pd.notna(value) else False
+
+
+def _not_applicable(df: pd.DataFrame) -> pd.Series:
+    """Which rows are scores that don't apply to their answer."""
+    if "not_applicable" not in df.columns:
+        return pd.Series(data=False, index=df.index)
+    return df["not_applicable"].map(_flag).astype(bool)
+
+
 def _judged(df: pd.DataFrame) -> pd.DataFrame:
-    """Keep only the rows the judge scored."""
-    return df[df["error"].isna()] if "error" in df.columns else df
+    """Keep only the rows the judge scored: no error, and applicable."""
+    judged = df[df["error"].isna()] if "error" in df.columns else df
+    return judged[~_not_applicable(judged)]
+
+
+def _quality(df: pd.DataFrame) -> pd.Series:
+    """Each score as higher-is-better, so metrics can be averaged together."""
+    if "lower_is_better" not in df.columns:
+        return df["score"]
+    return df["score"].where(
+        ~df["lower_is_better"].fillna(value=False), 1 - df["score"]
+    )
+
+
+def _lower_is_better(df: pd.DataFrame, metric: str) -> bool:
+    if "lower_is_better" not in df.columns:
+        return False
+    return bool(df.loc[df["metric"] == metric, "lower_is_better"].any())
+
+
+# Keyed by (bot, model, prompt label), then metric
+ThresholdOutcomes = dict[tuple[str, str, str], dict[str, MetricOutcome]]
+
+
+def _status(outcome: MetricOutcome | None) -> str:
+    """
+    Show the threshold report's result for a metric, or nothing without one.
+
+    An answer whose score failed has no row here, so the rows' mean alone
+    could pass a metric the threshold report failed for its unscored items.
+    """
+    if outcome is None:
+        return ""
+    status = {"pass": "✅ PASS", "fail": "❌ FAIL"}.get(
+        outcome.status, outcome.status.upper()
+    )
+    if outcome.unscored:
+        status += f" ({outcome.unscored} unscored)"
+    return status
 
 
 class DualOutputWrapper:
@@ -79,17 +125,18 @@ class EvaluationReporter:
 
     def generate_report(  # noqa: PLR0913
         self,
-        results: EvaluationResult,
+        score_rows: list[dict],
         models: list[str],
         bot_names: list[str],
         *,
         use_prompts: bool = True,
-        metric_thresholds: dict[str, float] | None = None,
+        metric_thresholds: dict[str, Threshold] | None = None,
         metric_weights: dict[str, float] | None = None,
         evaluation_model: str = "",
         metric_names: list[str] | None = None,
         failures=None,
         answer_records: list[dict] | None = None,
+        threshold_outcomes: ThresholdOutcomes | None = None,
     ) -> None:
         """Generate a comprehensive evaluation report."""
         self.stdout.write("\n" + "=" * 80)
@@ -108,11 +155,11 @@ class EvaluationReporter:
         )
 
         # Create DataFrame for easier analysis
-        df = self.create_results_dataframe(results)
+        df = self.create_results_dataframe(score_rows)
         judged = _judged(df)
 
         # Generate report sections
-        self.summarize_per_bot_model(df, models, bot_names, metric_thresholds)
+        self.summarize_per_bot_model(df, models, bot_names, threshold_outcomes)
         self.model_comparison(df)
         if use_prompts:
             self.prompt_comparison(df)
@@ -176,35 +223,23 @@ class EvaluationReporter:
                 f"failed: {failed or 'no checks'}; no tool call: {no_tool}"
             )
 
-    def create_results_dataframe(self, results: EvaluationResult) -> pd.DataFrame:
-        """Create DataFrame from evaluation results."""
-        data = [
-            {
-                "bot": test_result.metadata["bot_name"],
-                "model": test_result.metadata["model"],
-                "prompt_label": test_result.metadata.get("prompt_label", "default"),
-                "test_case": test_result.name,
-                "question": test_result.metadata.get("question", "N/A"),
-                "case_id": test_result.metadata.get("case_id"),
-                "metric": metric_data.name,
-                "score": None if judge_error(metric_data) else metric_data.score,
-                "success": metric_data.success,
-                "reason": getattr(metric_data, "reason", ""),
-                "error": judge_error(metric_data),
-            }
-            for test_result in results.test_results
-            for metric_data in test_result.metrics_data
-        ]
-        return pd.DataFrame(data)
+    def create_results_dataframe(self, score_rows: list[dict]) -> pd.DataFrame:
+        """Create a DataFrame from the run's scores, one row per answer and metric."""
+        return pd.DataFrame(score_rows)
 
-    def summarize_per_bot_model(  # noqa: C901
+    def summarize_per_bot_model(
         self,
         df: pd.DataFrame,
         models: list[str],
         bot_names: list[str],
-        metric_thresholds: dict[str, float] | None = None,
+        threshold_outcomes: ThresholdOutcomes | None = None,
     ) -> None:
-        """Summarize results per bot, model, and prompt."""
+        """
+        Summarize results per bot, model, and prompt.
+
+        Each metric's PASS or FAIL is the threshold report's, from
+        threshold_outcomes; without it, none is shown.
+        """
         self.stdout.write("\n📊 SUMMARY BY BOT, MODEL, PROMPT")
         self.stdout.write("-" * 50)
 
@@ -235,56 +270,57 @@ class EvaluationReporter:
                         self.stdout.write(f"\n  📱 Model: {model}")
 
                         for prompt in prompts:
-                            all_rows = model_df[model_df["prompt_label"] == prompt]
-                            prompt_df = _judged(all_rows)
-                            passes = int(prompt_df["success"].sum())
-                            total = len(prompt_df)
-                            errors = len(all_rows) - total
-
-                            prompt_msg = (
-                                f"Prompt {prompt}"
-                                if prompt != "default"
-                                else "Default Prompt"
+                            self._summarize_prompt(
+                                model_df[model_df["prompt_label"] == prompt],
+                                prompt,
+                                (threshold_outcomes or {}).get(
+                                    (bot, model, prompt), {}
+                                ),
                             )
-                            error_msg = f", {errors} judge errors" if errors else ""
-                            self.stdout.write(
-                                f"\n    🎯 {prompt_msg} ({passes}/{total} judged "
-                                f"metric checks passed{error_msg})"
-                            )
-
-                            # Group by metric and get mean scores
-                            metric_stats = prompt_df.groupby("metric").agg(
-                                score=("score", "mean")
-                            )
-                            for metric in sorted(
-                                set(all_rows["metric"]) - set(metric_stats.index)
-                            ):
-                                self.stdout.write(f"      • {metric}: {NOT_JUDGED}")
-
-                            for metric, row in metric_stats.iterrows():
-                                score = row["score"]
-
-                                # Determine PASS/FAIL based on threshold
-                                # deepeval: "Correctness [GEval]", "Answer Relevancy"
-                                base_name = metric.split(" [")[0].replace(" ", "")
-                                if metric_thresholds and base_name in metric_thresholds:
-                                    threshold = metric_thresholds[base_name]
-                                    overall_pass = score >= threshold
-                                else:
-                                    # Fallback: use default threshold
-                                    overall_pass = score > DEFAULT_PASS_THRESHOLD
-
-                                status = "✅ PASS" if overall_pass else "❌ FAIL"
-
-                                self.stdout.write(
-                                    f"      • {metric}: {score:.3f} {status}"
-                                )
 
                 if not has_results:
                     self.stdout.write("  No test cases defined for this bot")
             else:
                 self.stdout.write(f"\n🤖 {bot.upper()} BOT:")
                 self.stdout.write("  No test cases defined for this bot")
+
+    def _summarize_prompt(
+        self,
+        all_rows: pd.DataFrame,
+        prompt: str,
+        outcomes: dict[str, MetricOutcome],
+    ) -> None:
+        """Summarize one bot, model and prompt: checks passed, and each metric."""
+        prompt_df = _judged(all_rows)
+        passes = int(prompt_df["success"].sum())
+        total = len(prompt_df)
+        skipped = _not_applicable(all_rows)
+        errors = len(all_rows) - total - int(skipped.sum())
+
+        prompt_msg = f"Prompt {prompt}" if prompt != "default" else "Default Prompt"
+        error_msg = f", {errors} judge errors" if errors else ""
+        if skipped.any():
+            error_msg += f", {int(skipped.sum())} {NOT_APPLICABLE}"
+        self.stdout.write(
+            f"\n    🎯 {prompt_msg} ({passes}/{total} judged "
+            f"metric checks passed{error_msg})"
+        )
+
+        metric_stats = prompt_df.groupby("metric").agg(score=("score", "mean"))
+        skipped_by_metric = all_rows[skipped].groupby("metric").size()
+        rows_by_metric = all_rows.groupby("metric").size()
+        for metric in sorted(set(all_rows["metric"]) - set(metric_stats.index)):
+            only_skipped = skipped_by_metric.get(metric, 0) == rows_by_metric[metric]
+            shown = NOT_APPLICABLE if only_skipped else NOT_JUDGED
+            status = _status(outcomes.get(metric))
+            self.stdout.write(f"      • {metric}: {shown} {status}".rstrip())
+
+        for metric, row in metric_stats.iterrows():
+            score = row["score"]
+            parts = [f"{score:.3f}", _status(outcomes.get(metric))]
+            if count := skipped_by_metric.get(metric, 0):
+                parts.append(f"({count} {NOT_APPLICABLE})")
+            self.stdout.write(f"      • {metric}: {' '.join(p for p in parts if p)}")
 
     def model_comparison(self, df: pd.DataFrame) -> None:
         """Compare models based on their average scores."""
@@ -303,7 +339,9 @@ class EvaluationReporter:
         for metric in model_avg.columns:
             self.stdout.write(f"\n📈 {metric}:")
             metric_scores = model_avg[metric]
-            ranked = metric_scores.dropna().sort_values(ascending=False)
+            ranked = metric_scores.dropna().sort_values(
+                ascending=_lower_is_better(df, metric)
+            )
             for i, (model, score) in enumerate(ranked.items()):
                 self.stdout.write(f"  {i + 1}. {model}: {score:.3f}")
             for model in metric_scores[metric_scores.isna()].index:
@@ -358,6 +396,9 @@ class EvaluationReporter:
 
         # Overall performance by model
         self.stdout.write("\n📱 BY MODEL:")
+        # Scores as higher-is-better, so a lower-is-better metric doesn't count
+        # against a model that does well on it
+        df = df.assign(score=_quality(df))
         overall_avg = df.groupby("model")["score"].mean().sort_values(ascending=False)
 
         for i, (model, avg_score) in enumerate(overall_avg.items()):
@@ -396,7 +437,7 @@ class EvaluationReporter:
         *,
         evaluation_model: str,
         metric_names: list[str],
-        metric_thresholds: dict[str, float] | None = None,
+        metric_thresholds: dict[str, Threshold] | None = None,
         use_prompts: bool = True,
     ) -> None:
         """Display run configuration at the top of the report."""
@@ -412,8 +453,11 @@ class EvaluationReporter:
         if metric_names:
             self.stdout.write(f"  Metrics: {', '.join(metric_names)}")
         if metric_thresholds:
-            threshold_strs = [f"{k}={v}" for k, v in sorted(metric_thresholds.items())]
-            self.stdout.write(f"  Thresholds: {', '.join(threshold_strs)}")
+            threshold_strs = [
+                f"{name} {threshold.describe()}"
+                for name, threshold in sorted(metric_thresholds.items())
+            ]
+            self.stdout.write(f"  Thresholds (advisory): {', '.join(threshold_strs)}")
         self.stdout.write(f"  Prompt sweep: {'enabled' if use_prompts else 'disabled'}")
 
     def composite_leaderboard(
@@ -445,7 +489,12 @@ class EvaluationReporter:
         # Composite score per model+bot: the weighted mean of its per-metric mean
         # scores, with the weights renormalized over the metrics it was judged
         # on, so a metric the judge failed on doesn't count as a zero
-        means = df.groupby(["model", "bot", "metric"])["score"].mean().reset_index()
+        means = (
+            df.assign(score=_quality(df))
+            .groupby(["model", "bot", "metric"])["score"]
+            .mean()
+            .reset_index()
+        )
         means["weight"] = means["metric"].map(norm_weights).fillna(0.0)
         means["weighted"] = means["score"] * means["weight"]
         grouped = means.groupby(["model", "bot"]).agg(
@@ -541,6 +590,12 @@ class EvaluationReporter:
                                             f"error: {error}"
                                         )
                                         continue
+                                    if _flag(row.get("not_applicable")):
+                                        self.stdout.write(
+                                            f"        ⏭️ {row['metric']}: "
+                                            f"{NOT_APPLICABLE}: {row['reason']}"
+                                        )
+                                        continue
                                     status = "✅" if row["success"] else "❌"
                                     self.stdout.write(
                                         f"        {status} {row['metric']}: "
@@ -555,44 +610,3 @@ class EvaluationReporter:
                                         self.stdout.write(
                                             f"           └─ {row['reason']}"
                                         )
-
-
-class SummaryReporter:
-    """Generates summary reports for evaluation results."""
-
-    def __init__(self, stdout: OutputWrapper):
-        self.stdout = stdout
-
-    def generate_summary(self, results: EvaluationResult) -> None:
-        """Generate a brief summary of evaluation results."""
-        df = self.create_results_dataframe(results)
-
-        if df.empty or "success" not in df.columns:
-            self.stdout.write("\n📊 EVALUATION SUMMARY")
-            self.stdout.write("-" * 40)
-            self.stdout.write("No test results to summarize")
-            return
-
-        total_tests = len(df)
-        passed_tests = df["success"].sum()
-        pass_rate = (passed_tests / total_tests) * 100 if total_tests > 0 else 0
-
-        self.stdout.write("\n📊 EVALUATION SUMMARY")
-        self.stdout.write(f"Total Tests: {total_tests}")
-        self.stdout.write(f"Passed: {passed_tests}")
-        self.stdout.write(f"Failed: {total_tests - passed_tests}")
-        self.stdout.write(f"Pass Rate: {pass_rate:.1f}%")
-
-    def create_results_dataframe(self, results: EvaluationResult) -> pd.DataFrame:
-        """Create DataFrame from evaluation results."""
-        data = [
-            {
-                "bot": test_result.metadata["bot_name"],
-                "model": test_result.metadata["model"],
-                "metric": metric_data.name,
-                "success": metric_data.success,
-            }
-            for test_result in results.test_results
-            for metric_data in test_result.metrics_data
-        ]
-        return pd.DataFrame(data)

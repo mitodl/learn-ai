@@ -2,8 +2,17 @@
 
 from math import comb
 
+from ol_llm.evaluation import Threshold
+
+from ai_chatbots.evaluation.metrics import (
+    CORRECTNESS,
+    HALLUCINATION,
+    TUTORING_QUALITY,
+    meets_threshold,
+)
+
 SIGNIFICANCE = 0.05
-JUDGED_SCORES = ("Correctness", "Faithfulness", "TutoringQuality")
+JUDGED_SCORES = (CORRECTNESS, HALLUCINATION, TUTORING_QUALITY)
 # The fewest differing cases that can ever be flagged: 6 worse, none better
 MIN_FLAGGABLE = 6
 BETTER, WORSE, SAME = "better", "worse", "same"
@@ -29,7 +38,7 @@ def _outcome(baseline_failed, candidate_failed) -> str | None:
 
 def measure_outcomes(  # noqa: PLR0913
     records: list[dict],
-    thresholds: dict[str, float],
+    thresholds: dict[str, Threshold],
     winners: dict[str, str | None],
     baseline: str,
     candidate: str,
@@ -51,7 +60,10 @@ def measure_outcomes(  # noqa: PLR0913
         scores = {m: record["scores"].get(m) for m in thresholds}
         return {
             "pairwise": None if winner is None else winner != side,
-            **{m: None if s is None else s < thresholds[m] for m, s in scores.items()},
+            **{
+                m: None if s is None else not meets_threshold(thresholds[m], s)
+                for m, s in scores.items()
+            },
             **{name: bool(record["checks"][name]) for name in sorted(record["checks"])},
         }
 

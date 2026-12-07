@@ -63,11 +63,35 @@ EXPOSE 8001
 ENV PORT=8001
 CMD ["sh", "-c", "exec granian --interface asgi --host 0.0.0.0 --port ${PORT:-8001} main.asgi:application"]
 
+# ─── Azure CLI for the development target ─────────────────────────────────────
+# Lets DefaultAzureCredential reach Azure OpenAI with an `az login` session (see
+# "Azure OpenAI models" in the README). Opt-in because it adds about 700 MB.
+# Built apart from the source so a source edit re-copies it rather than
+# reinstalling it, and as mitodl so it leaves nothing root-owned in the shared
+# uv cache.
+FROM mitodl/ol-python-base:3.14 AS azure-cli
+ARG INSTALL_AZURE_CLI=false
+ARG AZURE_CLI_VERSION=2.94.0
+RUN install -d -o mitodl -g mitodl /opt/azure-cli
+USER mitodl
+RUN --mount=type=cache,target=/opt/uv-cache,uid=1000,gid=1000 \
+    if [ "$INSTALL_AZURE_CLI" = "true" ]; then \
+      UV_TOOL_DIR=/opt/azure-cli/tools UV_TOOL_BIN_DIR=/opt/azure-cli/bin \
+        uv tool install "azure-cli==${AZURE_CLI_VERSION}"; \
+    fi
+
 # ─── Development target ───────────────────────────────────────────────────────
 FROM runtime AS development
 
 RUN --mount=type=cache,target=/opt/uv-cache,uid=1000,gid=1000 \
     uv sync --frozen --no-install-project
+
+COPY --from=azure-cli /opt/azure-cli /opt/azure-cli
+ENV PATH="${PATH}:/opt/azure-cli/bin"
+# So the named volume compose mounts over ~/.azure is owned by mitodl.
+USER root
+RUN install -d -o mitodl -g mitodl /home/mitodl/.azure
+USER mitodl
 
 # ─── Local-dev target (ol-infrastructure local-dev k8s/Tilt stack) ────────────
 # FROM deps-dev, not development: development installs the default groups after

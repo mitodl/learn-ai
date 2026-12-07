@@ -4,6 +4,7 @@ import pytest
 from django.core.exceptions import ValidationError
 
 from ai_chatbots.models import (
+    LLMModel,
     SupportWidgetText,
     is_plain_label,
     request_label,
@@ -164,3 +165,35 @@ def test_support_widget_text_trims_before_checking_length():
     text = SupportWidgetText(send_label="  " + "x" * 40 + "\ufeff")
     text.full_clean()
     assert text.send_label == "x" * 40
+
+
+@pytest.mark.django_db
+def test_0018_names_azure_models_by_litellm_id():
+    """Azure rows with the openai name get their litellm_id; others are left alone"""
+    from importlib import import_module
+
+    from django.apps import apps
+
+    migration = import_module("ai_chatbots.migrations.0018_azure_model_names")
+    rows = {
+        "azure/gpt-6-luna": "gpt-6-luna",
+        "azure/gpt-5.4": "Azure GPT 5.4",
+        "openai/gpt-6-luna": "gpt-6-luna",
+    }
+    # Migrations already add some of these rows
+    for litellm_id, name in rows.items():
+        LLMModel.objects.update_or_create(
+            litellm_id=litellm_id,
+            defaults={"name": name, "provider": litellm_id.split("/")[0]},
+        )
+
+    migration.name_azure_models_by_litellm_id(apps, None)
+
+    names = dict(
+        LLMModel.objects.filter(litellm_id__in=rows).values_list("litellm_id", "name")
+    )
+    assert names == {
+        "azure/gpt-6-luna": "azure/gpt-6-luna",
+        "azure/gpt-5.4": "Azure GPT 5.4",
+        "openai/gpt-6-luna": "gpt-6-luna",
+    }

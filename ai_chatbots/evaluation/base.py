@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import math
 import random
 import traceback
 from abc import ABC, abstractmethod
@@ -13,7 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from deepeval.test_case import LLMTestCase, ToolCall
+from ol_llm.evaluation import JudgeModel, Metric, Threshold
+from open_learning_ai_tutor.prompts import get_system_prompt
+
+from ai_chatbots.prompts import SYSTEM_PROMPT_MAPPING
+from ai_chatbots.utils import get_django_cache
 
 log = logging.getLogger(__name__)
 
@@ -48,23 +51,31 @@ def search_error(content: Any) -> str | None:
     return str(error) if error else None
 
 
-def judge_error(metric_data) -> str | None:
-    """Return why the judge failed to score a deepeval metric, if it failed."""
-    error = getattr(metric_data, "error", None)
-    if isinstance(error, str) and error:
-        return error
-    score = getattr(metric_data, "score", None)
-    if score is None or (isinstance(score, float) and math.isnan(score)):
-        return "no score"
-    return None
-
-
 JUDGE_FAILURES = {
     "judge error",
     "judge returned no score",
-    "deepeval returned no result",
     "pairwise judge error",
 }
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One tool call a bot made."""
+
+    name: str
+    input_parameters: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class AnswerCase:
+    """One bot answer to one case, with what the judge is shown."""
+
+    input: str
+    actual_output: str
+    expected_output: str | None = None
+    retrieval_context: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    tools_called: list[ToolCall] = field(default_factory=list)
 
 
 @dataclass
@@ -86,8 +97,8 @@ class RunFailures:
 
     items: list[Failure] = field(default_factory=list)
 
-    def add(self, bot: str, kind: str, case: LLMTestCase | None = None, **kwargs):
-        """Record one failure, of the given answer (an LLMTestCase) if any."""
+    def add(self, bot: str, kind: str, case: AnswerCase | None = None, **kwargs):
+        """Record one failure, of the given answer if any."""
         if case is not None:
             metadata = case.metadata or {}
             kwargs = {
@@ -167,19 +178,25 @@ class EvaluationConfig:
     """Configuration for evaluation run."""
 
     models: list[str]
-    evaluation_model: str
-    metrics: list[Any]
-    metric_thresholds: dict[str, float]
-    confident_api_key: str | None = None
-    # Applied to every judge call, including --pairwise
-    timeout_seconds: int = 360
-    max_retries: int = 3
-    retry_delay: float = 5.0
-    # Correctness against the reference answer, plus Faithfulness to the
+    # Every judge call goes through ol-llm under the eval-judge use case, which
+    # sets its timeout and retries (OL_LLM_EVAL_JUDGE_* overrides them)
+    judge: JudgeModel
+    metrics: list[Metric]
+    metric_thresholds: dict[str, Threshold]
+    # Which metric set, recorded with each experiment
+    metric_mode: str = "reference_free"
+    # Correctness against the reference answer, plus hallucination against the
     # retrieved material for the bots both sides search the same way
     correctness_only: bool = False
-    # No deepeval metrics at all; only the pairwise judge
+    # Cases without a reference answer are left out
+    require_reference: bool = False
+    # No judged metrics at all; only the pairwise judge
     pairwise_only: bool = False
+
+    @property
+    def evaluation_model(self) -> str:
+        """The judge's model id."""
+        return self.judge.model_name
 
 
 class BaseBotEvaluator(ABC):
@@ -263,6 +280,12 @@ class BaseBotEvaluator(ABC):
                 self.stdout.write(f"Skipped {count} {self.bot_name} cases: {reason}")
         return cases
 
+    def default_prompt(self) -> str:
+        """Return the system prompt the bot uses when a run gives it none."""
+        return get_system_prompt(
+            self.bot_class.PROMPT_TEMPLATE, SYSTEM_PROMPT_MAPPING, get_django_cache
+        )
+
     @abstractmethod
     def validate_test_case(self, test_case: TestCaseSpec) -> bool:
         """Validate that a test case is properly formatted for this bot."""
@@ -279,14 +302,14 @@ class BaseBotEvaluator(ABC):
     ) -> dict[str, Any]:
         """Collect response from the bot for evaluation."""
 
-    def create_llm_test_case(
+    def create_answer_case(
         self,
         test_case: TestCaseSpec,
         response: dict[str, Any],
         model: str,
         prompt_label: str = "default",
-    ) -> LLMTestCase:
-        """Create DeepEval LLMTestCase from bot response."""
+    ) -> AnswerCase:
+        """Create the answer case, with what the judge is shown, from a response."""
         # Extract tool information if available
         tool_results = self.extract_tool_results(response, test_case)
         tool_calls = self.extract_tool_calls(response)
@@ -334,8 +357,7 @@ class BaseBotEvaluator(ABC):
             len(context),
             sum(len(c) for c in context),
         )
-        return LLMTestCase(
-            name=f"{self.bot_name}-{model}-{prompt_label}",
+        return AnswerCase(
             metadata={
                 "bot_name": self.bot_name,
                 "model": model,
@@ -353,9 +375,7 @@ class BaseBotEvaluator(ABC):
             actual_output=response["messages"][-1].content,
             expected_output=test_case.expected_output,
             retrieval_context=context,
-            context=context,
             tools_called=tool_calls,
-            expected_tools=[ToolCall(name=t) for t in (test_case.expected_tools or [])],
         )
 
     def extract_tool_results(
@@ -415,7 +435,7 @@ class BaseBotEvaluator(ABC):
         prompt_label: str = "default",
         max_concurrent: int = 10,
         failures: RunFailures | None = None,
-    ) -> list[LLMTestCase]:
+    ) -> list[AnswerCase]:
         """Evaluate a single model against all test cases with concurrent execution.
 
         Args:
@@ -435,7 +455,7 @@ class BaseBotEvaluator(ABC):
         # Create a semaphore to limit concurrency
         semaphore = asyncio.Semaphore(max_concurrent)
 
-        async def process_test_case(test_case: TestCaseSpec) -> LLMTestCase | None:
+        async def process_test_case(test_case: TestCaseSpec) -> AnswerCase | None:
             """Process a single test case with semaphore limiting."""
             async with semaphore:
                 try:
@@ -461,7 +481,7 @@ class BaseBotEvaluator(ABC):
                         )
 
                     # Add prompt info to test case metadata for better tracking
-                    return self.create_llm_test_case(
+                    return self.create_answer_case(
                         test_case, response, model, prompt_label
                     )
                 except Exception as e:  # noqa: BLE001
@@ -495,10 +515,10 @@ class BaseBotEvaluator(ABC):
         )
 
         # Filter out None results from errors
-        llm_test_cases = [r for r in results if r is not None]
+        answer_cases = [r for r in results if r is not None]
 
         # Report success/failure counts
-        success_count = len(llm_test_cases)
+        success_count = len(answer_cases)
         failure_count = len(valid_test_cases) - success_count
 
         if self.stdout:
@@ -513,4 +533,4 @@ class BaseBotEvaluator(ABC):
                     f"See {self.error_log_file} for details."
                 )
 
-        return llm_test_cases
+        return answer_cases

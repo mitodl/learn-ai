@@ -21,6 +21,8 @@ from ai_chatbots.api import (
     get_resource_facts,
 )
 from ai_chatbots.chatbots import SystemMessage
+from ai_chatbots.conftest import stored_opik_trace
+from ai_chatbots.constants import TRACE_METADATA_KEY
 from ai_chatbots.models import DjangoCheckpoint, TutorBotOutput, UserChatSession
 
 
@@ -234,6 +236,33 @@ async def test_create_tutorbot_output_and_checkpoints_with_previous():
         await sync_to_async(TutorBotOutput.objects.filter(id=output.id).exists)()
         is True
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "trace",
+    [None, stored_opik_trace("t-1")],
+)
+async def test_tutor_checkpoints_name_the_turns_trace(trace):
+    """Each checkpoint of a tutor turn names the turn's trace when it has one."""
+    thread_id = str(uuid4())
+    await sync_to_async(factories.UserChatSessionFactory.create)(thread_id=thread_id)
+    chat_json = {
+        "chat_history": [
+            {"type": "HumanMessage", "content": "Hello", "id": "msg1"},
+            {"type": "AIMessage", "content": "Hi there", "id": "msg2"},
+        ]
+    }
+
+    _, checkpoints = await create_tutorbot_output_and_checkpoints(
+        thread_id, chat_json, "test-module", trace=trace
+    )
+
+    assert len(checkpoints) == 2
+    assert [cp.metadata.get(TRACE_METADATA_KEY) for cp in checkpoints] == [
+        trace,
+        trace,
+    ]
 
 
 def test_should_create_checkpoint():

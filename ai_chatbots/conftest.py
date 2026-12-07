@@ -141,6 +141,16 @@ async def chat_completions_server(
         await runner.cleanup()
 
 
+def stored_opik_trace(trace_id: str) -> dict:
+    """Return the checkpoint metadata for a learn-ai trace in Opik."""
+    return {
+        "destination": "opik",
+        "trace_id": trace_id,
+        "project": "learn-ai",
+        "content": True,
+    }
+
+
 class MockAsyncIterator:
     """An async iterator for testing purposes."""
 
