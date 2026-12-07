@@ -118,10 +118,8 @@ def load_ticket_types() -> dict[str, SupportTicketType] | None:
     }
     if len(types) > 1:
         return types
-    # Expected until CS fills in the admin: it starts empty.
-    log.warning(
-        "Ticket routing needs at least 2 active types in the admin; not routing"
-    )
+    # Expected until CS fills in the admin, and logged on every ticket, so INFO.
+    log.info("Ticket routing needs at least 2 active types in the admin; not routing")
     return None
 
 

@@ -1184,6 +1184,7 @@ def _routed(mocker, group_id=123):
                 priority="urgent",
                 group_id=group_id,
                 type_value="technical_issue",
+                zendesk_type="incident",
             )
         ),
     )
@@ -1208,17 +1209,44 @@ async def test_file_support_ticket_files_unrouted_when_zendesk_refuses_the_route
 
     assert result == {"reference": 8, "stub": False}
     first, second = _ticket_posts(client)
-    assert first.kwargs["json"]["ticket"]["group_id"] == 123
+    sent = first.kwargs["json"]["ticket"]
+    assert (sent["group_id"], sent["type"]) == (123, "incident")
+    assert {"id": 701, "value": "technical_issue"} in sent["custom_fields"]
     retry = second.kwargs["json"]["ticket"]
     assert "group_id" not in retry
+    assert "type" not in retry
+    # The Ticket Type option goes too; the learner's own fields stay.
+    assert [field["id"] for field in retry.get("custom_fields", [])] == [
+        field["id"] for field in sent["custom_fields"] if field["id"] != 701
+    ]
     # Urgency survives: priority comes from a fixed list Zendesk accepts.
     assert retry["priority"] == "urgent"
     assert ZENDESK_ROUTING_REFUSED_TAG in retry["tags"]
-    # The routing tags and the dropdown stay: an unknown option is dropped, not refused.
     assert "tim_type_bug" in retry["tags"]
-    assert {"id": 701, "value": "technical_issue"} in retry["custom_fields"]
     assert retry["external_id"] == "thread-1"
     assert second.kwargs["headers"]["Idempotency-Key"] == "thread-1:unrouted"
+
+
+async def test_file_support_ticket_re_posts_a_refused_type_with_no_team(
+    zendesk_ticket_settings, mocker
+):
+    """A Ticket Type option Zendesk refuses must not stop the ticket either."""
+    client = _mock_zendesk_client(
+        mocker,
+        ticket_responses=[
+            _response(mocker, {}, status_code=422),
+            _response(mocker, {"ticket": {"id": 10}}),
+        ],
+    )
+    _routed(mocker, group_id=None)
+    zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
+
+    result = await file_support_ticket(**_ticket_args())
+
+    assert result == {"reference": 10, "stub": False}
+    retry = _ticket_posts(client)[1].kwargs["json"]["ticket"]
+    assert "type" not in retry
+    assert all(field["id"] != 701 for field in retry.get("custom_fields", []))
 
 
 async def test_file_support_ticket_does_not_retry_a_refused_unrouted_ticket(

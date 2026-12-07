@@ -184,28 +184,51 @@ async def _post_ticket(
     )
 
 
-async def _unrouted_if_refused(
-    client, response, ticket_data: dict, routing: Routing, thread_id: str
-):
+def _without_routing_fields(ticket_data: dict) -> dict:
+    """Drop the group, Type and Ticket Type option routing set; keep priority."""
+    unrouted = {
+        key: value
+        for key, value in ticket_data.items()
+        if key not in ("group_id", "type")
+    }
+    fields = [
+        field
+        for field in ticket_data.get("custom_fields", [])
+        if field["id"] != settings.AI_ZENDESK_TYPE_FIELD_ID
+    ]
+    unrouted.pop("custom_fields", None)
+    if fields:
+        unrouted["custom_fields"] = fields
+    return unrouted
+
+
+async def _unrouted_if_refused(client, response, ticket_data: dict, thread_id: str):
     """
-    File the ticket again without its group if Zendesk refused it.
+    File the ticket again without its routing fields if Zendesk refused it.
 
     Zendesk refuses the whole ticket for a group id it doesn't know (a typo in
-    the admin), so it is filed without one rather than not at all. Priority
-    stays: it comes from a fixed list Zendesk always accepts. A new key: the
-    refused request created nothing to de-duplicate.
+    the admin), and may for a Ticket Type option it doesn't have, so it is
+    filed without them rather than not at all. Priority stays: it comes from a
+    fixed list Zendesk always accepts. A new key: the refused request created
+    nothing to de-duplicate.
     """
-    if response.status_code != HTTPStatus.UNPROCESSABLE_ENTITY or not routing.group_id:
+    if response.status_code != HTTPStatus.UNPROCESSABLE_ENTITY:
+        return response
+    unrouted = _without_routing_fields(ticket_data)
+    if unrouted == ticket_data:
+        # Routing set nothing Zendesk could refuse, so a re-post fails the same way.
         return response
     try:
         # Field names only: the values can hold the learner's email.
         refused = sorted(response.json().get("details", {}))
     except (ValueError, AttributeError, TypeError):
         refused = []
+    # The details may name a field routing didn't set; the re-post tells which.
     log.warning(
-        "Zendesk refused the routed ticket (%s); filing it without a group", refused
+        "Zendesk refused the ticket (422, fields %s); filing it again without "
+        "the routing group and type",
+        refused,
     )
-    unrouted = {key: value for key, value in ticket_data.items() if key != "group_id"}
     unrouted["tags"] = [*ticket_data["tags"], ZENDESK_ROUTING_REFUSED_TAG]
     return await _post_ticket(
         client,
@@ -390,9 +413,7 @@ async def file_support_ticket(  # noqa: PLR0913
             response = await _post_ticket(
                 client, ticket_data, idempotency_key=thread_id, force_refresh=True
             )
-        response = await _unrouted_if_refused(
-            client, response, ticket_data, routing, thread_id
-        )
+        response = await _unrouted_if_refused(client, response, ticket_data, thread_id)
         response.raise_for_status()
     except Exception as exc:  # noqa: BLE001
         uncertain = _outcome_is_unknown(exc)
