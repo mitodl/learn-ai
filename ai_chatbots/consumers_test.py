@@ -27,7 +27,6 @@ from ai_chatbots.constants import (
     AI_THREADS_ANONYMOUS_COOKIE_KEY,
     SUPPORT_ANSWERS_FEATURE_FLAG,
 )
-from ai_chatbots.consumers import posthog_events_client as real_events_client
 from ai_chatbots.factories import (
     LLMModelFactory,
     SystemMessageFactory,
@@ -37,7 +36,6 @@ from ai_chatbots.learner_api import forwarded_learner_session, has_learner_sessi
 from ai_chatbots.models import UserChatSession
 from main.exceptions import AsyncThrottled
 from main.factories import UserFactory
-from main.utils import anonymize_ident
 
 pytestmark = pytest.mark.django_db
 
@@ -1937,50 +1935,27 @@ async def test_throttle_log_names_the_bucket_not_the_session_key(  # noqa: PLR09
     assert (chain in caplog.text) is by_address
 
 
-@pytest.mark.parametrize("posthog_configured", [True, False])
-async def test_throttle_sends_a_posthog_event(
-    mocker, anonymous_consumer_setup, test_session_key, posthog_configured
+@pytest.mark.parametrize("signed_in", [True, False])
+async def test_throttle_is_counted(
+    mocker, anonymous_consumer_setup, test_session_key, async_user, signed_in
 ):
-    """A throttled request is counted in PostHog, without the raw address."""
+    """A throttled request adds one to the counter, by bot and sign-in state."""
     mocker.patch(
         "ai_chatbots.consumers.SyllabusBotHttpConsumer.check_throttles",
         side_effect=AsyncThrottled(30),
     )
     mocker.patch("ai_chatbots.consumers.AsyncHttpConsumer.send", new_callable=AsyncMock)
     mocker.patch("ai_chatbots.consumers.SyllabusBotHttpConsumer.send_chunk")
-    client = mocker.Mock() if posthog_configured else None
-    mocker.patch("ai_chatbots.consumers.posthog_events_client", return_value=client)
+    counter = mocker.patch("ai_chatbots.consumers.throttled_requests")
     consumer = anonymous_consumer_setup(test_session_key)
-    consumer.scope["client"] = ("203.0.113.5", 54321)
+    if signed_in:
+        consumer.scope["user"] = async_user
 
     await consumer.handle('{"message": "hello", "course_id": "MITx+6.00.1x"}')
 
-    if not posthog_configured:
-        return
-    client.capture.assert_called_once_with(
-        "chat_throttled",
-        distinct_id=anonymize_ident("203.0.113.5"),
-        properties={
-            "throttle_scope": "syllabus_bot",
-            "signed_in": False,
-            "wait_seconds": 30,
-            "$process_person_profile": False,
-        },
+    counter.add.assert_called_once_with(
+        1, {"throttle_scope": "syllabus_bot", "signed_in": signed_in}
     )
-
-
-@pytest.mark.parametrize("api_key", ["fake_key", ""])
-def test_posthog_events_client_sends(settings, api_key):
-    """The events client sends what it captures, unlike the feature-flag client."""
-    settings.POSTHOG_PROJECT_API_KEY = api_key
-    real_events_client.cache_clear()
-    client = real_events_client()
-    real_events_client.cache_clear()
-    if api_key:
-        assert client.send is True
-        client.shutdown()
-    else:
-        assert client is None
 
 
 def test_support_process_extra_state_trusts_only_the_session_email(

@@ -3,12 +3,10 @@ import logging
 import re
 from abc import ABC, abstractmethod
 from contextlib import aclosing
-from functools import cache
 from http.cookies import SimpleCookie
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import posthog
 from asgiref.sync import sync_to_async
 from channels.exceptions import StopConsumer
 from channels.generic.http import AsyncHttpConsumer
@@ -20,6 +18,7 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langsmith import trace
+from opentelemetry import metrics
 from rest_framework.exceptions import ValidationError
 from rest_framework.status import HTTP_200_OK
 
@@ -56,27 +55,18 @@ from ai_chatbots.utils import comment_safe_json
 from main.consumers import BaseThrottledAsyncConsumer
 from main.exceptions import AsyncThrottled
 from main.features import is_enabled as feature_is_enabled
-from main.utils import anonymize_ident, decode_value, format_seconds
+from main.utils import decode_value, format_seconds
 from users.models import User
 
 log = logging.getLogger(__name__)
 
-
-@cache
-def posthog_events_client():
-    """
-    Return a PostHog client that sends events, or None if PostHog isn't set up.
-
-    Not posthog.default_client: main.features builds that one with send=None
-    for feature flags only, so it drops every captured event.
-    """
-    if settings.POSTHOG_PROJECT_API_KEY and settings.POSTHOG_API_HOST:
-        return posthog.Posthog(
-            settings.POSTHOG_PROJECT_API_KEY,
-            host=settings.POSTHOG_API_HOST,
-            disable_geoip=True,
-        )
-    return None
+# Exported to Grafana by mitol-django-observability's MeterProvider, so the
+# throttle limits can be tuned from how often they're hit (mitodl/hq#13968).
+throttled_requests = metrics.get_meter(__name__).create_counter(
+    "learn_ai.chat.throttled",
+    unit="{request}",
+    description="Chat requests refused by a consumer throttle",
+)
 
 
 class CrossOriginRequestError(Exception):
@@ -555,7 +545,13 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
                     f" peer {request.META['REMOTE_ADDR']})"
                 )
             log.info(log_msg)
-            self.report_throttled(err.wait)
+            throttled_requests.add(
+                1,
+                {
+                    "throttle_scope": self.throttle_scope,
+                    "signed_in": isinstance(self.scope.get("user"), User),
+                },
+            )
             await self.start_response(thread_id=None, status=200, cookies=cookies)
             await self.send_chunk(
                 f"You have reached the maximum number of chat requests.\
@@ -567,26 +563,6 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         finally:
             await self.send_chunk("", more_body=False)
             await self.disconnect()
-
-    def report_throttled(self, wait):
-        """Count a throttled request in PostHog, to tune limits (mitodl/hq#13968)."""
-        client = posthog_events_client()
-        if not client:
-            return
-        signed_in = isinstance(self.scope.get("user"), User)
-        # No client address over a unix socket.
-        ident = self.get_throttle_ident() or "unknown"
-        client.capture(
-            "chat_throttled",
-            # Anonymous keys are hashed so a raw IP never reaches PostHog.
-            distinct_id=ident if signed_in else anonymize_ident(ident),
-            properties={
-                "throttle_scope": self.throttle_scope,
-                "signed_in": signed_in,
-                "wait_seconds": wait,
-                "$process_person_profile": False,
-            },
-        )
 
     async def disconnect(self):
         """Discard the group when the connection is closed."""
