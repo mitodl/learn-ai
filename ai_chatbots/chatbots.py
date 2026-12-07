@@ -59,7 +59,12 @@ from ai_chatbots.api import (
     get_search_tool_metadata,
     query_tutorbot_output,
 )
-from ai_chatbots.constants import APP_NAME, AZURE_MODEL_PREFIX, TRACE_METADATA_KEY
+from ai_chatbots.constants import (
+    APP_NAME,
+    AZURE_MODEL_PREFIX,
+    EMAIL_IN_MESSAGE,
+    TRACE_METADATA_KEY,
+)
 from ai_chatbots.learner_api import COURSE_KEY_RE
 from ai_chatbots.models import (
     SUPPORT_WIDGET_CANCEL_DEFAULT,
@@ -1298,8 +1303,6 @@ SUPPORT_ASK_PROBLEM = "What's on your mind? Type it here and I'll pass it on."
 SUPPORT_ANSWER_CLOSED = (
     "Glad that helped. If anything else comes up, I'm here, and so is the support team."
 )
-
-EMAIL_IN_MESSAGE = re.compile(r"[^@\s,;<>()\[\]]+@[^@\s,;<>()\[\]]+\.[A-Za-z]{2,}")
 
 SUPPORT_FILING_LOCK_PREFIX = "support_filing:"
 # Covers the session read and write either side of the Zendesk call.

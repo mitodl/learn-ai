@@ -2,7 +2,13 @@
 
 from django.contrib import admin
 
-from ai_chatbots.models import LLMModel, SupportWidgetText, UserChatSession
+from ai_chatbots.models import (
+    LLMModel,
+    SupportTeam,
+    SupportTicketType,
+    SupportWidgetText,
+    UserChatSession,
+)
 
 
 @admin.register(UserChatSession)
@@ -48,3 +54,37 @@ class SupportWidgetTextAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):  # noqa: ARG002
         return False
+
+
+class RoutingOptionAdmin(admin.ModelAdmin):
+    """
+    Keys end up in tags on filed tickets, so a key never changes once saved, and
+    a row is deactivated or left alone rather than deleted.
+    """
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = tuple(super().get_readonly_fields(request, obj))
+        return (*fields, "key") if obj else fields
+
+    def has_delete_permission(self, request, obj=None):  # noqa: ARG002
+        return False
+
+
+@admin.register(SupportTicketType)
+class SupportTicketTypeAdmin(RoutingOptionAdmin):
+    list_display = (
+        "label",
+        "key",
+        "team",
+        "ticket_type_value",
+        "zendesk_type",
+        "low_priority",
+        "active",
+        "order",
+    )
+    list_filter = ("active", "team")
+
+
+@admin.register(SupportTeam)
+class SupportTeamAdmin(RoutingOptionAdmin):
+    list_display = ("label", "key", "zendesk_group_id")
