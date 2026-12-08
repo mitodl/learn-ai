@@ -1311,6 +1311,28 @@ async def test_assign_thread_cookie_passed_thread(
     ) is (is_anon and same_key)
 
 
+async def test_passed_thread_id_cannot_smuggle_another_thread(syllabus_consumer):
+    """
+    A thread id sent in the request can't hold the cookie's separator. The
+    part before it is read back from the cookie as the thread id, so this would
+    sign a cookie for someone else's thread.
+    """
+    victim_thread_id = uuid4().hex
+    await UserChatSession.objects.acreate(
+        thread_id=victim_thread_id,
+        agent=SyllabusBot.__name__,
+        dj_session_key=uuid4().hex,
+    )
+    syllabus_consumer.scope["user"] = AnonymousUser()
+
+    assigned, cookies = await syllabus_consumer.assign_thread_cookies(
+        AnonymousUser(), thread_id=f"{victim_thread_id}|x"
+    )
+
+    assert "|" not in assigned
+    assert parse_thread_cookie(cookies[1].value).thread_id != victim_thread_id
+
+
 async def test_consumer_handle(mocker, mock_http_consumer_send, syllabus_consumer):
     """Test the handle function of the consumer."""
     response = SystemMessageFactory.create().content.split(" ")

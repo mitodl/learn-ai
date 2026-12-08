@@ -259,6 +259,11 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
 
         signed: the thread id came from a cookie learn-ai signed.
         """
+        # The cookie splits thread id from object id at the first "|", so an
+        # id holding one would be signed and then read back as the part before
+        # it: someone else's thread.
+        if "|" in thread_id:
+            return False
         anonymous = not user or user.is_anonymous
         if anonymous and self.signed_cookie_owns_thread and not signed:
             return False
