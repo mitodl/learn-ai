@@ -87,6 +87,8 @@ async def _admin_redirect(headers):
     ("prefix", "expected"),
     [
         (b"/ai", "/ai/admin/login/?next=/ai/admin/"),
+        (b"/ai/", "/ai/admin/login/?next=/ai/admin/"),
+        (b"/", "/admin/login/?next=/admin/"),
         (None, "/admin/login/?next=/admin/"),
         (b"//evil.example", "/admin/login/?next=/admin/"),
         (b"/ai/admin", "/admin/login/?next=/admin/"),

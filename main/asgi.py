@@ -32,16 +32,13 @@ FORWARDED_PREFIX = re.compile(r"/[A-Za-z0-9_-]+")
 def forwarded_prefix(app):
     """Serve Django under the prefix APISIX strips (/ai on MIT Learn's API host).
 
-    APISIX removes /ai before proxying, so without this the admin's links and
-    redirects point at mit-learn. FORCE_SCRIPT_NAME can't be used: learn-ai's own
-    host serves the same app with no prefix.
+    Not FORCE_SCRIPT_NAME: learn-ai's own host serves the same app unprefixed.
     """
 
     async def wrapper(scope, receive, send):
+        header = dict(scope["headers"]).get(b"x-forwarded-prefix", b"")
         # latin-1 decodes any bytes, so a junk header is ignored, not a 500.
-        prefix = (
-            dict(scope["headers"]).get(b"x-forwarded-prefix", b"").decode("latin-1")
-        )
+        prefix = header.decode("latin-1").rstrip("/")
         if FORWARDED_PREFIX.fullmatch(prefix):
             # Django takes root_path off the front of path, so path needs it too.
             scope = {**scope, "root_path": prefix, "path": prefix + scope["path"]}
