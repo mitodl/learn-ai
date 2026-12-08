@@ -1,6 +1,7 @@
-"""Tests for the ASGI entrypoint's OpenTelemetry wiring."""
+"""Tests for the ASGI entrypoint."""
 
 import pytest
+from asgiref.testing import ApplicationCommunicator
 from opentelemetry.instrumentation.asgi import OpenTelemetryMiddleware
 
 from main.asgi import _otel_span_details, application
@@ -53,3 +54,46 @@ def test_method_is_sanitized(method, expected):
     """Cardinality can leak in through the method as easily as the path."""
     name, _ = _otel_span_details({"method": method, "path": "/health/"})
     assert name == expected
+
+
+async def _admin_redirect(headers):
+    """GET /admin/ through the full ASGI app and return the Location header."""
+    communicator = ApplicationCommunicator(
+        application,
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/admin/",
+            "raw_path": b"/admin/",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [(b"host", b"testserver"), *headers],
+            "client": ("127.0.0.1", 1234),
+            "server": ("testserver", 80),
+        },
+    )
+    await communicator.send_input({"type": "http.request", "body": b""})
+    start = await communicator.receive_output(timeout=10)
+    await communicator.receive_output(timeout=10)
+    assert start["status"] == 302
+    return {k.lower(): v for k, v in start["headers"]}[b"location"].decode()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [
+        (b"/ai", "/ai/admin/login/?next=/ai/admin/"),
+        (None, "/admin/login/?next=/admin/"),
+        (b"//evil.example", "/admin/login/?next=/admin/"),
+        (b"/ai/admin", "/admin/login/?next=/admin/"),
+    ],
+)
+async def test_forwarded_prefix_in_admin_redirect(settings, prefix, expected):
+    """Django URLs keep the prefix APISIX strips, and ignore anything but /segment."""
+    settings.SECURE_SSL_REDIRECT = False
+    headers = [(b"x-forwarded-prefix", prefix)] if prefix else []
+    assert await _admin_redirect(headers) == expected
