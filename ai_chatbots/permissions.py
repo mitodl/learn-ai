@@ -6,7 +6,7 @@ from rest_framework.permissions import BasePermission
 
 from ai_chatbots.constants import AI_THREADS_ANONYMOUS_COOKIE_KEY
 from ai_chatbots.models import UserChatSession
-from main.utils import decode_value
+from ai_chatbots.utils import parse_thread_cookie
 
 log = logging.getLogger(__name__)
 
@@ -32,15 +32,13 @@ class IsThreadOwner(BasePermission):
             return chat_session.user == request.user
 
         # For anonymous users, check if thread belongs to anon user via cookie
-        try:
-            cookie_value = decode_value(
-                request.COOKIES.get(
-                    f"{chat_session.agent}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
-                )
-            ).split("|")[0]
-        except (ValueError, AttributeError):
-            msg = f"Invalid cookie value for anon user and {thread_id}."
-            log.warning(msg)
+        cookie_value = request.COOKIES.get(
+            f"{chat_session.agent}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}"
+        )
+        cookie = parse_thread_cookie(cookie_value)
+        if not cookie:
+            if cookie_value:
+                log.warning("Invalid cookie value for anon user and %s.", thread_id)
             return False
         # A thread that belongs to a user is never open to anonymous requests
-        return chat_session.user_id is None and thread_id == cookie_value
+        return chat_session.user_id is None and thread_id == cookie.thread_id

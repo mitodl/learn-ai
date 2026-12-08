@@ -11,6 +11,7 @@ from django.utils.http import urlsafe_base64_encode
 from ai_chatbots.constants import AI_THREADS_ANONYMOUS_COOKIE_KEY
 from ai_chatbots.factories import UserChatSessionFactory
 from ai_chatbots.permissions import IsThreadOwner
+from ai_chatbots.utils import encode_thread_cookie
 
 pytestmark = pytest.mark.django_db
 
@@ -29,10 +30,11 @@ def _has_permission(request, thread_id):
     return IsThreadOwner().has_permission(request, view)
 
 
-def test_is_thread_owner_anon_valid_cookie():
+@pytest.mark.parametrize("sign", [False, True])
+def test_is_thread_owner_anon_valid_cookie(sign):
     """An anonymous user with a cookie matching the thread is allowed"""
     session = UserChatSessionFactory.create(user=None)
-    cookie = urlsafe_base64_encode(force_bytes(f"{session.thread_id}|1000"))
+    cookie = encode_thread_cookie(session.thread_id, "1000", sign=sign)
     request = _anon_request(
         {f"{session.agent}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}": cookie}
     )
@@ -45,11 +47,12 @@ def test_is_thread_owner_anon_missing_cookie():
     assert _has_permission(_anon_request({}), session.thread_id) is False
 
 
-def test_is_thread_owner_anon_malformed_cookie(caplog):
-    """An anonymous user with an undecodable cookie is denied instead of erroring"""
+@pytest.mark.parametrize("cookie_value", ["!!not-base64!!", "abc:def"])
+def test_is_thread_owner_anon_malformed_cookie(caplog, cookie_value):
+    """An anonymous user with an unreadable cookie is denied instead of erroring"""
     session = UserChatSessionFactory.create(user=None)
     request = _anon_request(
-        {f"{session.agent}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}": "!!not-base64!!"}
+        {f"{session.agent}_{AI_THREADS_ANONYMOUS_COOKIE_KEY}": cookie_value}
     )
     assert _has_permission(request, session.thread_id) is False
     assert f"Invalid cookie value for anon user and {session.thread_id}" in caplog.text
