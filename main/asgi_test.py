@@ -90,6 +90,7 @@ async def _admin_redirect(headers):
         (None, "/admin/login/?next=/admin/"),
         (b"//evil.example", "/admin/login/?next=/admin/"),
         (b"/ai/admin", "/admin/login/?next=/admin/"),
+        (b"/\xff", "/admin/login/?next=/admin/"),
     ],
 )
 async def test_forwarded_prefix_in_admin_redirect(settings, prefix, expected):

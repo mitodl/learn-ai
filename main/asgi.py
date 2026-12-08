@@ -38,7 +38,10 @@ def forwarded_prefix(app):
     """
 
     async def wrapper(scope, receive, send):
-        prefix = dict(scope["headers"]).get(b"x-forwarded-prefix", b"").decode()
+        # latin-1 decodes any bytes, so a junk header is ignored, not a 500.
+        prefix = (
+            dict(scope["headers"]).get(b"x-forwarded-prefix", b"").decode("latin-1")
+        )
         if FORWARDED_PREFIX.fullmatch(prefix):
             # Django takes root_path off the front of path, so path needs it too.
             scope = {**scope, "root_path": prefix, "path": prefix + scope["path"]}
