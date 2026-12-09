@@ -596,10 +596,10 @@ async def test_open_is_bounded(mocker, settings, learn_ai_memory, async_user):
     settings.AI_MEMORY_OPEN_TIMEOUT_SECONDS = 0.05
 
     async def hang(*_args, **_kwargs):
-        await asyncio.sleep(10)
+        await asyncio.Event().wait()
 
     mocker.patch.object(learn_ai_memory, "learner", hang)
-    assert await open_notes(async_user) is None
+    assert await asyncio.wait_for(open_notes(async_user), 1) is None
 
 
 async def test_save_lock_settings(mocker, settings, seeded, async_user):
