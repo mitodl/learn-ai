@@ -430,7 +430,6 @@ def _routing_config():
         "learner_feedback": SupportTicketType(
             key="learner_feedback",
             meaning="Gives an opinion without asking for help",
-            low_priority=True,
         ),
     }
 

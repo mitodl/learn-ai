@@ -11,4 +11,8 @@ class Migration(migrations.Migration):
             model_name="supporttickettype",
             name="zendesk_type",
         ),
+        migrations.RemoveField(
+            model_name="supporttickettype",
+            name="low_priority",
+        ),
     ]

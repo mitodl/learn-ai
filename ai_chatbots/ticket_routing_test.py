@@ -16,7 +16,6 @@ from ai_chatbots.ticket_routing import (
     ZENDESK_TYPES,
     Routing,
     load_ticket_types,
-    priority_for,
     redact,
     route_ticket,
 )
@@ -171,20 +170,6 @@ def test_redact_keeps_a_name_that_is_also_a_month():
     assert out == "[name] here, my exam is due May 5."
 
 
-@pytest.mark.parametrize(
-    ("low", "blocked", "due", "expected"),
-    [
-        (False, True, False, "urgent"),
-        (False, False, True, "urgent"),
-        (False, False, False, "normal"),
-        (True, False, False, "low"),
-        (True, True, False, "urgent"),
-    ],
-)
-def test_priority_follows_impact_and_deadline(low, blocked, due, expected):
-    assert priority_for(low=low, blocked=blocked, due_within_48h=due) == expected
-
-
 def _classifies_as(mocker, classification, *, probability=0.95, error=None):
     """
     Answer every classification with one result. A None probability is a
@@ -244,11 +229,11 @@ async def test_route_ticket_tags_and_prioritises(mocker, settings):
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
-async def test_a_type_with_no_team_has_no_group_and_its_own_priority(mocker):
+async def test_a_type_with_no_team_has_no_group(mocker):
     _classifies_as(mocker, _ticket("learner_feedback", zendesk="question"))
     routed = await route_ticket("The new dashboard is lovely")
     assert routed == Routing(
-        tags=["tim_type_learner_feedback"], priority="low", zendesk_type="question"
+        tags=["tim_type_learner_feedback"], priority="normal", zendesk_type="question"
     )
 
 
@@ -395,13 +380,10 @@ async def test_the_admin_read_runs_on_its_own_threads(mocker):
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
-@pytest.mark.parametrize(
-    ("kind", "priority"), [("technical_issue", "normal"), ("learner_feedback", "low")]
-)
-async def test_an_unverified_requester_is_never_urgent(mocker, kind, priority):
-    _classifies_as(mocker, _ticket(kind, blocked=True, due=True))
+async def test_an_unverified_requester_is_never_urgent(mocker):
+    _classifies_as(mocker, _ticket(blocked=True, due=True))
     routing = await route_ticket("x", verified=False)
-    assert routing.priority == priority
+    assert routing.priority == "normal"
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
@@ -481,14 +463,13 @@ async def test_a_ticket_runs_through_a_real_decision_model(  # noqa: PLR0913
 
 
 def _admin_types(routing_rows):
-    """Bug (owned by web, in the dropdown) and other (no team, low)."""
+    """Bug (owned by web, in the dropdown) and other (no team)."""
     routing_rows.bug.ticket_type_value = "technical_issue"
     routing_rows.bug.save()
     SupportTicketType.objects.create(
         key="other",
         label="Other",
         meaning="Anything else",
-        low_priority=True,
         order=1,
     )
 
@@ -511,7 +492,9 @@ def _admin_types(routing_rows):
         ),
         (
             "other",
-            Routing(tags=["tim_type_other"], priority="low", zendesk_type="incident"),
+            Routing(
+                tags=["tim_type_other"], priority="normal", zendesk_type="incident"
+            ),
         ),
     ],
 )

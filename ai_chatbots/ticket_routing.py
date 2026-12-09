@@ -251,13 +251,6 @@ def redact(text: str, *, name: str = "", username: str = "") -> str:
     return text
 
 
-def priority_for(*, low: bool, blocked: bool, due_within_48h: bool) -> str:
-    """Impact and deadline only, never tone."""
-    if blocked or due_within_48h:
-        return "urgent"
-    return "low" if low else "normal"
-
-
 def _probability(result, question: str, pick: str):
     # A chat model sends no probabilities, so this raises for one.
     return result.provider_details["probabilities"][question][pick]
@@ -381,11 +374,8 @@ async def route_ticket(
     team = row.team
     routing = Routing(
         tags=[f"tim_type_{row.key}", *([f"tim_team_{team.key}"] if team else [])],
-        priority=priority_for(
-            low=row.low_priority,
-            blocked=blocked,
-            due_within_48h=due,
-        ),
+        # Impact and deadline only, never tone.
+        priority="urgent" if urgent else "normal",
         group_id=(team.zendesk_group_id or None) if team else None,
         type_value=row.ticket_type_value or None,
         zendesk_type=zendesk_type,

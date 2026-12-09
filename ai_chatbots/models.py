@@ -354,13 +354,6 @@ class SupportTicketType(RoutingConfigRow):
             "technical_issue. Blank leaves the field unset."
         ),
     )
-    low_priority = models.BooleanField(
-        default=False,
-        help_text=(
-            "Filed as low priority unless the learner is blocked or has a deadline "
-            "within 48 hours. For requests that need no fix, such as suggestions."
-        ),
-    )
     team = models.ForeignKey(
         SupportTeam,
         on_delete=models.PROTECT,
