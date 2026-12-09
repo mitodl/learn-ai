@@ -77,7 +77,6 @@ class SupportTicketTypeAdmin(RoutingOptionAdmin):
         "key",
         "team",
         "ticket_type_value",
-        "zendesk_type",
         "low_priority",
         "active",
         "order",

@@ -185,16 +185,11 @@ def test_priority_follows_impact_and_deadline(low, blocked, due, expected):
     assert priority_for(low=low, blocked=blocked, due_within_48h=due) == expected
 
 
-def _classifies_as(
-    mocker, classification, *, probability=0.95, zendesk_probability=None, error=None
-):
+def _classifies_as(mocker, classification, *, probability=0.95, error=None):
     """
     Answer every classification with one result. A None probability is a
-    response that carries no probabilities, as a chat model's does. The Zendesk
-    type's probability defaults to the type's.
+    response that carries no probabilities, as a chat model's does.
     """
-    if zendesk_probability is None:
-        zendesk_probability = probability
     result = SimpleNamespace(
         output=classification,
         provider_details=None
@@ -202,7 +197,7 @@ def _classifies_as(
         else {
             "probabilities": {
                 "type": {classification.type: probability},
-                "zendesk_type": {classification.zendesk_type: zendesk_probability},
+                "zendesk_type": {classification.zendesk_type: probability},
             }
         },
     )
@@ -233,9 +228,7 @@ async def test_route_ticket_does_nothing_when_the_flag_is_off(settings, mocker):
 @pytest.mark.usefixtures("classifier_on", "configured")
 async def test_route_ticket_tags_and_prioritises(mocker, settings):
     settings.AI_TICKET_CLASSIFIER_TIMEOUT = 2.5
-    complete = _classifies_as(
-        mocker, _ticket("technical_issue", zendesk="question", blocked=True)
-    )
+    complete = _classifies_as(mocker, _ticket("technical_issue", blocked=True))
     routed = await route_ticket("My video won't play")
     assert routed == Routing(
         tags=["tim_type_technical_issue", "tim_team_mit_learn"],
@@ -254,25 +247,9 @@ async def test_route_ticket_tags_and_prioritises(mocker, settings):
 async def test_a_type_with_no_team_has_no_group_and_its_own_priority(mocker):
     _classifies_as(mocker, _ticket("learner_feedback", zendesk="question"))
     routed = await route_ticket("The new dashboard is lovely")
-    # The admin leaves its Zendesk type blank, so the model's pick is used.
     assert routed == Routing(
         tags=["tim_type_learner_feedback"], priority="low", zendesk_type="question"
     )
-
-
-@pytest.mark.usefixtures("classifier_on", "configured")
-async def test_an_unsure_zendesk_type_is_left_unset(mocker):
-    _classifies_as(mocker, _ticket("refund", zendesk="task"), zendesk_probability=0.5)
-    routed = await route_ticket("Please refund my order")
-    assert routed.tags == ["tim_type_refund", "tim_team_mit_learn"]
-    assert routed.zendesk_type is None
-
-
-@pytest.mark.usefixtures("classifier_on", "configured")
-async def test_an_unsure_type_keeps_a_sure_zendesk_type(mocker):
-    _classifies_as(mocker, _ticket("refund"), probability=0.5, zendesk_probability=0.95)
-    routed = await route_ticket("x")
-    assert routed == Routing(tags=[UNCLASSIFIED_TAG], zendesk_type="incident")
 
 
 @pytest.mark.usefixtures("classifier_on")
@@ -332,10 +309,15 @@ async def test_route_ticket_files_unclassified_when_it_cannot_tell(
     [(True, False, "urgent"), (False, True, "urgent"), (False, False, None)],
 )
 async def test_an_unsure_type_keeps_the_urgency(mocker, blocked, due, priority):
-    """Blocked and due are asked on their own, so an unsure type doesn't drop them."""
+    """
+    Blocked, due and the Zendesk Type are asked on their own, so an unsure type
+    doesn't drop them.
+    """
     _classifies_as(mocker, _ticket("refund", blocked=blocked, due=due), probability=0.5)
     routed = await route_ticket("x")
-    assert routed == Routing(tags=[UNCLASSIFIED_TAG], priority=priority)
+    assert routed == Routing(
+        tags=[UNCLASSIFIED_TAG], priority=priority, zendesk_type="incident"
+    )
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
@@ -425,7 +407,8 @@ async def test_an_unverified_requester_is_never_urgent(mocker, kind, priority):
 @pytest.mark.usefixtures("classifier_on", "configured")
 async def test_an_unverified_unsure_ticket_is_not_urgent(mocker):
     _classifies_as(mocker, _ticket(blocked=True), probability=0.5)
-    assert await route_ticket("x", verified=False) == Routing(tags=[UNCLASSIFIED_TAG])
+    routed = await route_ticket("x", verified=False)
+    assert routed == Routing(tags=[UNCLASSIFIED_TAG], zendesk_type="incident")
 
 
 @pytest.mark.usefixtures("classifier_on")
@@ -498,7 +481,7 @@ async def test_a_ticket_runs_through_a_real_decision_model(  # noqa: PLR0913
 
 
 def _admin_types(routing_rows):
-    """Bug (owned by web, in the dropdown) and other (no team, low, a question)."""
+    """Bug (owned by web, in the dropdown) and other (no team, low)."""
     routing_rows.bug.ticket_type_value = "technical_issue"
     routing_rows.bug.save()
     SupportTicketType.objects.create(
@@ -506,7 +489,6 @@ def _admin_types(routing_rows):
         label="Other",
         meaning="Anything else",
         low_priority=True,
-        zendesk_type="question",
         order=1,
     )
 
@@ -524,14 +506,12 @@ def _admin_types(routing_rows):
                 priority="normal",
                 group_id=123,
                 type_value="technical_issue",
-                # Bug leaves it blank in the admin, so the model's pick is used.
                 zendesk_type="incident",
             ),
         ),
         (
             "other",
-            # Other's admin-set question overrides the model's incident.
-            Routing(tags=["tim_type_other"], priority="low", zendesk_type="question"),
+            Routing(tags=["tim_type_other"], priority="low", zendesk_type="incident"),
         ),
     ],
 )

@@ -419,7 +419,6 @@ def _routing_config():
             key="technical_issue",
             meaning="Something on the site or in a course does not work",
             ticket_type_value="technical_issue",
-            zendesk_type="incident",
             team=mit_learn,
         ),
         "refund": SupportTicketType(
