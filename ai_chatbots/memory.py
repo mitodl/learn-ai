@@ -326,9 +326,15 @@ async def read_profile(bot: str) -> list[str]:
     if not learner_api.has_learner_session():
         return []
     try:
-        profile = await learner_api.get_profile()
+        # Shorter than the open timeout around it, so a slow profile costs
+        # the profile alone rather than the notes read alongside it.
+        async with asyncio.timeout(settings.AI_MEMORY_PROFILE_TIMEOUT_SECONDS):
+            profile = await learner_api.get_profile()
     except learner_api.LearnerAPIError:
         # learner_api has logged the operation and status.
+        return []
+    except TimeoutError:
+        log.warning("Learner profile read timed out, notes read without it")
         return []
     return profile_lines(bot, profile) if isinstance(profile, dict) else []
 

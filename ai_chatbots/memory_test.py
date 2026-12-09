@@ -233,6 +233,24 @@ async def test_notes_when_the_profile_fails(mocker, learn_profile, seeded, async
     assert "Working nurse" in notes.context
 
 
+async def test_notes_when_the_profile_is_slow(
+    settings, learn_profile, seeded, async_user, caplog
+):
+    """A profile slower than its own timeout keeps the notes, without the profile."""
+    settings.AI_MEMORY_PROFILE_TIMEOUT_SECONDS = 0.05
+    settings.AI_MEMORY_OPEN_TIMEOUT_SECONDS = 0.5
+
+    async def hang():
+        await asyncio.Event().wait()
+
+    learn_profile.side_effect = hang
+    with caplog.at_level(logging.WARNING):
+        notes = await asyncio.wait_for(open_notes(async_user), 1)
+    assert notes.profile == []
+    assert "Working nurse" in notes.context
+    assert "profile read timed out" in caplog.text
+
+
 async def test_profile_only_context(learn_ai_memory, async_user):
     """A learner with a profile and no notes still gets the profile."""
     context = (await open_notes(async_user, bot="syllabus")).context

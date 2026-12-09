@@ -662,6 +662,9 @@ AI_MEMORY_LOCK_SECONDS = get_int("AI_MEMORY_LOCK_SECONDS", 60)
 AI_MEMORY_LOCK_WAIT_SECONDS = get_int("AI_MEMORY_LOCK_WAIT_SECONDS", 10)
 # Bound on the token exchange and read before the reply, which waits on them
 AI_MEMORY_OPEN_TIMEOUT_SECONDS = get_int("AI_MEMORY_OPEN_TIMEOUT_SECONDS", 5)
+# Bound on the MIT Learn profile read inside that open. Past it the turn gets the
+# notes without the profile, instead of losing both to the open timeout.
+AI_MEMORY_PROFILE_TIMEOUT_SECONDS = get_int("AI_MEMORY_PROFILE_TIMEOUT_SECONDS", 2)
 AI_DEFAULT_TEMPERATURE = get_float(name="AI_DEFAULT_TEMPERATURE", default=0.1)
 AI_MAX_MESSAGE_LENGTH = get_int(
     name="AI_MAX_MESSAGE_LENGTH", default=6000
