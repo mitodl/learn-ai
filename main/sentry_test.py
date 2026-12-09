@@ -11,6 +11,7 @@ from sentry_sdk.transport import Transport
 from main.sentry import (
     EVENT_SCRUBBER,
     before_send,
+    init_sentry,
     scrub_pg_detail,
     scrub_pg_details,
 )
@@ -371,3 +372,19 @@ def test_real_sdk_scrubs_the_forwarded_access_token(sentry_transport):
     (event,) = sentry_transport.events
     assert token not in json.dumps(event)
     assert event["request"]["headers"]["user-agent"] == "test"
+
+
+def test_init_sentry_scrubs_with_the_app_scrubber(mocker):
+    """init_sentry hands the SDK the scrubber that drops x-access-token."""
+    init = mocker.patch("main.sentry.sentry_sdk.init")
+    init_sentry(
+        dsn="https://k@o0.ingest.sentry.io/0",
+        environment="test",
+        version="0",
+        log_level=logging.WARNING,
+        traces_sample_rate=0,
+        profiles_sample_rate=0,
+    )
+    kwargs = init.call_args.kwargs
+    assert kwargs["event_scrubber"] is EVENT_SCRUBBER
+    assert kwargs["before_send"] is before_send
