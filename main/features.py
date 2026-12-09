@@ -100,6 +100,8 @@ def is_enabled(
     *,
     default: bool | None = None,
     opt_unique_id: str | None = None,
+    cached: bool = True,
+    strict_default: bool = False,
 ) -> bool:
     """
     Return True if the feature flag is enabled
@@ -113,6 +115,11 @@ def is_enabled(
             more readable user flags as well as more clear troubleshooting. For
             anonymous users, a persistent ID will help with troubleshooting and tracking
             efforts.
+        cached (bool): False skips the cache and asks Posthog, for a check that
+            must see a change to the flag now.
+        strict_default (bool): use default, even False, when neither PostHog nor
+            settings.FEATURES has a value. Otherwise a falsy default falls through
+            to MITOL_FEATURES_DEFAULT, which is true in deployed environments.
 
     Returns:
         bool: True if the feature flag is enabled
@@ -123,7 +130,7 @@ def is_enabled(
     cache_key = generate_cache_key(name, unique_id, person_properties)
     cached_value = durable_cache.get(cache_key)
 
-    if cached_value is not None:
+    if cached and cached_value is not None:
         log.debug("Retrieved %s from the cache", name)
         return cached_value
     else:
@@ -142,11 +149,10 @@ def is_enabled(
 
     durable_cache.set(cache_key, value) if value is not None else None
 
-    return (
-        value
-        if value is not None
-        else settings.FEATURES.get(name, default or settings.MITOL_FEATURES_DEFAULT)
-    )
+    if value is not None:
+        return value
+    fallback = default if strict_default else default or settings.MITOL_FEATURES_DEFAULT
+    return settings.FEATURES.get(name, fallback)
 
 
 def if_feature_enabled(name: str, *, default: bool | None = None):

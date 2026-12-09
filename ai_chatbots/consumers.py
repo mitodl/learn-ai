@@ -14,6 +14,7 @@ from channels.layers import get_channel_layer
 from django.conf import settings
 from django.http.request import split_domain_port, validate_host
 from django.middleware.csrf import _get_new_csrf_string
+from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langsmith import trace
 from opentelemetry import metrics
@@ -39,6 +40,7 @@ from ai_chatbots.constants import (
     ChatbotCookie,
 )
 from ai_chatbots.learner_api import forwarded_learner_session, has_learner_session
+from ai_chatbots.memory import LearnerNotes, open_learner_notes
 from ai_chatbots.models import UserChatSession
 from ai_chatbots.serializers import (
     CanvasTutorChatRequestSerializer,
@@ -53,6 +55,7 @@ from ai_chatbots.utils import (
     comment_safe_json,
     encode_thread_cookie,
     parse_thread_cookie,
+    request_header,
 )
 from main.consumers import BaseThrottledAsyncConsumer
 from main.exceptions import AsyncThrottled
@@ -75,27 +78,15 @@ class CrossOriginRequestError(Exception):
     """A request whose origin is not in the CORS allow-list."""
 
 
-def _header(scope: dict, name: bytes) -> str:
-    """Return a request header from the ASGI scope, or ''."""
-    return next(
-        (
-            value.decode("latin-1")
-            for key, value in (scope.get("headers") or [])
-            if key.lower() == name
-        ),
-        "",
-    )
-
-
 def request_origin(scope: dict) -> str:
     """
     Return the origin the request came from, falling back to Referer the way
     CsrfViewMiddleware does for browsers that send one but no Origin.
     """
-    origin = _header(scope, b"origin")
+    origin = request_header(scope, b"origin")
     if origin:
         return origin
-    parts = urlsplit(_header(scope, b"referer"))
+    parts = urlsplit(request_header(scope, b"referer"))
     return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
 
 
@@ -111,7 +102,7 @@ def _request_scheme(scope: dict) -> str:
     if proxy_header:
         meta_name, secure_value = proxy_header
         name = meta_name.removeprefix("HTTP_").replace("_", "-").lower()
-        forwarded = _header(scope, name.encode("latin-1"))
+        forwarded = request_header(scope, name.encode("latin-1"))
         if forwarded:
             first, _, _ = forwarded.partition(",")
             return "https" if first.strip() == secure_value else "http"
@@ -123,8 +114,12 @@ def request_host_origin(scope: dict) -> str:
     Return the scheme://host the request was sent to, or '' if the Host header
     is missing or not one this site answers to.
     """
-    host = _header(scope, b"x-forwarded-host") if settings.USE_X_FORWARDED_HOST else ""
-    host = host or _header(scope, b"host")
+    host = (
+        request_header(scope, b"x-forwarded-host")
+        if settings.USE_X_FORWARDED_HOST
+        else ""
+    )
+    host = host or request_header(scope, b"host")
     domain, _ = split_domain_port(host)
     # ALLOWED_HOSTS is what stops a forged Host header nominating itself as the
     # origin. get_host() rejects the same way, and the caller falls back to the
@@ -169,11 +164,23 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
     account_tools_allowed = False
     # One session key for every request to this consumer, for callers that send none
     shared_session_key = None
+    # The bot's USE_CASE_NAME when it reads the learner's shared memory; None for
+    # a bot that doesn't. Only set it behind the gateway's login, which is what
+    # forwards the learner's session token.
+    memory_bot: str | None = None
+    learner_notes: LearnerNotes | None = None
+    # (message, reply) once a reply has streamed, for the learner's notes
+    memory_turn: tuple[str, str] | None = None
 
     @abstractmethod
     def create_chatbot(self, serializer):
         """Return a bot instance"""
         raise NotImplementedError
+
+    @property
+    def learner_context(self) -> str:
+        """The learner's notes for the bot's system prompt, or ""."""
+        return self.learner_notes.context if self.learner_notes else ""
 
     def account_tools_enabled(self, flag: str) -> bool:
         """
@@ -513,6 +520,13 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             checkpointer = await self.create_checkpointer(
                 thread_id, message_text, serializer
             )
+            if self.memory_bot:
+                self.learner_notes = await open_learner_notes(
+                    self.scope,
+                    bot=self.memory_bot,
+                    user_id=self.user_id,
+                    thread_id=thread_id,
+                )
             self.bot = await sync_to_async(self.create_chatbot)(
                 serializer, checkpointer
             )
@@ -542,6 +556,8 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
                         await self.send_chunk(chunk)
                         output.append(chunk)
                 langsmith_trace.end(outputs={"output": "".join(output)})
+            if self.bot.answered:
+                self.memory_turn = (message_text, "".join(output))
         except CrossOriginRequestError as err:
             log.warning("Rejected chat request from origin %s", err)
             await self.start_response(status=403)
@@ -594,7 +610,40 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             await self.send_error_response(500, err)
         finally:
             await self.send_chunk("", more_body=False)
+            await self.remember_turn()
             await self.disconnect()
+
+    async def remember_turn(self):
+        """
+        Revise the learner's notes from the turn just answered. The reply has
+        already been sent, so the learner doesn't wait on this.
+        """
+        if not (self.learner_notes and self.learner_notes.writes and self.memory_turn):
+            return
+        message, reply = self.memory_turn
+        try:
+            history = await self.earlier_messages()
+        except Exception as exc:  # noqa: BLE001 - the reply has already been sent
+            log.warning("Thread history unavailable for memory: %s", type(exc).__name__)
+            return
+        await self.learner_notes.remember(message, reply, history)
+
+    async def earlier_messages(self) -> list[str]:
+        """Return the learner's earlier messages in this thread, oldest first."""
+        if self.bot.agent is None:
+            return []
+        state = await self.bot.agent.aget_state(
+            {"configurable": {"thread_id": self.bot.thread_id}}
+        )
+        texts = [
+            message.content
+            for message in state.values.get("messages", [])
+            if isinstance(message, HumanMessage)
+            and isinstance(message.content, str)
+            and message.content
+        ]
+        # The last one is this turn's message.
+        return texts[:-1][-settings.AI_MEMORY_HISTORY_MESSAGES :]
 
     async def disconnect(self):
         """Discard the group when the connection is closed."""
@@ -638,6 +687,7 @@ class RecommendationBotHttpConsumer(BaseBotHttpConsumer):
     ROOM_NAME = ResourceRecommendationBot.__name__
     throttle_scope = "recommendation_bot"
     bot_class = ResourceRecommendationBot
+    memory_bot = ResourceRecommendationBot.USE_CASE_NAME
 
     def process_extra_state(self, data: dict) -> dict:
         """Process extra state parameters if any"""
@@ -664,6 +714,7 @@ class RecommendationBotHttpConsumer(BaseBotHttpConsumer):
             instructions=instructions,
             model=model,
             thread_id=self.thread_id,
+            learner_context=self.learner_context,
         )
 
 
@@ -678,6 +729,7 @@ class SearchSummaryBotHttpConsumer(RecommendationBotHttpConsumer):
     ROOM_NAME = SearchSummaryBot.__name__
     throttle_scope = "search_summary_bot"
     bot_class = SearchSummaryBot
+    memory_bot = None
 
 
 class SyllabusBotHttpConsumer(BaseBotHttpConsumer):
@@ -690,6 +742,7 @@ class SyllabusBotHttpConsumer(BaseBotHttpConsumer):
     throttle_scope = "syllabus_bot"
     bot_class = SyllabusBot
     account_tools_allowed = True
+    memory_bot = SyllabusBot.USE_CASE_NAME
 
     def create_chatbot(
         self,
@@ -709,6 +762,7 @@ class SyllabusBotHttpConsumer(BaseBotHttpConsumer):
             instructions=instructions,
             model=model,
             thread_id=self.thread_id,
+            learner_context=self.learner_context,
             enable_related_courses=enable_related_courses,
             enable_account_tools=self.account_tools_enabled(ACCOUNT_TOOLS_FEATURE_FLAG),
             course_id=serializer.validated_data.get("course_id"),
@@ -771,6 +825,7 @@ class CanvasSyllabusBotHttpConsumer(SyllabusBotHttpConsumer):
     bot_class = CanvasSyllabusBot
     # Canvas requests don't come from a learner's MIT Learn session
     account_tools_allowed = False
+    memory_bot = None
 
     def process_extra_state(self, data: dict) -> dict:
         """Process extra state parameters if any"""
@@ -814,6 +869,7 @@ class TutorBotHttpConsumer(BaseBotHttpConsumer):
     serializer_class = TutorChatRequestSerializer
     ROOM_NAME = TutorBot.__name__
     throttle_scope = "tutor_bot"
+    memory_bot = TutorBot.USE_CASE_NAME
 
     def create_chatbot(
         self,
@@ -834,6 +890,7 @@ class TutorBotHttpConsumer(BaseBotHttpConsumer):
             thread_id=self.thread_id,
             block_siblings=block_siblings,
             edx_module_id=edx_module_id,
+            learner_context=self.learner_context,
         )
 
     def prepare_response(
@@ -951,6 +1008,7 @@ class VideoGPTBotHttpConsumer(BaseBotHttpConsumer):
     serializer_class = VideoGPTRequestSerializer
     ROOM_NAME = VideoGPTBot.__name__
     throttle_scope = "video_gpt_bot"
+    memory_bot = VideoGPTBot.USE_CASE_NAME
 
     def create_chatbot(
         self,
@@ -969,6 +1027,7 @@ class VideoGPTBotHttpConsumer(BaseBotHttpConsumer):
             instructions=instructions,
             model=model,
             thread_id=self.thread_id,
+            learner_context=self.learner_context,
         )
 
     def process_extra_state(self, data: dict) -> dict:
@@ -1034,7 +1093,7 @@ class SupportBotHttpConsumer(BaseBotHttpConsumer):
             # Read off the request header rather than the chat payload, so the
             # body has no say in it. The header is still whatever the caller
             # sent, so the device is claimed, not proven.
-            user_agent=_header(self.scope, b"user-agent"),
+            user_agent=request_header(self.scope, b"user-agent"),
         )
 
     def process_extra_state(self, data: dict) -> dict:
