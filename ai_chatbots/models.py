@@ -355,7 +355,7 @@ class SupportTicketType(RoutingConfigRow):
         ),
     )
     ZENDESK_TYPE_CHOICES = [
-        ("", "Leave unset"),
+        ("", "Let the model pick"),
         ("question", "Question"),
         ("incident", "Incident"),
         ("problem", "Problem"),
@@ -365,7 +365,10 @@ class SupportTicketType(RoutingConfigRow):
         max_length=10,
         choices=ZENDESK_TYPE_CHOICES,
         blank=True,
-        help_text="Zendesk's built-in Type field for these tickets.",
+        help_text=(
+            "Zendesk's built-in Type field for these tickets. Set, it overrides "
+            "the model's pick of question, incident or task."
+        ),
     )
     low_priority = models.BooleanField(
         default=False,

@@ -1351,7 +1351,7 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
     words = "Ada Lovelace here, ada@example.edu: the week 3 video just spins."
 
     with fake_decision_model(
-        choices={"type": "technical_issue"},
+        choices={"type": "technical_issue", "zendesk_type": "incident"},
         yes={"blocked": 0.95, "due_within_48h": 0.1},
     ) as sent:
         result = await file_support_ticket(
@@ -1367,6 +1367,7 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
     assert {"tim_type_technical_issue", "tim_team_mit_learn"} <= set(ticket["tags"])
     assert ticket["priority"] == "urgent"
+    assert ticket["type"] == "incident"
     # Support reads the learner's own words; only the model's copy is redacted.
     assert words in ticket["comment"]["body"]
     assert [body["state"] for body in sent] == [

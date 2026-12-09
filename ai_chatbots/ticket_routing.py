@@ -89,6 +89,23 @@ DUE_QUESTION = (
     "Does the learner mention a deadline or an exam that is today, tonight, "
     "tomorrow or within two days?"
 )
+ZENDESK_TYPE_QUESTION = "What does the learner need from the support team?"
+# Zendesk's built-in Type. No "problem": in Zendesk that is an issue agents open to
+# link many learners' incidents to, which one learner's request can't be.
+ZENDESK_TYPES = {
+    "question": (
+        "Information or how something works, with nothing broken and nothing for "
+        "staff to change"
+    ),
+    "incident": (
+        "Something is broken or not working for them, such as a page, video, "
+        "sign-in, payment or certificate"
+    ),
+    "task": (
+        "Staff to do something for them, such as a refund, an enrollment or "
+        "deadline change, or correcting a record"
+    ),
+}
 STATE_DOC = (
     "A learner's support request, with names, emails, phone numbers and long "
     "numbers removed."
@@ -110,6 +127,10 @@ def _classification_model(types: dict[str, str]) -> type[BaseModel]:
         "TicketClassification",
         __doc__=STATE_DOC,
         type=(_pick_one(types), Field(description=TYPE_QUESTION)),
+        zendesk_type=(
+            _pick_one(ZENDESK_TYPES),
+            Field(description=ZENDESK_TYPE_QUESTION),
+        ),
         blocked=(bool, Field(description=BLOCKED_QUESTION)),
         due_within_48h=(bool, Field(description=DUE_QUESTION)),
     )
@@ -271,7 +292,8 @@ async def route_ticket(
     Return what routing adds to a ticket: nothing when routing is off.
 
     Never raises: a slow, failing or unsure classifier yields only the
-    unclassified tag (plus urgency, when the learner is blocked or due), and the
+    unclassified tag (plus urgency, when the learner is blocked or due, and the
+    Zendesk Type, when the model is sure of it), and the
     ticket is filed regardless. Logs one line per ticket, with no learner text;
     thread_id is the ticket's external_id, and names the model call's trace
     (Opik). An unverified requester's ticket is never urgent: anyone can claim
@@ -323,9 +345,17 @@ async def route_ticket(
         probability = _probability(result, "type", classification.type)
         runner_up, runner_up_p = _runner_up(result, classification.type)
         unsure = probability < settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
+        zendesk_p = _probability(result, "zendesk_type", classification.zendesk_type)
+        # Its own question, so an unsure type can still set it, and the other way.
+        zendesk_type = (
+            classification.zendesk_type
+            if zendesk_p >= settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
+            else None
+        )
         picked = (
             f"type={classification.type} p={probability:.2f} "
             f"runner_up={runner_up} p={runner_up_p:.2f} "
+            f"zendesk_type={classification.zendesk_type} p={zendesk_p:.2f} "
             f"blocked={'yes' if classification.blocked else 'no'} "
             f"due={'yes' if classification.due_within_48h else 'no'}"
         )
@@ -342,7 +372,11 @@ async def route_ticket(
         # Tells an unsure pick from a failure when tuning the cutoff.
         log.info("Ticket unrouted (unsure) thread=%s %s", thread, picked)
         # Blocked and due are asked on their own, so an unsure type keeps them.
-        return Routing(tags=[UNCLASSIFIED_TAG], priority="urgent" if urgent else None)
+        return Routing(
+            tags=[UNCLASSIFIED_TAG],
+            priority="urgent" if urgent else None,
+            zendesk_type=zendesk_type,
+        )
     row = types[classification.type]
     team = row.team
     routing = Routing(
@@ -354,7 +388,8 @@ async def route_ticket(
         ),
         group_id=(team.zendesk_group_id or None) if team else None,
         type_value=row.ticket_type_value or None,
-        zendesk_type=row.zendesk_type or None,
+        # An admin-set Type overrides the model's.
+        zendesk_type=row.zendesk_type or zendesk_type,
     )
     log.info(
         "Ticket routed thread=%s %s team=%s priority=%s",
