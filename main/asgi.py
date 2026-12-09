@@ -3,6 +3,7 @@ ASGI Config file
 """
 
 import os
+import re
 
 import django
 from channels.routing import ProtocolTypeRouter, URLRouter
@@ -22,6 +23,28 @@ django.setup()
 import ai_chatbots.routing  # noqa: E402
 
 django_asgi_app = get_asgi_application()
+
+# One path segment only: on learn-ai's own host the client can send this header
+# itself, and "//evil.example" would point Django's links at another host.
+FORWARDED_PREFIX = re.compile(r"/[A-Za-z0-9_-]+")
+
+
+def forwarded_prefix(app):
+    """Serve Django under the prefix APISIX strips (/ai on MIT Learn's API host).
+
+    Not FORCE_SCRIPT_NAME: learn-ai's own host serves the same app unprefixed.
+    """
+
+    async def wrapper(scope, receive, send):
+        header = dict(scope["headers"]).get(b"x-forwarded-prefix", b"")
+        # latin-1 decodes any bytes, so a junk header is ignored, not a 500.
+        prefix = header.decode("latin-1").rstrip("/")
+        if FORWARDED_PREFIX.fullmatch(prefix):
+            # Django takes root_path off the front of path, so path needs it too.
+            scope = {**scope, "root_path": prefix, "path": prefix + scope["path"]}
+        return await app(scope, receive, send)
+
+    return wrapper
 
 
 def _otel_span_details(scope: dict) -> tuple[str, dict]:
@@ -59,7 +82,7 @@ application = ProtocolTypeRouter(
             URLRouter(
                 [
                     *ai_chatbots.routing.http_patterns,
-                    re_path(r"", django_asgi_app),
+                    re_path(r"", forwarded_prefix(django_asgi_app)),
                 ]
             ),
         ),

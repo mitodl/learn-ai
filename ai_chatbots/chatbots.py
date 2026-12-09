@@ -2162,7 +2162,7 @@ class SupportBot(TruncatingChatbot):
             log.warning("Support answer attempt failed: %s", type(error).__name__)
             return ""
 
-    async def _reply_without_the_model(
+    async def _reply_without_the_model(  # noqa: PLR0913
         self,
         message: str,
         reply: str,
@@ -2170,6 +2170,7 @@ class SupportBot(TruncatingChatbot):
         *,
         awaiting_send: bool,
         filed: bool,
+        user_email: str = "",
     ) -> AsyncGenerator[str, None]:
         """
         Yield a reply the model had no part in, and leave the same trace behind
@@ -2191,7 +2192,12 @@ class SupportBot(TruncatingChatbot):
         )
         yield reply
         metadata = await self.get_metadata(
-            extra={"awaiting_send": awaiting_send, "filed": filed}
+            extra={
+                "awaiting_send": awaiting_send,
+                "filed": filed,
+                # Omitted when empty so ordinary turns are unchanged.
+                **({"user_email": user_email} if user_email else {}),
+            }
         )
         yield f"\n\n<!-- {metadata} -->\n\n"
 
@@ -2496,6 +2502,11 @@ class SupportBot(TruncatingChatbot):
             thread_id=self.thread_id
         ).afirst()
         prior_state = await self._prior_state()
+        # A host may resend the body's address on every turn. Once the thread
+        # has one, storing the resent copy would undo the learner's correction
+        # on any turn that doesn't store an address of its own.
+        if _accumulated(prior_state, {}, "user_email"):
+            extra_state.pop("user_email", None)
 
         if session and session.support_ticket_reference:
             reply, updates = (
@@ -2573,6 +2584,12 @@ class SupportBot(TruncatingChatbot):
             {**extra_state, **updates},
             awaiting_send=awaiting_send,
             filed=filed,
+            # The widget opens the next thread with this as user_email, so a
+            # learner with no session isn't asked for it again. Only once a
+            # ticket exists: a rejected request may have been rejected for it.
+            user_email=session.support_ticket_email
+            if session and session.support_ticket_reference
+            else "",
         ):
             yield chunk
 
