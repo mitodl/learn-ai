@@ -16,6 +16,7 @@ from django.http.request import split_domain_port, validate_host
 from django.middleware.csrf import _get_new_csrf_string
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langsmith import trace
+from opentelemetry import metrics
 from rest_framework.exceptions import ValidationError
 from rest_framework.status import HTTP_200_OK
 
@@ -60,6 +61,14 @@ from main.utils import format_seconds
 from users.models import User
 
 log = logging.getLogger(__name__)
+
+# Exported to Grafana by mitol-django-observability's MeterProvider, so the
+# throttle limits can be tuned from how often they're hit (mitodl/hq#13968).
+throttled_requests = metrics.get_meter(__name__).create_counter(
+    "learn_ai.chat.throttled",
+    unit="{request}",
+    description="Chat requests refused by a consumer throttle",
+)
 
 
 class CrossOriginRequestError(Exception):
@@ -564,6 +573,13 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
                     f" peer {request.META['REMOTE_ADDR']})"
                 )
             log.info(log_msg)
+            throttled_requests.add(
+                1,
+                {
+                    "throttle_scope": self.throttle_scope,
+                    "signed_in": isinstance(self.scope.get("user"), User),
+                },
+            )
             # Cookies aren't assigned yet; the xblock stores whatever a
             # response sets, so send the request's own back.
             await self.start_response(

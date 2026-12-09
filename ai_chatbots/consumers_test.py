@@ -2069,6 +2069,29 @@ async def test_throttle_log_names_the_bucket_not_the_session_key(  # noqa: PLR09
     assert (chain in caplog.text) is by_address
 
 
+@pytest.mark.parametrize("signed_in", [True, False])
+async def test_throttle_is_counted(
+    mocker, anonymous_consumer_setup, test_session_key, async_user, signed_in
+):
+    """A throttled request adds one to the counter, by bot and sign-in state."""
+    mocker.patch(
+        "ai_chatbots.consumers.SyllabusBotHttpConsumer.check_throttles",
+        side_effect=AsyncThrottled(30),
+    )
+    mocker.patch("ai_chatbots.consumers.AsyncHttpConsumer.send", new_callable=AsyncMock)
+    mocker.patch("ai_chatbots.consumers.SyllabusBotHttpConsumer.send_chunk")
+    counter = mocker.patch("ai_chatbots.consumers.throttled_requests")
+    consumer = anonymous_consumer_setup(test_session_key)
+    if signed_in:
+        consumer.scope["user"] = async_user
+
+    await consumer.handle('{"message": "hello", "course_id": "MITx+6.00.1x"}')
+
+    counter.add.assert_called_once_with(
+        1, {"throttle_scope": "syllabus_bot", "signed_in": signed_in}
+    )
+
+
 def test_support_process_extra_state_trusts_only_the_session_email(
     support_consumer, async_user
 ):
