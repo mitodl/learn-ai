@@ -125,8 +125,22 @@ async def open_notes(user, bot="recommendation", **kwargs):
     )
 
 
-def answers(mocker, *, durable=True, revision=None):
-    """Mock the gate and extraction model calls."""
+def answers(
+    mocker,
+    *,
+    durable=True,
+    about="Working nurse",
+    instructions="Plain English",
+    bot_instructions="Only advanced courses",
+):
+    """
+    Mock the gate and extraction model calls. Each section of the revision
+    defaults to its seeded note for the recommendation bot, so a test names
+    only the sections it changes.
+    """
+    revision = MemoryRevision(
+        about=about, instructions=instructions, bot_instructions=bot_instructions
+    )
 
     async def ask(_self, bot_class, output_type, _instructions, prompt):
         ask.prompts.append(prompt)
@@ -300,12 +314,7 @@ async def test_memory_unavailable(mocker, learn_ai_memory, async_user, caplog):
 async def test_remember_writes_changed_notes(mocker, seeded, async_user):
     """A durable turn rewrites the notes; unchanged ones aren't written again."""
     ask = answers(
-        mocker,
-        revision=MemoryRevision(
-            about="Working nurse; wants a data science career",
-            instructions="Plain English",
-            bot_instructions="",
-        ),
+        mocker, about="Working nurse; wants a data science career", bot_instructions=""
     )
     put = mocker.spy(type(seeded), "put")
     notes = await open_notes(async_user)
@@ -330,14 +339,7 @@ async def test_remember_writes_changed_notes(mocker, seeded, async_user):
 
 async def test_each_section_is_its_kind(mocker, learn_ai_memory, async_user):
     """about, instructions and bot_instructions land as their kinds and subjects."""
-    answers(
-        mocker,
-        revision=MemoryRevision(
-            about="Working nurse",
-            instructions="Plain English",
-            bot_instructions="Brief",
-        ),
-    )
+    answers(mocker, bot_instructions="Brief")
     notes = await open_notes(async_user, bot="video-gpt")
     await notes.remember("m", "r", [])
     stored = await stored_notes(notes.notes)
@@ -363,49 +365,34 @@ async def test_remember_keeps_a_section_over_the_limit(
 ):
     """A section with no clause boundary under the cap keeps its previous text."""
     settings.AI_MEMORY_MAX_CHARS = 10
-    answers(
-        mocker,
-        revision=MemoryRevision(
-            about="x" * 50, instructions="Plain English", bot_instructions=""
-        ),
-    )
+    answers(mocker, about="x" * 50)
     await (await open_notes(async_user)).remember("m", "r", [])
     stored = await stored_notes(seeded)
     assert stored[ABOUT] == "Working nurse"
 
 
-async def test_remember_without_the_lock(mocker, redis_lock, seeded, async_user):
-    """Another save holding the lock past the wait means no write this turn."""
-    answers(
-        mocker,
-        revision=MemoryRevision(about="new", instructions="", bot_instructions=""),
-    )
-    redis_lock.acquire.return_value = False
-    await (await open_notes(async_user)).remember("m", "r", [])
-    stored = await stored_notes(seeded)
-    assert stored[ABOUT] == "Working nurse"
-    redis_lock.release.assert_not_called()
-
-
-async def test_remember_after_memory_is_turned_off(mocker, seeded, async_user):
-    """Turning memory off during the model calls wins over the extraction."""
-    answers(
-        mocker,
-        revision=MemoryRevision(about="new", instructions="", bot_instructions=""),
-    )
+@pytest.mark.parametrize("case", ["lock_busy", "flag_off"])
+async def test_remember_writes_nothing(mocker, redis_lock, seeded, async_user, case):
+    """
+    Another save holding the lock past the wait, or memory turned off during
+    the model calls, means no write this turn.
+    """
+    answers(mocker, about="new")
     notes = await open_notes(async_user)
-    mocker.patch("ai_chatbots.memory.is_enabled", return_value=False)
+    if case == "lock_busy":
+        redis_lock.acquire.return_value = False
+    else:
+        mocker.patch("ai_chatbots.memory.is_enabled", return_value=False)
     await notes.remember("m", "r", [])
     stored = await stored_notes(seeded)
     assert stored[ABOUT] == "Working nurse"
+    # A lock that was never acquired is never released.
+    assert redis_lock.release.called is (case == "flag_off")
 
 
 async def test_remember_during_a_forget(mocker, seeded, async_user):
     """A forget in progress refuses the write, and nothing else is tried."""
-    answers(
-        mocker,
-        revision=MemoryRevision(about="new", instructions="new", bot_instructions=""),
-    )
+    answers(mocker, about="new", instructions="new")
     notes = await open_notes(async_user)
     put = mocker.patch.object(
         notes.notes, "put", side_effect=MemoryFenced("fenced", operation="put")
@@ -521,11 +508,9 @@ async def test_a_later_message_wins_over_a_slower_turn(mocker, seeded, async_use
     """A note from a later message stands when an earlier turn saves after it."""
     answers(
         mocker,
-        revision=MemoryRevision(
-            about="Working nurse; lives in Boston",
-            instructions="Plain English; short answers",
-            bot_instructions="",
-        ),
+        about="Working nurse; lives in Boston",
+        instructions="Plain English; short answers",
+        bot_instructions="",
     )
     notes = await open_notes(async_user)
     later = notes.said_at + timedelta(seconds=5)
@@ -543,12 +528,7 @@ async def test_a_later_message_wins_over_a_slower_turn(mocker, seeded, async_use
 
 async def test_an_emptied_section_is_deleted(mocker, seeded, async_user):
     """A section the learner asked to drop is deleted when nothing newer is there."""
-    answers(
-        mocker,
-        revision=MemoryRevision(
-            about="Working nurse", instructions="", bot_instructions="Only advanced"
-        ),
-    )
+    answers(mocker, instructions="", bot_instructions="Only advanced")
     await (await open_notes(async_user)).remember("m", "r", [])
     stored = await stored_notes(seeded)
     assert INSTRUCTIONS not in stored
@@ -559,10 +539,7 @@ async def test_remember_when_the_lock_expired(
     mocker, redis_lock, seeded, async_user, caplog
 ):
     """A lock lost before release is logged; the writes that landed stand."""
-    answers(
-        mocker,
-        revision=MemoryRevision(about="new", instructions="", bot_instructions=""),
-    )
+    answers(mocker, about="new")
     redis_lock.release.side_effect = LockNotOwnedError("expired")
     with caplog.at_level(logging.WARNING):
         await (await open_notes(async_user)).remember("m", "r", [])
@@ -606,10 +583,7 @@ async def test_save_lock_settings(mocker, settings, seeded, async_user):
     """The lock's token isn't thread-local (acquire and release run on pool
     threads), and a busy lock is waited on only briefly.
     """
-    answers(
-        mocker,
-        revision=MemoryRevision(about="new", instructions="", bot_instructions=""),
-    )
+    answers(mocker, about="new")
     connection = mocker.patch("ai_chatbots.memory.get_redis_connection")
     connection.return_value.lock.return_value.acquire.return_value = True
     await (await open_notes(async_user)).remember("m", "r", [])
@@ -623,10 +597,7 @@ async def test_save_lock_settings(mocker, settings, seeded, async_user):
 
 async def test_save_asks_posthog_not_the_cache(mocker, seeded, async_user):
     """The flag re-check at save time skips the flag cache."""
-    answers(
-        mocker,
-        revision=MemoryRevision(about="new", instructions="", bot_instructions=""),
-    )
+    answers(mocker, about="new")
     is_enabled = mocker.patch("ai_chatbots.memory.is_enabled", return_value=True)
     await (await open_notes(async_user)).remember("m", "r", [])
     assert is_enabled.call_args_list[0].kwargs["cached"] is True
