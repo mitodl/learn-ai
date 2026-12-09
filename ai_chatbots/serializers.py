@@ -190,7 +190,8 @@ class ChatRatingSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(msg)
         # Verify this is an agent message (not human)
         checkpoint = self.context["checkpoint"]
-        if not checkpoint.metadata.get("writes", {}).get("agent"):
+        # writes is stored as None, not left out, when a checkpoint has no message.
+        if not (checkpoint.metadata.get("writes") or {}).get("agent"):
             msg = "Can only rate agent responses"
             raise serializers.ValidationError(msg)
         return value
@@ -235,7 +236,8 @@ class ChatMessageSerializer(serializers.ModelSerializer):
     )
     def get_role(self, instance):
         """Get the role (agent or human) of the message"""
-        return "agent" if instance.metadata.get("writes", {}).get("agent") else "human"
+        writes = instance.metadata.get("writes") or {}
+        return "agent" if writes.get("agent") else "human"
 
     @extend_schema_field(
         serializers.IntegerField(help_text="Order of the message in the conversation")
@@ -248,15 +250,14 @@ class ChatMessageSerializer(serializers.ModelSerializer):
     def get_content(self, instance):
         """Get the content of the message from metadata"""
         role = self.get_role(instance)
+        writes = instance.metadata.get("writes") or {}
         return (
-            instance.metadata.get("writes", {})
-            .get("agent", {})
+            writes.get("agent", {})
             .get("messages", [{}])[0]
             .get("kwargs", {})
             .get("content")
             if role == "agent"
-            else instance.metadata.get("writes", {})
-            .get("__start__", {})
+            else writes.get("__start__", {})
             .get("messages", [{}])[0]
             .get("kwargs", {})
             .get("content")
