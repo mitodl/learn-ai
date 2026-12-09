@@ -379,20 +379,6 @@ async def test_the_admin_read_runs_on_its_own_threads(mocker):
     assert threads[0].startswith("ticket-routing")
 
 
-@pytest.mark.usefixtures("classifier_on", "configured")
-async def test_an_unverified_requester_is_never_urgent(mocker):
-    _classifies_as(mocker, _ticket(blocked=True, due=True))
-    routing = await route_ticket("x", verified=False)
-    assert routing.priority == "normal"
-
-
-@pytest.mark.usefixtures("classifier_on", "configured")
-async def test_an_unverified_unsure_ticket_is_not_urgent(mocker):
-    _classifies_as(mocker, _ticket(blocked=True), probability=0.5)
-    routed = await route_ticket("x", verified=False)
-    assert routed == Routing(tags=[UNCLASSIFIED_TAG], zendesk_type="incident")
-
-
 @pytest.mark.usefixtures("classifier_on")
 async def test_a_slow_config_read_counts_against_the_timeout(mocker, settings):
     settings.AI_TICKET_CLASSIFIER_TIMEOUT = 0.05

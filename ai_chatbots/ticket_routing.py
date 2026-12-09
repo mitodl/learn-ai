@@ -283,18 +283,16 @@ async def route_ticket(
     name: str = "",
     username: str = "",
     thread_id: str = "",
-    verified: bool = True,
 ) -> Routing:
     """
     Return what routing adds to a ticket: nothing when routing is off.
 
     Never raises: a slow, failing or unsure classifier yields only the
     unclassified tag (plus urgency, when the learner is blocked or due, and the
-    Zendesk Type), and the
-    ticket is filed regardless. Logs one line per ticket, with no learner text;
-    thread_id is the ticket's external_id, and names the model call's trace
-    (Opik). An unverified requester's ticket is never urgent: anyone can claim
-    a deadline without signing in.
+    Zendesk Type), and the ticket is filed regardless. Logs one line per ticket,
+    with no learner text; thread_id is the ticket's external_id, and names the
+    model call's trace (Opik). Signed in or not, urgency is the same: learners
+    don't have to sign in to ask for help.
     """
     if not settings.AI_TICKET_CLASSIFIER:
         return Routing(tags=[])
@@ -357,9 +355,7 @@ async def route_ticket(
             "Ticket classification failed thread=%s (%s)", thread, type(exc).__name__
         )
         return Routing(tags=[UNCLASSIFIED_TAG])
-    blocked = classification.blocked and verified
-    due = classification.due_within_48h and verified
-    urgent = blocked or due
+    urgent = classification.blocked or classification.due_within_48h
     if unsure:
         # Tells an unsure pick from a failure when tuning the cutoff.
         log.info("Ticket unrouted (unsure) thread=%s %s", thread, picked)
