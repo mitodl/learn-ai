@@ -1,6 +1,6 @@
 [project]
 name = "learn-ai"
-version = "2026.12.1.1"
+version = "2026.12.7.1"
 description = "AI applications for MIT Open Learning."
 authors = [{ name = "MIT ODL" }]
 requires-python = ">=3.14,<3.15"
@@ -67,7 +67,7 @@ dependencies = [
     "httpx>=0.28.1,<0.29",
     "opentelemetry-instrumentation-httpx>=0.60b0,<1",
     "django-health-check>=3.0.0,<4",
-    "ol-llm[langchain,pydantic-ai]>=0.0.21,<0.1",
+    "ol-llm[langchain,pydantic-ai]>=0.0.22,<0.1",
     "opik==2.3.4",
     "azure-identity>=1.25,<2",
 ]
@@ -107,7 +107,7 @@ dev = [
     "chromadb>=1.0.13,<2",
     "pandas>=3.0.1,<4",
     "mitol-drf-lint==2026.8.28",
-    "ol-llm[bedrock]>=0.0.21,<0.1",
+    "ol-llm[bedrock]>=0.0.22,<0.1",
 ]
 
 [tool.uv]
@@ -233,7 +233,7 @@ inline-quotes = "double"
 "**/migrations/**" = ["ARG001"]
 
 [tool.bumpversion]
-current_version = "2026.12.1.1"
+current_version = "2026.12.7.1"
 commit = false
 tag = false
 parse = "(?P<release>(?:[1-9][0-9]{3})\\.(?:1[0-2]|[1-9])\\.(?:3[0-1]|[12][0-9]|[1-9]))\\.(?P<build>\\d+)"

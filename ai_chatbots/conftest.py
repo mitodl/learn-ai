@@ -2,7 +2,9 @@
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -12,6 +14,7 @@ from asgiref.sync import sync_to_async
 
 from ai_chatbots import utils
 from ai_chatbots.checkpointers import AsyncDjangoSaver
+from ai_chatbots.constants import TICKET_ROUTING_FEATURE_FLAG
 from ai_chatbots.factories import (
     HumanMessageFactory,
     SyllabusAgentStateFactory,
@@ -19,7 +22,11 @@ from ai_chatbots.factories import (
     ToolMessageFactory,
     VideoGPTAgentStateFactory,
 )
-from ai_chatbots.models import SupportWidgetText
+from ai_chatbots.models import (
+    SupportTeam,
+    SupportTicketType,
+    SupportWidgetText,
+)
 from main.factories import UserFactory
 
 
@@ -114,6 +121,16 @@ async def mock_checkpointer(mocker) -> AsyncDjangoSaver:  # noqa: ARG001
     return await AsyncDjangoSaver.create_with_session(
         uuid4(), "test message", "test_bot"
     )
+
+
+def stored_opik_trace(trace_id: str) -> dict:
+    """Return the checkpoint metadata for a learn-ai trace in Opik."""
+    return {
+        "destination": "opik",
+        "trace_id": trace_id,
+        "project": "learn-ai",
+        "content": True,
+    }
 
 
 class MockAsyncIterator:
@@ -315,3 +332,121 @@ def support_widget_text():
     table, so tests can't rely on the migration's row.
     """
     return SupportWidgetText.objects.get_or_create(pk=1)[0]
+
+
+@pytest.fixture
+def fake_decision_model():
+    """
+    Return a context manager in which every ol-llm model call is answered by a
+    real PydanticAI decision model whose server is faked: each of ``choices`` is
+    picked at 0.9, each of ``yes`` answered with that probability of yes (each
+    only when a request asks it), and
+    any other ``status`` fails the request. It yields the list the request
+    bodies are collected in. Entered in the test, since the override is a
+    context variable.
+    """
+    # Imported here so that, without the pydantic-ai extra, only the tests
+    # using this fixture fail.
+    import httpx2
+    from ol_llm.testing import override_models
+    from pydantic_ai.models.system_one import SystemOneModel
+    from pydantic_ai.providers.system_one import SystemOneProvider
+
+    @contextmanager
+    def _fake_decision_model(*, choices=None, yes=None, status=200):
+        sent = []
+
+        def answer(request):
+            body = json.loads(request.content)
+            sent.append(body)
+            if status != 200:  # noqa: PLR2004
+                return httpx2.Response(status)
+            asked = body["questions"]
+            answers = {
+                name: {"type": "noul", "noul": p}
+                for name, p in (yes or {}).items()
+                if name in asked
+            }
+            for name, pick in (choices or {}).items():
+                if name not in asked:
+                    continue
+                options = list(body["questions"][name]["criteria"])
+                rest = 0.1 / (len(options) - 1)
+                answers[name] = {
+                    "type": "choice",
+                    "choice": pick,
+                    "confidence": 0.85,
+                    "probabilities": {o: 0.9 if o == pick else rest for o in options},
+                }
+            return httpx2.Response(
+                200,
+                json={
+                    "model": "decision-1.1",
+                    "answers": answers,
+                    "usage": {"input_tokens": 40, "output_tokens": 0},
+                },
+            )
+
+        model = SystemOneModel(
+            "Decision-1.1",
+            provider=SystemOneProvider(
+                base_url="https://decision.test",
+                http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
+            ),
+        )
+        with override_models(model):
+            yield sent
+
+    return _fake_decision_model
+
+
+@pytest.fixture
+def routing_rows():
+    """Two teams and one type, owned by the web team."""
+    triage = SupportTeam.objects.create(key="general_triage", label="General triage")
+    web = SupportTeam.objects.create(key="web", label="Web", zendesk_group_id=123)
+    bug = SupportTicketType.objects.create(
+        key="bug", label="Bug", meaning="Broken", team=web
+    )
+    return SimpleNamespace(bug=bug, triage=triage, web=web)
+
+
+def _routing_config():
+    """Named the Zendesk way: types after Ticket Type options, teams after groups."""
+    mit_learn = SupportTeam(key="mit_learn", label="MIT Learn", zendesk_group_id=123)
+    return {
+        "technical_issue": SupportTicketType(
+            key="technical_issue",
+            meaning="Something on the site or in a course does not work",
+            ticket_type_value="technical_issue",
+            zendesk_type="incident",
+            team=mit_learn,
+        ),
+        "refund": SupportTicketType(
+            key="refund",
+            meaning="Asks for money back, or about a payment or a charge",
+            ticket_type_value="refund",
+            team=mit_learn,
+        ),
+        "learner_feedback": SupportTicketType(
+            key="learner_feedback",
+            meaning="Gives an opinion without asking for help",
+            low_priority=True,
+        ),
+    }
+
+
+@pytest.fixture
+def classifier_on(settings):
+    settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
+    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
+    settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD = 0.6
+    settings.FEATURES = {**settings.FEATURES, TICKET_ROUTING_FEATURE_FLAG: True}
+
+
+@pytest.fixture
+def configured(mocker):
+    """Stand in for the admin's rows, for tests that aren't about reading them."""
+    config = _routing_config()
+    mocker.patch("ai_chatbots.ticket_routing.load_ticket_types", return_value=config)
+    return config

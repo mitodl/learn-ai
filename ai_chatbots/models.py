@@ -3,9 +3,13 @@
 import re
 
 from django.core.exceptions import ValidationError
+from django.core.validators import RegexValidator
 from django.db import models
 
-from ai_chatbots.constants import ChatResponseScore
+from ai_chatbots.constants import (
+    TICKET_ROUTING_MAX_MEANING_LENGTH,
+    ChatResponseScore,
+)
 from main import settings
 from main.models import TimestampedModel
 
@@ -272,3 +276,116 @@ class SupportWidgetText(TimestampedModel):
         # Writes outside the admin (shell, scripts) skip full_clean() otherwise.
         self.full_clean()
         super().save(*args, **kwargs)
+
+
+ROUTING_KEY = RegexValidator(
+    # \Z, not $: $ also matches before a trailing newline.
+    r"^[a-z0-9_]+\Z",
+    "Lowercase letters, digits and underscores only: the key becomes a Zendesk tag.",
+)
+MEANING_HELP = (
+    "Sent to the model as what this option means. Editing it changes how tickets "
+    "are classified, so treat it like a prompt change."
+)
+
+
+class RoutingConfigRow(TimestampedModel):
+    """A row of the ticket routing configuration."""
+
+    class Meta:
+        abstract = True
+
+    def save(self, *args, **kwargs):
+        # The guards hold for shell writes too, not only the admin.
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+
+class SupportTeam(RoutingConfigRow):
+    """Who owns a ticket, and the Zendesk group it is put in."""
+
+    key = models.CharField(
+        max_length=40,
+        unique=True,
+        validators=[ROUTING_KEY],
+        help_text=(
+            # No angle brackets: admin renders help_text as HTML.
+            "Used in the ticket's tag, such as tim_team_mit_learn. Name it after "
+            "its Zendesk group."
+        ),
+    )
+    label = models.CharField(max_length=80)
+    zendesk_group_id = models.PositiveBigIntegerField(
+        default=0,
+        help_text=(
+            "Group ids differ per Zendesk instance. 0 leaves the group to Zendesk's "
+            "own triggers."
+        ),
+    )
+
+    class Meta:
+        ordering = ("key",)
+
+    def __str__(self):
+        return self.label
+
+
+class SupportTicketType(RoutingConfigRow):
+    """What a support request is about. The model picks one of the active types."""
+
+    key = models.CharField(
+        max_length=40,
+        unique=True,
+        validators=[ROUTING_KEY],
+        help_text=(
+            "Used in the ticket's tag, such as tim_type_technical_issue. Use the "
+            "Ticket Type option's value where there is one."
+        ),
+    )
+    label = models.CharField(max_length=80)
+    meaning = models.CharField(
+        max_length=TICKET_ROUTING_MAX_MEANING_LENGTH, help_text=MEANING_HELP
+    )
+    ticket_type_value = models.CharField(
+        max_length=80,
+        blank=True,
+        help_text=(
+            "Its option value in the Zendesk Ticket Type dropdown, such as "
+            "technical_issue. Blank leaves the field unset."
+        ),
+    )
+    ZENDESK_TYPE_CHOICES = [
+        ("", "Leave unset"),
+        ("question", "Question"),
+        ("incident", "Incident"),
+        ("problem", "Problem"),
+        ("task", "Task"),
+    ]
+    zendesk_type = models.CharField(
+        max_length=10,
+        choices=ZENDESK_TYPE_CHOICES,
+        blank=True,
+        help_text="Zendesk's built-in Type field for these tickets.",
+    )
+    low_priority = models.BooleanField(
+        default=False,
+        help_text=(
+            "Filed as low priority unless the learner is blocked or has a deadline "
+            "within 48 hours. For requests that need no fix, such as suggestions."
+        ),
+    )
+    team = models.ForeignKey(
+        SupportTeam,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        help_text="Who owns these tickets. Blank leaves the group to Zendesk.",
+    )
+    active = models.BooleanField(default=True)
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("order", "key")
+
+    def __str__(self):
+        return self.label

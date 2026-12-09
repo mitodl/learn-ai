@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.7.1] - 2026-12-07
+
+### Changes
+
+- **Route support tickets to a Zendesk group, type and priority with a decision model** (#218) by zamanafzal@gmail.com
+- **Record learners' ratings as feedback scores on their Opik traces** (#228) by tmacey@mit.edu
+- **Score rag_evaluation with Opik's metrics and an ol-llm judge** (#214) by tmacey@mit.edu
+- **Make az login work under docker compose for the azure/ models** (#219) by tmacey@mit.edu
+- **Name Azure models after their litellm_id, and allow an empty temperature in the admin** (#226) by mrbertrand@gmail.com
+- **Read support replies the phrase lists miss with a decision model** (#209) by tmacey@mit.edu
+- **Add Optibot configuration** (#221) by tmacey@mit.edu
+
+## [2026.12.2.1] - 2026-12-02
+
+### Changes
+
+- `ab4dff4` Update learn-ai default models (#181) by mrbertrand@gmail.com
+
 ## [2026.12.1.1] - 2026-12-01
 
 ### Changes

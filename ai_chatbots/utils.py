@@ -1,6 +1,7 @@
 """Utility functions for ai chat agents"""
 
 import asyncio
+import dataclasses
 import json
 import logging
 import re
@@ -15,15 +16,20 @@ from channels.db import database_sync_to_async
 from django.conf import settings
 from django.core.cache import BaseCache, caches
 from django.core.exceptions import ImproperlyConfigured
+from django.core.signing import BadSignature, TimestampSigner
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
 from langchain_core.messages import HumanMessage
 from named_enum import ExtendedEnum
 
 from ai_chatbots.constants import (
+    AI_THREAD_COOKIE_SALT,
     AZURE_COGNITIVE_SERVICES_SCOPE,
     LITELLM_CATALOG_PROVIDERS,
     UNRESOLVED_MODEL_PROVIDER,
 )
 from ai_chatbots.models import DjangoCheckpoint
+from main.utils import decode_value
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +44,9 @@ RETRYABLE_STATUS_CODES = frozenset({408, 429, 502, 503, 504})
 # edx block and asset ids embed the course run they belong to:
 # block-v1:<org>+<course>+<run>+type@<type>+block@<id>
 EDX_BLOCK_ID_RE = re.compile(r"^(?:block|asset)-v1:([^+]+\+[^+]+\+[^+]+)\+type@")
+# What a thread cookie we issue can hold: base64url, optionally followed by
+# TimestampSigner's ":timestamp:signature", both also base64url
+THREAD_COOKIE_RE = re.compile(r"[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+){0,2}")
 
 # httpx exceptions that represent transient network/transport failures.
 RETRYABLE_EXCEPTIONS = (
@@ -119,6 +128,58 @@ def comment_safe_json(data) -> str:
     JSON has no structural '>', so this yields identical JSON after parsing.
     """
     return json.dumps(data).replace(">", "\\u003e")
+
+
+@dataclasses.dataclass(frozen=True)
+class ThreadCookie:
+    """The thread a thread cookie points to."""
+
+    thread_id: str
+    # The course/video/problem set the thread is for, or "" for none
+    object_id: str
+    # Whether learn-ai signed the value, so it can't have been made up
+    signed: bool
+
+
+def encode_thread_cookie(thread_id: str, object_id: str, *, sign: bool) -> str:
+    """Build a thread cookie value, signed if requested."""
+    value = urlsafe_base64_encode(
+        force_bytes(f"{thread_id}|{object_id}" if object_id else thread_id)
+    )
+    if sign:
+        return TimestampSigner(salt=AI_THREAD_COOKIE_SALT).sign(value)
+    return value
+
+
+def parse_thread_cookie(value: str | None) -> ThreadCookie | None:
+    """
+    Read a signed or legacy unsigned thread cookie value.
+
+    Return None, never raise, for a value with no usable thread (bad, tampered
+    or expired), so the request starts a new thread instead of failing.
+    """
+    # Checked before decoding, which skips characters outside base64. A value
+    # that passes is also safe to send back in a Set-Cookie header.
+    if not value or not THREAD_COOKIE_RE.fullmatch(value):
+        return None
+    # Base64 has no ':', and a signature always adds one
+    signed = ":" in value
+    try:
+        if signed:
+            value = TimestampSigner(salt=AI_THREAD_COOKIE_SALT).unsign(
+                value, max_age=settings.AI_CHATBOTS_COOKIE_MAX_AGE
+            )
+        decoded = decode_value(value)
+    except (BadSignature, ValueError):
+        # SignatureExpired is a BadSignature, and a bad base64 or utf-8 value
+        # raises a ValueError
+        return None
+    # Thread ids are hex, so the first '|' ends one; object ids may hold more
+    thread_id, _, object_id = decoded.partition("|")
+    # Postgres rejects a NUL in the thread lookup, which would fail every message
+    if not thread_id or "\x00" in thread_id:
+        return None
+    return ThreadCookie(thread_id=thread_id, object_id=object_id, signed=signed)
 
 
 def enum_zip(label: str, enum: ExtendedEnum) -> type[Enum]:

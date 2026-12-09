@@ -1,6 +1,7 @@
 """Agent service classes for the AI chatbots"""
 
 import asyncio
+import dataclasses
 import json
 import logging
 import re
@@ -57,7 +58,12 @@ from ai_chatbots.api import (
     get_search_tool_metadata,
     query_tutorbot_output,
 )
-from ai_chatbots.constants import APP_NAME, AZURE_MODEL_PREFIX
+from ai_chatbots.constants import (
+    APP_NAME,
+    AZURE_MODEL_PREFIX,
+    EMAIL_IN_MESSAGE,
+    TRACE_METADATA_KEY,
+)
 from ai_chatbots.learner_api import COURSE_KEY_RE
 from ai_chatbots.models import (
     SUPPORT_WIDGET_CANCEL_DEFAULT,
@@ -89,6 +95,17 @@ from ai_chatbots.zendesk import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def stored_trace(trace: ol_llm.TraceRef | None) -> dict | None:
+    """
+    Return a turn's trace as checkpoint metadata keeps it under TRACE_METADATA_KEY.
+
+    :param trace: the turn's ol-llm trace, None when the turn was not traced
+    :returns: the trace's fields, or None
+    :rtype: dict | None
+    """
+    return dataclasses.asdict(trace) if trace else None
 
 
 class BaseChatbot(ABC):
@@ -436,6 +453,10 @@ class BaseChatbot(ABC):
                     *await self.set_callbacks(properties=trace_properties),
                     *chat.callbacks,
                 ]
+                # AsyncDjangoSaver keeps it with each checkpoint of this turn.
+                self.config["configurable"][TRACE_METADATA_KEY] = stored_trace(
+                    chat.trace
+                )
                 state = {
                     "messages": [HumanMessage(message)],
                     **(extra_state or {}),
@@ -952,7 +973,10 @@ class TutorBot(BaseChatbot):
             # Save both TutorBotOutput and DjangoCheckpoint objects atomically
             if self.checkpointer:
                 await create_tutorbot_output_and_checkpoints(
-                    self.thread_id, json_output, self.edx_module_id
+                    self.thread_id,
+                    json_output,
+                    self.edx_module_id,
+                    trace=stored_trace(chat.trace),
                 )
             yield (f"<!-- {await self.get_metadata(debug=debug)} -->")
 
@@ -1239,8 +1263,6 @@ SUPPORT_ASK_PROBLEM = "What's on your mind? Type it here and I'll pass it on."
 SUPPORT_ANSWER_CLOSED = (
     "Glad that helped. If anything else comes up, I'm here, and so is the support team."
 )
-
-EMAIL_IN_MESSAGE = re.compile(r"[^@\s,;<>()\[\]]+@[^@\s,;<>()\[\]]+\.[A-Za-z]{2,}")
 
 SUPPORT_FILING_LOCK_PREFIX = "support_filing:"
 # Covers the session read and write either side of the Zendesk call.
@@ -2059,7 +2081,12 @@ class SupportBot(TruncatingChatbot):
             answer = _the_answer_in(result)
             if answer:
                 chat.record(answer)
-            return answer
+        # After the trace closes: if closing it raises, _try_to_answer hands the
+        # turn to the intake script, whose reply must not carry this trace.
+        # AsyncDjangoSaver keeps it with the checkpoint of the answer.
+        if answer:
+            self.config["configurable"][TRACE_METADATA_KEY] = stored_trace(chat.trace)
+        return answer
 
     async def _try_to_answer(
         self, message: str, prior_state: dict, extra_state: dict | None = None
@@ -2095,7 +2122,7 @@ class SupportBot(TruncatingChatbot):
             log.warning("Support answer attempt failed: %s", type(error).__name__)
             return ""
 
-    async def _reply_without_the_model(
+    async def _reply_without_the_model(  # noqa: PLR0913
         self,
         message: str,
         reply: str,
@@ -2103,6 +2130,7 @@ class SupportBot(TruncatingChatbot):
         *,
         awaiting_send: bool,
         filed: bool,
+        user_email: str = "",
     ) -> AsyncGenerator[str, None]:
         """
         Yield a reply the model had no part in, and leave the same trace behind
@@ -2124,7 +2152,12 @@ class SupportBot(TruncatingChatbot):
         )
         yield reply
         metadata = await self.get_metadata(
-            extra={"awaiting_send": awaiting_send, "filed": filed}
+            extra={
+                "awaiting_send": awaiting_send,
+                "filed": filed,
+                # Omitted when empty so ordinary turns are unchanged.
+                **({"user_email": user_email} if user_email else {}),
+            }
         )
         yield f"\n\n<!-- {metadata} -->\n\n"
 
@@ -2404,6 +2437,9 @@ class SupportBot(TruncatingChatbot):
         sent has no way to tell that nothing was filed.
         """
         extra_state = dict(extra_state or {})
+        # Only a model's answer has a trace (_run_the_attempt sets it); a scripted
+        # reply keeps none, not an earlier answer's.
+        self.config["configurable"][TRACE_METADATA_KEY] = None
         # Popped, not stored: it is this turn's Send button, and a checkpointed
         # one would approve every turn after it.
         confirmed = any(extra_state.pop("confirm", None) or [])
@@ -2426,6 +2462,11 @@ class SupportBot(TruncatingChatbot):
             thread_id=self.thread_id
         ).afirst()
         prior_state = await self._prior_state()
+        # A host may resend the body's address on every turn. Once the thread
+        # has one, storing the resent copy would undo the learner's correction
+        # on any turn that doesn't store an address of its own.
+        if _accumulated(prior_state, {}, "user_email"):
+            extra_state.pop("user_email", None)
 
         if session and session.support_ticket_reference:
             reply, updates = (
@@ -2503,5 +2544,11 @@ class SupportBot(TruncatingChatbot):
             {**extra_state, **updates},
             awaiting_send=awaiting_send,
             filed=filed,
+            # The widget opens the next thread with this as user_email, so a
+            # learner with no session isn't asked for it again. Only once a
+            # ticket exists: a rejected request may have been rejected for it.
+            user_email=session.support_ticket_email
+            if session and session.support_ticket_reference
+            else "",
         ):
             yield chunk

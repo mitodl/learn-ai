@@ -92,7 +92,8 @@ from ai_chatbots.chatbots import (
     support_email_phrase,
 )
 from ai_chatbots.checkpointers import AsyncDjangoSaver
-from ai_chatbots.conftest import MockAsyncIterator
+from ai_chatbots.conftest import MockAsyncIterator, stored_opik_trace
+from ai_chatbots.constants import TRACE_METADATA_KEY
 from ai_chatbots.consumers import TutorBotHttpConsumer
 from ai_chatbots.factories import (
     AIMessageChunkFactory,
@@ -521,12 +522,8 @@ def opik_spans(span):
     return [span, *(child for sub in span.spans for child in opik_spans(sub))]
 
 
-@pytest.mark.asyncio
-async def test_get_completion_traces_through_ol_llm(
-    mocker, mock_checkpointer, mock_openai_astream, opik_traces
-):
-    """A chat turn is one ol-llm root trace, with the model's span priced inside."""
-    mocker.stop(mock_openai_astream)
+async def recommendation_bot(mocker, checkpointer) -> ResourceRecommendationBot:
+    """Return a recommendation bot with no tools whose model replies once."""
     mocker.patch.object(settings, "POSTHOG_API_HOST", None)
     mocker.patch(
         "ai_chatbots.chatbots.ResourceRecommendationBot.create_tools",
@@ -534,7 +531,7 @@ async def test_get_completion_traces_through_ol_llm(
     )
     chatbot = await sync_to_async(ResourceRecommendationBot)(
         "user-1",
-        mock_checkpointer,
+        checkpointer,
         model="openai/gpt-4o-mini",
         thread_id=uuid4().hex,
     )
@@ -551,11 +548,32 @@ async def test_get_completion_traces_through_ol_llm(
         ]
     )
     chatbot.agent = chatbot.create_agent_graph()
+    return chatbot
 
+
+async def reply_of(chatbot, message: str) -> str:
+    """Return the bot's whole reply to a message."""
     with warnings.catch_warnings():
         # Opik's LangChain tracer reads runs with the deprecated Run.dict().
         warnings.simplefilter("ignore", category=PydanticDeprecatedSince20)
-        reply = "".join([chunk async for chunk in chatbot.get_completion("courses?")])
+        return "".join([chunk async for chunk in chatbot.get_completion(message)])
+
+
+@database_sync_to_async
+def thread_checkpoints(thread_id: str) -> list[DjangoCheckpoint]:
+    """Return a thread's checkpoints, oldest first."""
+    return list(DjangoCheckpoint.objects.filter(thread_id=thread_id).order_by("id"))
+
+
+@pytest.mark.asyncio
+async def test_get_completion_traces_through_ol_llm(
+    mocker, mock_checkpointer, mock_openai_astream, opik_traces
+):
+    """A chat turn is one ol-llm root trace, with the model's span priced inside."""
+    mocker.stop(mock_openai_astream)
+    chatbot = await recommendation_bot(mocker, mock_checkpointer)
+
+    reply = await reply_of(chatbot, "courses?")
 
     assert reply.startswith("Here are some courses")
     [trace] = opik_traces.trace_trees
@@ -577,6 +595,40 @@ async def test_get_completion_traces_through_ol_llm(
     assert (model_span.provider, model_span.model) == ("openai", "gpt-4o-mini")
     assert model_span.usage["prompt_tokens"] == 12
     assert model_span.usage["completion_tokens"] == 5
+
+
+@pytest.mark.asyncio
+async def test_each_checkpoint_of_a_traced_turn_names_its_trace(
+    mocker, mock_checkpointer, mock_openai_astream, opik_traces
+):
+    """A rating of any reply in the turn can be recorded on the turn's trace."""
+    mocker.stop(mock_openai_astream)
+    chatbot = await recommendation_bot(mocker, mock_checkpointer)
+
+    await reply_of(chatbot, "courses?")
+
+    [trace] = opik_traces.trace_trees
+    checkpoints = await thread_checkpoints(chatbot.thread_id)
+    assert any((c.metadata["writes"] or {}).get("agent") for c in checkpoints)
+    assert [c.metadata[TRACE_METADATA_KEY] for c in checkpoints] == [
+        stored_opik_trace(trace.id)
+    ] * len(checkpoints)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_with_tracing_off_names_no_trace(
+    mocker, mock_checkpointer, mock_openai_astream
+):
+    """An untraced turn keeps no trace, not even the bot's previous turn's."""
+    mocker.stop(mock_openai_astream)
+    chatbot = await recommendation_bot(mocker, mock_checkpointer)
+    chatbot.config["configurable"][TRACE_METADATA_KEY] = {"trace_id": "earlier"}
+
+    await reply_of(chatbot, "courses?")
+
+    checkpoints = await thread_checkpoints(chatbot.thread_id)
+    assert checkpoints
+    assert not [c for c in checkpoints if TRACE_METADATA_KEY in c.metadata]
 
 
 @pytest.mark.parametrize("tracing", [True, False])
@@ -1588,7 +1640,7 @@ async def test_tutor_bot_intitiation(mocker, model, temperature, variant):
 
 @pytest.mark.parametrize("variant", ["edx", "canvas"])
 @pytest.mark.asyncio
-async def test_tutor_get_completion(posthog_settings, mocker, variant):
+async def test_tutor_get_completion(posthog_settings, mocker, variant, opik_traces):
     """Test that the tutor bot get_completion method returns expected values."""
     final_message = [
         "values",
@@ -1743,6 +1795,10 @@ async def test_tutor_get_completion(posthog_settings, mocker, variant):
     assert history.thread_id == thread_id
     assert history.chat_json == expected_chat_json
     assert history.edx_module_id == (edx_module_id or "")
+    # A rating of the reply can be recorded on the turn's one trace.
+    assert [checkpoint.metadata[TRACE_METADATA_KEY]] == [
+        stored_opik_trace(trace.id) for trace in opik_traces.trace_trees
+    ]
 
 
 @pytest.mark.asyncio
@@ -2407,6 +2463,9 @@ async def test_the_answer_attempt_runs_inside_an_ol_llm_trace(
     traced_chat = mocker.patch.object(ol_llm, "traced_chat")
     chat = traced_chat.return_value.__enter__.return_value
     chat.callbacks = [mocker.sentinel.tracer]
+    chat.trace = ol_llm.TraceRef(
+        destination="opik", trace_id="t-1", project="learn-ai", content=True
+    )
     mocker.patch.object(
         SupportBot, "set_callbacks", AsyncMock(return_value=[mocker.sentinel.posthog])
     )
@@ -2438,6 +2497,10 @@ async def test_the_answer_attempt_runs_inside_an_ol_llm_trace(
     assert config["callbacks"] == [mocker.sentinel.posthog, mocker.sentinel.tracer]
     assert chatbot._answering_agent.get_graph.called is tracing  # noqa: SLF001
     chat.record.assert_called_once_with(answer)
+    # The answer's checkpoint keeps the trace a rating of it is recorded on.
+    assert chatbot.config["configurable"][TRACE_METADATA_KEY] == stored_opik_trace(
+        "t-1"
+    )
 
 
 @pytest.mark.asyncio
@@ -2825,6 +2888,43 @@ async def test_an_answer_reaches_the_learner_from_a_real_tool_call(
 
     assert "Which course did you mean?" in reply
     assert SUPPORT_TICKET_REVIEW_HEADER not in reply
+
+
+@pytest.mark.asyncio
+async def test_a_support_answer_names_its_trace_and_a_scripted_reply_none(
+    mocker, mock_checkpointer, opik_traces
+):
+    """A rating of a model's answer reaches its trace; the intake script has none."""
+    thread_id = uuid4().hex
+    await UserChatSession.objects.acreate(thread_id=thread_id, agent="SupportBot")
+    chatbot = await sync_to_async(SupportBot)(
+        "learner", mock_checkpointer, thread_id=thread_id, enable_account_tools=True
+    )
+    mocker.patch.object(
+        chatbot._answering_agent,  # noqa: SLF001
+        "ainvoke",
+        AsyncMock(
+            side_effect=[
+                _answer_result(_tool_message(), AIMessage("You're in 18.01x.")),
+                _answer_result(AIMessage("")),
+            ]
+        ),
+    )
+
+    answered = _metadata_of(await _say(chatbot, "what am I enrolled in?"))
+    scripted = _metadata_of(await _say(chatbot, "and why was I charged twice?"))
+
+    # The second turn's attempt is traced too, though it found no answer.
+    [trace] = [
+        t
+        for t in opik_traces.trace_trees
+        if t.input == {"user_prompt": "what am I enrolled in?"}
+    ]
+    checkpoints = {c.pk: c for c in await thread_checkpoints(thread_id)}
+    assert checkpoints[answered["checkpoint_pk"]].metadata[
+        TRACE_METADATA_KEY
+    ] == stored_opik_trace(trace.id)
+    assert TRACE_METADATA_KEY not in checkpoints[scripted["checkpoint_pk"]].metadata
 
 
 @pytest.mark.asyncio
@@ -5858,6 +5958,77 @@ async def test_the_filed_reply_tells_the_widget_a_ticket_exists(
     assert "912" in filed
     assert _metadata_of(filed)["filed"] is True
     assert _metadata_of(again)["filed"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_filed_reply_carries_the_reply_to_for_the_next_thread(
+    mocker, mock_checkpointer
+):
+    """A learner with no session typed the address; the widget resends it."""
+    mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 912}),
+    )
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+
+    asked = await _say(chatbot, SUPPORT_PROBLEM, user_email=[""])
+    await _say(chatbot, "typed@example.com", user_email=[""])
+    filed = await _say(chatbot, "send", user_email=[""])
+    again = await _say(chatbot, "hello?", user_email=[""])
+
+    assert "user_email" not in _metadata_of(asked)
+    assert _metadata_of(filed)["user_email"] == "typed@example.com"
+    assert _metadata_of(again)["user_email"] == "typed@example.com"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "between",
+    [
+        pytest.param(["wait"], id="unclear"),
+        pytest.param(["cancel", "my certificate has not arrived"], id="cancel"),
+    ],
+)
+async def test_a_correction_outlasts_the_widget_resending_the_filed_address(
+    mocker, mock_checkpointer, between
+):
+    """
+    The widget sends the last ticket's address on every turn of the next
+    thread. A turn that doesn't store an address of its own must not let that
+    one replace the learner's correction.
+    """
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 913}),
+    )
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    resent = ["typed@example.com"]
+
+    await _say(chatbot, SUPPORT_PROBLEM, user_email=resent)
+    await _say(chatbot, "fixed@example.com", user_email=resent)
+    for message in between:
+        await _say(chatbot, message, user_email=resent)
+    await _say(chatbot, "send", user_email=resent)
+
+    assert mock_file.call_args.kwargs["email"] == "fixed@example.com"
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_request_does_not_carry_the_reply_to(
+    mocker, mock_checkpointer
+):
+    """Zendesk may have turned it down for the address itself."""
+    mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": None, "reason": TICKET_REJECTED}),
+    )
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+
+    await _say(chatbot, SUPPORT_PROBLEM)
+    reply = await _say(chatbot, "send")
+
+    assert _metadata_of(reply)["filed"] is True
+    assert "user_email" not in _metadata_of(reply)
 
 
 @pytest.mark.asyncio

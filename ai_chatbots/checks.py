@@ -46,27 +46,39 @@ def check_default_models(app_configs, **kwargs):  # noqa: ARG001
 @register()
 def check_decision_model(app_configs, **kwargs):  # noqa: ARG001
     """
-    Refuse an AI_SUPPORT_DECISION_MODEL that ol-llm won't build.
+    Refuse a decision model setting that ol-llm won't build.
 
-    A failed reading falls back to the phrase lists, so a bad id only shows up
-    as a log warning on every reply.
+    Both fail quietly at run time (reply reading falls back to the phrase lists,
+    a ticket files unclassified), so a bad id only shows up as a log warning on
+    every reply or ticket.
     """
-    model = settings.AI_SUPPORT_DECISION_MODEL
-    if not model:
-        return []
-    try:
-        entry = load_catalog().buildable(model, kind="decision")
-    except ValueError as error:
-        return [
-            Error(
-                f"AI_SUPPORT_DECISION_MODEL={model!r}: {error}", id="ai_chatbots.E002"
+    errors = []
+    for name in ("AI_SUPPORT_DECISION_MODEL", "AI_TICKET_CLASSIFIER"):
+        model = getattr(settings, name)
+        if not model:
+            continue
+        if (
+            model.startswith("azure-decision:")
+            and not settings.OL_LLM_AZURE_DECISION_ENDPOINT
+        ):
+            # The catalog accepts the id; ol-llm only refuses it on the first call.
+            errors.append(
+                Error(
+                    f"{name}={model!r} needs OL_LLM_AZURE_DECISION_ENDPOINT",
+                    id="ai_chatbots.E003",
+                )
             )
-        ]
-    if entry is None:
-        return [
-            Warning(
-                f"AI_SUPPORT_DECISION_MODEL={model!r} is not in ol-llm's model catalog",
-                id="ai_chatbots.W001",
+            continue
+        try:
+            entry = load_catalog().buildable(model, kind="decision")
+        except ValueError as error:
+            errors.append(Error(f"{name}={model!r}: {error}", id="ai_chatbots.E002"))
+            continue
+        if entry is None:
+            errors.append(
+                Warning(
+                    f"{name}={model!r} is not in ol-llm's model catalog",
+                    id="ai_chatbots.W001",
+                )
             )
-        ]
-    return []
+    return errors

@@ -22,12 +22,15 @@ from ai_chatbots.constants import (
     ZENDESK_DEVICE_MOBILE_TAG,
     ZENDESK_DEVICE_TABLET_TAG,
     ZENDESK_OAUTH_TOKEN_PATH,
+    ZENDESK_ROUTING_REFUSED_TAG,
     ZENDESK_SUPPORT_INTAKE_TAG,
     ZENDESK_UNVERIFIED_REQUESTER_NOTE,
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
 )
+from ai_chatbots.ticket_routing import Routing
 from ai_chatbots.utils import get_django_cache
 from ai_chatbots.zendesk import (
+    HTTPX_TIMEOUT_PHASES,
     MAX_USER_AGENT_LENGTH,
     TICKET_BAD_EMAIL,
     TICKET_REJECTED,
@@ -1105,3 +1108,286 @@ async def test_max_filing_seconds_covers_every_request_on_the_worst_path(
     spent = sum(call.kwargs["timeout"] for call in client.post.call_args_list)
     assert spent == zendesk_ticket_settings.REQUESTS_TIMEOUT * 4
     assert max_filing_seconds() >= spent
+
+
+async def test_file_support_ticket_adds_routing_tags_and_priority(
+    zendesk_ticket_settings, mocker
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    route = mocker.patch(
+        "ai_chatbots.zendesk.route_ticket",
+        mocker.AsyncMock(
+            return_value=Routing(
+                tags=["tim_type_bug", "tim_team_web"],
+                priority="urgent",
+                group_id=123,
+                type_value="technical_issue",
+                zendesk_type="incident",
+            )
+        ),
+    )
+    zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
+    await file_support_ticket(**_ticket_args(name="Ada", username="ada"))
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert {"tim_type_bug", "tim_team_web"} <= set(ticket["tags"])
+    assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
+    assert ticket["priority"] == "urgent"
+    assert ticket["group_id"] == 123
+    assert ticket["type"] == "incident"
+    # The dropdown takes the option's value, not our key.
+    assert {"id": 701, "value": "technical_issue"} in ticket["custom_fields"]
+    route.assert_awaited_once_with(
+        "The week 3 video just spins.",
+        name="Ada",
+        username="ada",
+        thread_id="",
+        verified=False,
+    )
+
+
+async def test_file_support_ticket_omits_routing_fields_when_routing_gives_none(
+    zendesk_ticket_settings, mocker
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    mocker.patch(
+        "ai_chatbots.zendesk.route_ticket",
+        mocker.AsyncMock(return_value=Routing(tags=["tim_unclassified"])),
+    )
+    zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
+    result = await file_support_ticket(**_ticket_args())
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert result["reference"] == 7
+    assert "priority" not in ticket
+    assert "group_id" not in ticket
+    assert "type" not in ticket
+    assert all(field["id"] != 701 for field in ticket.get("custom_fields", []))
+
+
+def _ticket_posts(client):
+    return [
+        call
+        for call in client.post.call_args_list
+        if not call.args[0].endswith(ZENDESK_OAUTH_TOKEN_PATH)
+    ]
+
+
+def _routed(mocker, group_id=123):
+    return mocker.patch(
+        "ai_chatbots.zendesk.route_ticket",
+        mocker.AsyncMock(
+            return_value=Routing(
+                tags=["tim_type_bug", "tim_team_learner_support"],
+                priority="urgent",
+                group_id=group_id,
+                type_value="technical_issue",
+                zendesk_type="incident",
+            )
+        ),
+    )
+
+
+async def test_file_support_ticket_files_unrouted_when_zendesk_refuses_the_route(
+    zendesk_ticket_settings, mocker
+):
+    """A group id Zendesk doesn't know fails the whole ticket; it must still land."""
+    client = _mock_zendesk_client(
+        mocker,
+        ticket_responses=[
+            # An odd details shape must not stop the re-post: it only feeds a log.
+            _response(mocker, {"details": None}, status_code=422),
+            _response(mocker, {"ticket": {"id": 8}}),
+        ],
+    )
+    _routed(mocker)
+    zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
+
+    result = await file_support_ticket(**_ticket_args(thread_id="thread-1"))
+
+    assert result == {"reference": 8, "stub": False}
+    first, second = _ticket_posts(client)
+    sent = first.kwargs["json"]["ticket"]
+    assert (sent["group_id"], sent["type"]) == (123, "incident")
+    assert {"id": 701, "value": "technical_issue"} in sent["custom_fields"]
+    retry = second.kwargs["json"]["ticket"]
+    assert "group_id" not in retry
+    assert "type" not in retry
+    # The Ticket Type option goes too; the learner's own fields stay.
+    assert [field["id"] for field in retry.get("custom_fields", [])] == [
+        field["id"] for field in sent["custom_fields"] if field["id"] != 701
+    ]
+    # Urgency survives: priority comes from a fixed list Zendesk accepts.
+    assert retry["priority"] == "urgent"
+    assert ZENDESK_ROUTING_REFUSED_TAG in retry["tags"]
+    assert "tim_type_bug" in retry["tags"]
+    assert retry["external_id"] == "thread-1"
+    assert second.kwargs["headers"]["Idempotency-Key"] == "thread-1:unrouted"
+
+
+async def test_file_support_ticket_re_posts_a_refused_type_with_no_team(
+    zendesk_ticket_settings, mocker
+):
+    """A Ticket Type option Zendesk refuses must not stop the ticket either."""
+    client = _mock_zendesk_client(
+        mocker,
+        ticket_responses=[
+            _response(mocker, {}, status_code=422),
+            _response(mocker, {"ticket": {"id": 10}}),
+        ],
+    )
+    _routed(mocker, group_id=None)
+    zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
+
+    result = await file_support_ticket(**_ticket_args())
+
+    assert result == {"reference": 10, "stub": False}
+    retry = _ticket_posts(client)[1].kwargs["json"]["ticket"]
+    assert "type" not in retry
+    assert all(field["id"] != 701 for field in retry.get("custom_fields", []))
+
+
+async def test_file_support_ticket_does_not_retry_a_refused_unrouted_ticket(
+    zendesk_ticket_settings, mocker
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_failing_response(mocker, 422)]
+    )
+    mocker.patch(
+        "ai_chatbots.zendesk.route_ticket",
+        mocker.AsyncMock(return_value=Routing(tags=["tim_unclassified"])),
+    )
+
+    result = await file_support_ticket(**_ticket_args())
+
+    assert result["reason"] == TICKET_REJECTED
+    assert len(_ticket_posts(client)) == 1
+
+
+async def test_file_support_ticket_reports_a_refused_retry_as_rejected(
+    zendesk_ticket_settings, mocker
+):
+    client = _mock_zendesk_client(
+        mocker,
+        ticket_responses=[
+            _failing_response(mocker, 422),
+            _failing_response(mocker, 422),
+        ],
+    )
+    _routed(mocker)
+
+    result = await file_support_ticket(**_ticket_args())
+
+    assert result["reason"] == TICKET_REJECTED
+    assert len(_ticket_posts(client)) == 2
+
+
+async def test_file_support_ticket_refused_group_after_a_remint(
+    zendesk_ticket_settings, mocker, caplog
+):
+    """The worst path the filing budget is sized for: 401, re-mint, 422, re-post."""
+    client = _mock_zendesk_client(
+        mocker,
+        ticket_responses=[
+            _response(mocker, {}, status_code=401),
+            _response(
+                mocker,
+                {"details": {"group_id": [], "requester": ["ada@example.edu"]}},
+                status_code=422,
+            ),
+            _response(mocker, {"ticket": {"id": 9}}),
+        ],
+    )
+    _routed(mocker)
+
+    result = await file_support_ticket(**_ticket_args())
+
+    assert result == {"reference": 9, "stub": False}
+    assert [
+        "group_id" in call.kwargs["json"]["ticket"] for call in _ticket_posts(client)
+    ] == [True, True, False]
+    # Field names only: the values can hold the learner's email.
+    assert "['group_id', 'requester']" in caplog.text
+    assert "ada@example.edu" not in caplog.text
+
+
+async def test_file_support_ticket_unanswered_unrouted_retry_is_uncertain(
+    zendesk_ticket_settings, mocker
+):
+    _mock_zendesk_client(
+        mocker,
+        ticket_responses=[
+            _response(mocker, {}, status_code=422),
+            _failing_response(mocker, 502),
+        ],
+    )
+    _routed(mocker)
+
+    result = await file_support_ticket(**_ticket_args())
+
+    assert result["uncertain"] is True
+
+
+def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
+    settings.REQUESTS_TIMEOUT = 10
+    settings.AI_TICKET_CLASSIFIER = ""
+    off = max_filing_seconds()
+    settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
+    settings.AI_TICKET_CLASSIFIER_TIMEOUT = 4.5
+    # The classifier rounded up, plus a mint and a re-post after a 422.
+    assert max_filing_seconds() == off + 5 + 2 * 10 * HTTPX_TIMEOUT_PHASES
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.freeze_time("2026-12-02 15:00:00")
+async def test_a_filed_ticket_carries_what_the_decision_model_decided(
+    zendesk_ticket_settings, mocker, fake_decision_model
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    words = "Ada Lovelace here, ada@example.edu: the week 3 video just spins."
+
+    with fake_decision_model(
+        choices={"type": "technical_issue"},
+        yes={"blocked": 0.95, "due_within_48h": 0.1},
+    ) as sent:
+        result = await file_support_ticket(
+            **_ticket_args(
+                description=words,
+                name="Ada Lovelace",
+                username="ada",
+                email_verified=True,
+            )
+        )
+
+    assert result["reference"] == 7
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert {"tim_type_technical_issue", "tim_team_mit_learn"} <= set(ticket["tags"])
+    assert ticket["priority"] == "urgent"
+    # Support reads the learner's own words; only the model's copy is redacted.
+    assert words in ticket["comment"]["body"]
+    assert [body["state"] for body in sent] == [
+        "Today is Wednesday 2 December 2026.\n\n"
+        "[name] here, [email]: the week 3 video just spins."
+    ]
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+async def test_a_ticket_still_files_when_the_decision_model_is_down(
+    zendesk_ticket_settings, mocker, fake_decision_model
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    with fake_decision_model(status=503) as sent:
+        result = await file_support_ticket(**_ticket_args())
+
+    assert sent, "the model was never asked"
+    assert result["reference"] == 7
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert "tim_unclassified" in ticket["tags"]
+    assert not any(tag.startswith("tim_team_") for tag in ticket["tags"])
+    assert "priority" not in ticket
