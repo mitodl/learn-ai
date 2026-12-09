@@ -428,9 +428,11 @@ async def test_remember_never_raises(mocker, seeded, async_user, caplog):
 
 async def test_the_tutor_never_writes(mocker, seeded, async_user):
     """The tutor reads notes but never runs extraction."""
-    ask = answers(mocker)
+    # Patched below the try in remember(), which would swallow any failure the
+    # tutor's turn hit on the way to the model calls.
+    remember = mocker.patch("ai_chatbots.memory.LearnerNotes._remember")
     await (await open_notes(async_user, bot="tutor")).remember("m", "r", [])
-    assert ask.prompts == []
+    remember.assert_not_awaited()
 
 
 def test_memory_use_cases():
