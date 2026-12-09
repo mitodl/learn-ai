@@ -78,6 +78,8 @@ async def _admin_redirect(headers):
     await communicator.send_input({"type": "http.request", "body": b""})
     start = await communicator.receive_output(timeout=10)
     await communicator.receive_output(timeout=10)
+    await communicator.send_input({"type": "http.disconnect"})
+    await communicator.wait(1)
     assert start["status"] == 302
     return {k.lower(): v for k, v in start["headers"]}[b"location"].decode()
 
@@ -95,8 +97,7 @@ async def _admin_redirect(headers):
         (b"/\xff", "/admin/login/?next=/admin/"),
     ],
 )
-async def test_forwarded_prefix_in_admin_redirect(settings, prefix, expected):
+async def test_forwarded_prefix_in_admin_redirect(prefix, expected):
     """Django URLs keep the prefix APISIX strips, and ignore anything but /segment."""
-    settings.SECURE_SSL_REDIRECT = False
     headers = [(b"x-forwarded-prefix", prefix)] if prefix else []
     assert await _admin_redirect(headers) == expected
