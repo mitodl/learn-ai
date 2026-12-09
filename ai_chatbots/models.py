@@ -301,8 +301,8 @@ class RoutingConfigRow(TimestampedModel):
         super().save(*args, **kwargs)
 
 
-class SupportTeam(RoutingConfigRow):
-    """Who owns a ticket, and the Zendesk group it is put in."""
+class SupportGroup(RoutingConfigRow):
+    """The Zendesk group a ticket is put in."""
 
     key = models.CharField(
         max_length=40,
@@ -310,7 +310,7 @@ class SupportTeam(RoutingConfigRow):
         validators=[ROUTING_KEY],
         help_text=(
             # No angle brackets: admin renders help_text as HTML.
-            "Used in the ticket's tag, such as tim_team_mit_learn. Name it after "
+            "Used in the ticket's tag, such as tim_group_mit_learn. Name it after "
             "its Zendesk group."
         ),
     )
@@ -354,12 +354,12 @@ class SupportTicketType(RoutingConfigRow):
             "technical_issue. Blank leaves the field unset."
         ),
     )
-    team = models.ForeignKey(
-        SupportTeam,
+    group = models.ForeignKey(
+        SupportGroup,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
-        help_text="Who owns these tickets. Blank leaves the group to Zendesk.",
+        help_text="The Zendesk group these tickets go to. Blank leaves it to Zendesk.",
     )
     active = models.BooleanField(default=True)
     order = models.PositiveIntegerField(default=0)

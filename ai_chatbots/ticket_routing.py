@@ -1,7 +1,7 @@
 """
-Classify a support ticket and decide who owns it and how urgent it is.
+Classify a support ticket and decide its Zendesk group and how urgent it is.
 
-Only classification is a model call. The types and the team that owns each are
+Only classification is a model call. The types and the group each goes to are
 edited in the admin, and start empty: until CS has entered them, routing is
 off. The priority logic stays here, so tone can never set it. Nothing here may
 stop a ticket from being filed: any failure comes back as the "unclassified"
@@ -144,7 +144,7 @@ def load_ticket_types() -> dict[str, SupportTicketType] | None:
     """Return the active types by key, or None (routing off) with fewer than two."""
     types = {
         row.key: row
-        for row in SupportTicketType.objects.filter(active=True).select_related("team")
+        for row in SupportTicketType.objects.filter(active=True).select_related("group")
     }
     if len(types) > 1:
         return types
@@ -367,20 +367,20 @@ async def route_ticket(
             zendesk_type=zendesk_type,
         )
     row = types[classification.type]
-    team = row.team
+    group = row.group
     routing = Routing(
-        tags=[f"tim_type_{row.key}", *([f"tim_team_{team.key}"] if team else [])],
+        tags=[f"tim_type_{row.key}", *([f"tim_group_{group.key}"] if group else [])],
         # Impact and deadline only, never tone.
         priority="urgent" if urgent else "normal",
-        group_id=(team.zendesk_group_id or None) if team else None,
+        group_id=(group.zendesk_group_id or None) if group else None,
         type_value=row.ticket_type_value or None,
         zendesk_type=zendesk_type,
     )
     log.info(
-        "Ticket routed thread=%s %s team=%s priority=%s",
+        "Ticket routed thread=%s %s group=%s priority=%s",
         thread,
         picked,
-        team.key if team else "-",
+        group.key if group else "-",
         routing.priority,
     )
     return routing

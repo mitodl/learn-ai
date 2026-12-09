@@ -216,7 +216,7 @@ async def test_route_ticket_tags_and_prioritises(mocker, settings):
     complete = _classifies_as(mocker, _ticket("technical_issue", blocked=True))
     routed = await route_ticket("My video won't play")
     assert routed == Routing(
-        tags=["tim_type_technical_issue", "tim_team_mit_learn"],
+        tags=["tim_type_technical_issue", "tim_group_mit_learn"],
         priority="urgent",
         group_id=123,
         type_value="technical_issue",
@@ -229,7 +229,7 @@ async def test_route_ticket_tags_and_prioritises(mocker, settings):
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
-async def test_a_type_with_no_team_has_no_group(mocker):
+async def test_a_type_with_no_group_has_no_group_id(mocker):
     _classifies_as(mocker, _ticket("learner_feedback", zendesk="question"))
     routed = await route_ticket("The new dashboard is lovely")
     assert routed == Routing(
@@ -338,7 +338,7 @@ async def test_a_routed_ticket_logs_one_line_without_the_description(mocker, cap
 
     assert (
         "Ticket routed thread=t-1 type=refund p=0.86 runner_up=technical_issue "
-        "p=0.10 zendesk_type=task p=0.90 blocked=no due=yes team=mit_learn "
+        "p=0.10 zendesk_type=task p=0.90 blocked=no due=yes group=mit_learn "
         "priority=urgent"
     ) in caplog.text
     assert "Ada" not in caplog.text
@@ -427,7 +427,7 @@ async def test_a_ticket_runs_through_a_real_decision_model(  # noqa: PLR0913
         routed = await route_ticket("My exam page won't load, Ada.", name="Ada")
 
     assert routed == Routing(
-        tags=["tim_type_technical_issue", "tim_team_mit_learn"],
+        tags=["tim_type_technical_issue", "tim_group_mit_learn"],
         priority=priority,
         group_id=123,
         type_value="technical_issue",
@@ -449,7 +449,7 @@ async def test_a_ticket_runs_through_a_real_decision_model(  # noqa: PLR0913
 
 
 def _admin_types(routing_rows):
-    """Bug (owned by web, in the dropdown) and other (no team)."""
+    """Bug (web group, in the dropdown) and other (no group)."""
     routing_rows.bug.ticket_type_value = "technical_issue"
     routing_rows.bug.save()
     SupportTicketType.objects.create(
@@ -469,7 +469,7 @@ def _admin_types(routing_rows):
         (
             "bug",
             Routing(
-                tags=["tim_type_bug", "tim_team_web"],
+                tags=["tim_type_bug", "tim_group_web"],
                 priority="normal",
                 group_id=123,
                 type_value="technical_issue",
@@ -509,7 +509,7 @@ def test_load_ticket_types_skips_inactive_types(routing_rows):
     config = load_ticket_types()
 
     assert set(config) == {"bug", "other"}
-    assert config["bug"].team == routing_rows.web
+    assert config["bug"].group == routing_rows.web
 
 
 def test_one_type_turns_routing_off(routing_rows, caplog):

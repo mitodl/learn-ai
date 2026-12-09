@@ -1120,7 +1120,7 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
         "ai_chatbots.zendesk.route_ticket",
         mocker.AsyncMock(
             return_value=Routing(
-                tags=["tim_type_bug", "tim_team_web"],
+                tags=["tim_type_bug", "tim_group_web"],
                 priority="urgent",
                 group_id=123,
                 type_value="technical_issue",
@@ -1131,7 +1131,7 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
     zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
     await file_support_ticket(**_ticket_args(name="Ada", username="ada"))
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert {"tim_type_bug", "tim_team_web"} <= set(ticket["tags"])
+    assert {"tim_type_bug", "tim_group_web"} <= set(ticket["tags"])
     assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
     assert ticket["priority"] == "urgent"
     assert ticket["group_id"] == 123
@@ -1179,7 +1179,7 @@ def _routed(mocker, group_id=123):
         "ai_chatbots.zendesk.route_ticket",
         mocker.AsyncMock(
             return_value=Routing(
-                tags=["tim_type_bug", "tim_team_learner_support"],
+                tags=["tim_type_bug", "tim_group_learner_support"],
                 priority="urgent",
                 group_id=group_id,
                 type_value="technical_issue",
@@ -1226,7 +1226,7 @@ async def test_file_support_ticket_files_unrouted_when_zendesk_refuses_the_route
     assert second.kwargs["headers"]["Idempotency-Key"] == "thread-1:unrouted"
 
 
-async def test_file_support_ticket_re_posts_a_refused_type_with_no_team(
+async def test_file_support_ticket_re_posts_a_refused_type_with_no_group(
     zendesk_ticket_settings, mocker
 ):
     """A Ticket Type option Zendesk refuses must not stop the ticket either."""
@@ -1366,7 +1366,7 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
 
     assert result["reference"] == 7
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert {"tim_type_technical_issue", "tim_team_mit_learn"} <= set(ticket["tags"])
+    assert {"tim_type_technical_issue", "tim_group_mit_learn"} <= set(ticket["tags"])
     assert ticket["priority"] == "urgent"
     assert ticket["type"] == "incident"
     # Support reads the learner's own words; only the model's copy is redacted.
@@ -1391,5 +1391,5 @@ async def test_a_ticket_still_files_when_the_decision_model_is_down(
     assert result["reference"] == 7
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
     assert "tim_unclassified" in ticket["tags"]
-    assert not any(tag.startswith("tim_team_") for tag in ticket["tags"])
+    assert not any(tag.startswith("tim_group_") for tag in ticket["tags"])
     assert "priority" not in ticket
