@@ -344,12 +344,7 @@ async def route_ticket(
         runner_up, runner_up_p = _runner_up(result, classification.type)
         unsure = probability < settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
         zendesk_type = classification.zendesk_type
-        # Only logged, so a missing one mustn't throw the classification away.
-        zendesk_p = (
-            result.provider_details["probabilities"]
-            .get("zendesk_type", {})
-            .get(zendesk_type, 0.0)
-        )
+        zendesk_p = _probability(result, "zendesk_type", zendesk_type)
         picked = (
             f"type={classification.type} p={probability:.2f} "
             f"runner_up={runner_up} p={runner_up_p:.2f} "
@@ -367,8 +362,6 @@ async def route_ticket(
     if unsure:
         # Tells an unsure pick from a failure when tuning the cutoff.
         log.info("Ticket unrouted (unsure) thread=%s %s", thread, picked)
-        # Blocked, due and the Zendesk Type are asked on their own, so an unsure
-        # type keeps them.
         return Routing(
             tags=[UNCLASSIFIED_TAG],
             priority="urgent" if urgent else None,
