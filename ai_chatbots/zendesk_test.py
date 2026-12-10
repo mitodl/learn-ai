@@ -1116,22 +1116,11 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
     client = _mock_zendesk_client(
         mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
     )
-    route = mocker.patch(
-        "ai_chatbots.zendesk.route_ticket",
-        mocker.AsyncMock(
-            return_value=Routing(
-                tags=["tim_type_bug", "tim_group_web"],
-                priority="urgent",
-                group_id=123,
-                type_value="technical_issue",
-                zendesk_type="incident",
-            )
-        ),
-    )
+    route = _routed(mocker)
     zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
     await file_support_ticket(**_ticket_args(name="Ada", username="ada"))
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert {"tim_type_bug", "tim_group_web"} <= set(ticket["tags"])
+    assert {"tim_type_bug", "tim_group_learner_support"} <= set(ticket["tags"])
     assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
     assert ticket["priority"] == "urgent"
     assert ticket["group_id"] == 123

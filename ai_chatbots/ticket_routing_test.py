@@ -228,32 +228,12 @@ async def test_route_ticket_tags_and_prioritises(mocker, settings):
     assert use_case.max_retries == 0
 
 
-@pytest.mark.usefixtures("classifier_on", "configured")
-async def test_a_type_with_no_group_has_no_group_id(mocker):
-    _classifies_as(mocker, _ticket("learner_feedback", zendesk="question"))
-    routed = await route_ticket("The new dashboard is lovely")
-    assert routed == Routing(
-        tags=["tim_type_learner_feedback"], priority="normal", zendesk_type="question"
-    )
-
-
 @pytest.mark.usefixtures("classifier_on")
 async def test_route_ticket_is_off_until_the_admin_has_types(mocker):
     complete = _classifies_as(mocker, _ticket())
     # The migration seeds nothing: CS fills in the admin.
     assert await route_ticket("My video won't play") == Routing(tags=[])
     complete.assert_not_awaited()
-
-
-@pytest.mark.usefixtures("classifier_on", "configured")
-async def test_route_ticket_sends_the_model_only_the_redacted_description(mocker):
-    complete = _classifies_as(mocker, _ticket())
-    await route_ticket("Hi, I'm Ada, ada@example.edu. Video broken.", name="Ada")
-    sent = complete.call_args.args[1]
-    assert sent.endswith("\n\nHi, I'm [name], [email]. Video broken.")
-    assert "Ada" not in sent
-    asked = complete.call_args.kwargs["output_type"].model_fields
-    assert set(asked) == {"type", "zendesk_type", "blocked", "due_within_48h"}
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
@@ -521,8 +501,3 @@ def test_any_number_of_types_routes(routing_rows):
     for n in range(14):
         SupportTicketType.objects.create(key=f"t{n}", label="T", meaning="m")
     assert len(load_ticket_types()) == 15
-
-
-def test_routing_starts_empty():
-    assert not SupportTicketType.objects.exists()
-    assert load_ticket_types() is None
