@@ -58,7 +58,10 @@ MAX_YEAR = 2100
 
 
 class Routing(NamedTuple):
-    """What routing adds to a ticket. Off or unclassified is tags only."""
+    """
+    What routing adds to a ticket. Off or failed is tags only; unsure adds
+    urgency and the Zendesk Type.
+    """
 
     tags: list[str]
     priority: str | None = None
@@ -287,9 +290,9 @@ async def route_ticket(
     """
     Return what routing adds to a ticket: nothing when routing is off.
 
-    Never raises: a slow, failing or unsure classifier yields only the
-    unclassified tag (plus urgency, when the learner is blocked or due, and the
-    Zendesk Type), and the ticket is filed regardless. Logs one line per ticket,
+    Never raises: a slow or failing classifier yields only the unclassified tag,
+    and an unsure one the tag plus urgency (when the learner is blocked or due)
+    and the Zendesk Type. The ticket is filed regardless. Logs one line per ticket,
     with no learner text; thread_id is the ticket's external_id, and names the
     model call's trace (Opik). Signed in or not, urgency is the same: learners
     don't have to sign in to ask for help.
@@ -341,7 +344,12 @@ async def route_ticket(
         runner_up, runner_up_p = _runner_up(result, classification.type)
         unsure = probability < settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
         zendesk_type = classification.zendesk_type
-        zendesk_p = _probability(result, "zendesk_type", zendesk_type)
+        # Only logged, so a missing one mustn't throw the classification away.
+        zendesk_p = (
+            result.provider_details["probabilities"]
+            .get("zendesk_type", {})
+            .get(zendesk_type, 0.0)
+        )
         picked = (
             f"type={classification.type} p={probability:.2f} "
             f"runner_up={runner_up} p={runner_up_p:.2f} "

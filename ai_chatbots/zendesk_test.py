@@ -1213,13 +1213,12 @@ async def test_file_support_ticket_files_unrouted_when_zendesk_refuses_the_route
     assert {"id": 701, "value": "technical_issue"} in sent["custom_fields"]
     retry = second.kwargs["json"]["ticket"]
     assert "group_id" not in retry
-    assert "type" not in retry
     # The Ticket Type option goes too; the learner's own fields stay.
     assert [field["id"] for field in retry.get("custom_fields", [])] == [
         field["id"] for field in sent["custom_fields"] if field["id"] != 701
     ]
-    # Urgency survives: priority comes from a fixed list Zendesk accepts.
-    assert retry["priority"] == "urgent"
+    # Priority and Type survive: they come from fixed lists Zendesk accepts.
+    assert (retry["priority"], retry["type"]) == ("urgent", "incident")
     assert ZENDESK_ROUTING_REFUSED_TAG in retry["tags"]
     assert "tim_type_bug" in retry["tags"]
     assert retry["external_id"] == "thread-1"
@@ -1244,7 +1243,7 @@ async def test_file_support_ticket_re_posts_a_refused_type_with_no_group(
 
     assert result == {"reference": 10, "stub": False}
     retry = _ticket_posts(client)[1].kwargs["json"]["ticket"]
-    assert "type" not in retry
+    assert retry["type"] == "incident"
     assert all(field["id"] != 701 for field in retry.get("custom_fields", []))
 
 
@@ -1256,7 +1255,10 @@ async def test_file_support_ticket_does_not_retry_a_refused_unrouted_ticket(
     )
     mocker.patch(
         "ai_chatbots.zendesk.route_ticket",
-        mocker.AsyncMock(return_value=Routing(tags=["tim_unclassified"])),
+        # An unsure ticket keeps its Type, which a re-post would send again.
+        mocker.AsyncMock(
+            return_value=Routing(tags=["tim_unclassified"], zendesk_type="question")
+        ),
     )
 
     result = await file_support_ticket(**_ticket_args())
@@ -1393,3 +1395,4 @@ async def test_a_ticket_still_files_when_the_decision_model_is_down(
     assert "tim_unclassified" in ticket["tags"]
     assert not any(tag.startswith("tim_group_") for tag in ticket["tags"])
     assert "priority" not in ticket
+    assert "type" not in ticket
