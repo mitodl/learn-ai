@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.9.1] - 2026-12-09
+
+### Changes
+
+- **Keep the /ai prefix in admin links on MIT Learn's API host** (#233) by zamanafzal@gmail.com
+- **Count throttled chat requests with an OTel counter** (#230) by zamanafzal@gmail.com
+- **Bump smoot-design to 6.44.1 for the tutor's multi-line math fix** (#231) by mrbertrand@gmail.com
+- **Read signed thread cookies, and keep cookies on throttled responses** (#224) by mrbertrand@gmail.com
+- **Send the ticket's reply-to back to the support widget after filing** (#210) by zamanafzal@gmail.com
+
 ## [2026.12.7.1] - 2026-12-07
 
 ### Changes
