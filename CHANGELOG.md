@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.10.1] - 2026-12-10
+
+### Changes
+
+- **Update dependency @typescript-eslint/utils to v8.75.0** (#183) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency ai to v5.0.296** (#185) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency astral-sh/uv to v0.13.12** (#186) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency prek to v0.6.0** (#189) by 29139614+renovate[bot]@users.noreply.github.com
+- **Pin dependencies** (#204) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update docker/dockerfile:1 Docker digest to 572cebb** (#211) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency axios to v1.22.0** (#187) by 29139614+renovate[bot]@users.noreply.github.com
+- **Read and write learner memory through ol-llm's memory interface** (#201) by tmacey@mit.edu
+
 ## [2026.12.9.1] - 2026-12-09
 
 ### Changes
