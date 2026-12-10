@@ -56,7 +56,7 @@ dependencies = [
     "psycopg[c]>=3.2.4,<4",
     "psycopg-pool>=3.2.4,<4",
     "pygithub>=2.0.0,<3",
-    "redis>=5.0.0,<6",
+    "redis>=6.4.0,<8",  # kombu 5.7 needs >=6.4; 8.0 defaults to RESP3 and a 5s socket timeout
     "requests>=2.31.0,<3",
     "ruff==0.17.3",
     "sentry-sdk[django, langgraph]>=2.37.1,<3",
