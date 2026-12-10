@@ -20,6 +20,7 @@ from urllib.parse import urljoin
 import dj_database_url
 from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
+from mitol.common.envs import import_settings_modules
 
 from main.envs import (
     get_bool,
@@ -128,6 +129,8 @@ INSTALLED_APPS = (
     "main",
     "openapi",
     "users",
+    # After users: both ship a promote_user command, and the first app listed wins.
+    "mitol.apigateway.apps.ApigatewayApp",
     "ai_chatbots",
     "health_check",
     "health_check.cache",
@@ -177,7 +180,7 @@ MIDDLEWARE = (
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    "main.middleware.apisix_user.ApisixUserMiddleware",
+    "mitol.apigateway.middleware.ApisixUserMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "hijack.middleware.HijackUserMiddleware",
@@ -283,9 +286,13 @@ USE_I18N = True
 USE_TZ = True
 
 # Social Auth configurations - [START]
+# No ModelBackend. The APISIX middleware logs a session out when the gateway's
+# userinfo header disappears only if the session was stored under a
+# RemoteUserBackend, so a ModelBackend session would outlive a gateway logout.
+# Leaving ModelBackend out makes Django drop the sessions the old middleware
+# stored under it; the header re-establishes them through ApisixRemoteUserBackend.
 AUTHENTICATION_BACKENDS = (
-    # the following needs to stay here to allow login of local users
-    "django.contrib.auth.backends.ModelBackend",
+    "mitol.apigateway.backends.ApisixRemoteUserBackend",
     "guardian.backends.ObjectPermissionBackend",
 )
 
@@ -866,18 +873,13 @@ AI_RESOURCE_FACTS_CACHE_DURATION = get_int(
 )
 
 
-# APISIX middleware settings
-APISIX_USERDATA_MAP = {
-    "users_user": {
-        "email": "email",
-        "global_id": "sub",
-        "username": "preferred_username",
-        "name": "name",
-    },
-    "users_userprofile": {
-        "country_code": None,
-    },
-}
+# APISIX gateway authentication (mitol-django-apigateway). The default
+# MITOL_APIGATEWAY_USERINFO_MODEL_MAP maps sub, preferred_username, email and
+# name onto global_id, username, email and name.
+import_settings_modules("mitol.apigateway.settings")
+# Nothing else writes learn-ai's users (no SCIM), so existing users pick up
+# Keycloak changes from the userinfo header.
+MITOL_APIGATEWAY_USERINFO_UPDATE = get_bool("MITOL_APIGATEWAY_USERINFO_UPDATE", True)  # noqa: FBT003
 
 # OpenTelemetry configuration (consumed by mitol-django-observability plugin).
 # OTel is activated when OPENTELEMETRY_ENDPOINT (or OTEL_EXPORTER_OTLP_ENDPOINT

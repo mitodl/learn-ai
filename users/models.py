@@ -86,7 +86,10 @@ class User(AbstractBaseUser, TimestampedModel, PermissionsMixin):
     username = models.CharField(unique=True, max_length=150)
     email = models.EmailField(blank=False, unique=True)
     name = models.CharField(blank=True, default="", max_length=255)
-    global_id = models.CharField(blank=True, default="", max_length=128)
+    # Keycloak's sub. NULL for local users, which have none.
+    global_id = models.CharField(
+        blank=True, null=True, default=None, unique=True, max_length=128
+    )
     is_staff = models.BooleanField(
         default=False, help_text="The user can access the admin site"
     )

@@ -43,6 +43,7 @@ dependencies = [
     "langsmith>=0.14,<0.15",
     "litellm>=1.105.6,<1.106",  # 1.106+ needs mcp for tool calls (BerriAI/litellm#46045); lift once a release has the fix (#45961)
     "markdown2>=2.5.2,<3",
+    "mitol-django-apigateway>=2026.12.10",
     "mitol-django-observability>=2026.8.19",
     "setuptools<85",
     "named-enum>=1.4.0,<2",
@@ -119,6 +120,7 @@ exclude-newer = "7d"
 required-version = ">=0.9.17"
 
 [tool.uv.exclude-newer-package]
+mitol-django-apigateway = "0d"
 mitol-django-common = "0d"
 mitol-django-observability = "0d"
 mitol-drf-lint = "0d"

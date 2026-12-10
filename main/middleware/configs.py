@@ -1,10 +1,8 @@
 import logging
 
-from channels.auth import AuthMiddlewareStack
 from django.conf import settings
+from mitol.apigateway.middleware_channels import ApisixAuthMiddlewareStack
 from starlette.middleware.cors import CORSMiddleware
-
-from users.middleware import ApisixChannelAuthMiddleware
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +21,4 @@ def cors_middleware(app):
     )
 
 
-HTTP_MIDDLEWARE = [cors_middleware, AuthMiddlewareStack, ApisixChannelAuthMiddleware]
-
-WS_MIDDLEWARE = [AuthMiddlewareStack]
+HTTP_MIDDLEWARE = [cors_middleware, ApisixAuthMiddlewareStack]
