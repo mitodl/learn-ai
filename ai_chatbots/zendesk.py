@@ -62,24 +62,27 @@ HTTPX_TIMEOUT_PHASES = 4
 # Clear of the longest real user agents - an in-app webview runs past 250 - so
 # this only bounds a caller that decides to send something else.
 MAX_USER_AGENT_LENGTH = 512
-# First match wins. Edge, Opera and Samsung Internet also send Chrome/, and
-# every iOS browser also sends Safari/, so those come before Chrome and Safari.
+# First match wins. Edge, Opera, Samsung Internet and in-app browsers also send
+# Chrome/, and every iOS browser also sends Safari/, so those come before
+# Chrome and Safari. "; wv)" marks an Android app's built-in browser (WebView).
 BROWSER_PATTERNS = (
+    ("Android in-app browser, Chrome", re.compile(r"; wv\).*?\bChrome/(\d+)")),
     ("Edge", re.compile(r"\bEdg(?:e|A|iOS)?/(\d+)")),
-    ("Opera", re.compile(r"\bOPR/(\d+)")),
+    ("Opera", re.compile(r"\bOP[RT]/(\d+)")),
     ("Samsung Internet", re.compile(r"\bSamsungBrowser/(\d+)")),
     ("Firefox", re.compile(r"\b(?:Firefox|FxiOS)/(\d+)")),
     ("Chrome", re.compile(r"\b(?:Chrome|CriOS)/(\d+)")),
     ("Safari", re.compile(r"\bVersion/(\d+)\S* (?:Mobile/\S+ )?Safari/")),
 )
 # (token, name, version pattern), first token found wins. Android before Linux
-# because Android also says Linux. Windows 11 still sends NT 10.0. iPadOS in
-# desktop mode sends macOS Safari's exact user agent, so Macintosh cannot rule
-# out an iPad.
-APPLE_MOBILE_VERSION = re.compile(r"\bOS (\d+)(?:_(\d+))?")
+# because Android also says Linux. No version where browsers freeze it: Chrome
+# 110+ on Android always sends "Android 10; K", Safari on iOS 26 sends an iOS
+# 18 version, and Windows 11 still sends NT 10.0. iPadOS in desktop mode sends
+# macOS Safari's exact user agent, so Macintosh cannot rule out an iPad.
 OPERATING_SYSTEMS = (
-    ("iPad", "iPadOS", APPLE_MOBILE_VERSION),
-    ("iPhone", "iOS", APPLE_MOBILE_VERSION),
+    ("iPad", "iPadOS", None),
+    ("iPhone", "iOS", None),
+    ("Android 10; K)", "Android", None),
     ("Android", "Android", re.compile(r"\bAndroid (\d+)(?:\.(\d+))?")),
     ("CrOS", "ChromeOS", None),
     ("Windows NT 10.0", "Windows 10 or 11", None),
@@ -338,7 +341,7 @@ def _operating_system(user_agent: str) -> str:
 
 def _device_summary(user_agent: str) -> str:
     """
-    Describe the device for an agent, e.g. "Phone, iOS 18.1", or return "".
+    Describe the device for an agent, e.g. "Phone, iOS", or return "".
 
     Takes the raw header, for the same reason _device_tag does.
     """

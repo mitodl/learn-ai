@@ -76,8 +76,10 @@ UA_IPHONE_SAFARI = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 )
+# Chrome 110+ on Android sends "Android 10; K" whatever the real version and
+# model are.
 UA_ANDROID_PHONE_CHROME = (
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 )
 UA_IPAD_SAFARI = (
@@ -85,8 +87,23 @@ UA_IPAD_SAFARI = (
     "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 )
 UA_ANDROID_TABLET_CHROME = (
-    "Mozilla/5.0 (Linux; Android 14; SM-X810) AppleWebKit/537.36 "
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+# An Android app's built-in browser, marked by "; wv)".
+UA_ANDROID_WEBVIEW = (
+    "Mozilla/5.0 (Linux; Android 14; SM-S921B Build/UP1A.231005.007; wv) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.81 "
+    "Mobile Safari/537.36"
+)
+# Safari on iOS 26 reports an iOS 18 version.
+UA_IPHONE_SAFARI_26 = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+)
+UA_IPHONE_OPERA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 OPT/5.0.0"
 )
 UA_ANDROID_TABLET_FIREFOX = (
     "Mozilla/5.0 (Android 10; Tablet; rv:152.0) Gecko/152.0 Firefox/152.0"
@@ -870,6 +887,9 @@ async def test_file_support_ticket_adds_the_browser_line_with_no_page_url(
         (UA_IPAD_SAFARI, "Safari 18"),
         (UA_ANDROID_PHONE_CHROME, "Chrome 131"),
         (UA_ANDROID_SAMSUNG, "Samsung Internet 27"),
+        (UA_ANDROID_WEBVIEW, "Android in-app browser, Chrome 131"),
+        (UA_IPHONE_OPERA, "Opera 5"),
+        (UA_IPHONE_SAFARI_26, "Safari 26"),
         (UA_ANDROID_TABLET_FIREFOX, "Firefox 152"),
         ("curl/8.7.1", ""),
         ("MITBot/1.0", ""),
@@ -887,11 +907,15 @@ def test_browser_summary(user_agent, expected):
         # Windows 11 still reports NT 10.0, so the two can't be told apart.
         (UA_WINDOWS_CHROME, "Desktop, Windows 10 or 11"),
         (UA_CHROMEOS, "Desktop, ChromeOS"),
-        (UA_IPHONE_SAFARI, "Phone, iOS 18.1"),
-        (UA_IPHONE_CHROME, "Phone, iOS 18.1"),
-        (UA_IPAD_SAFARI, "Tablet, iPadOS 18.1"),
-        (UA_ANDROID_PHONE_CHROME, "Phone, Android 14"),
-        (UA_ANDROID_TABLET_CHROME, "Tablet, Android 14"),
+        # No iOS version: Safari on iOS 26 reports iOS 18.
+        (UA_IPHONE_SAFARI, "Phone, iOS"),
+        (UA_IPHONE_SAFARI_26, "Phone, iOS"),
+        (UA_IPHONE_CHROME, "Phone, iOS"),
+        (UA_IPAD_SAFARI, "Tablet, iPadOS"),
+        # Chrome's frozen "Android 10; K" is not the real version.
+        (UA_ANDROID_PHONE_CHROME, "Phone, Android"),
+        (UA_ANDROID_TABLET_CHROME, "Tablet, Android"),
+        (UA_ANDROID_WEBVIEW, "Phone, Android 14"),
         (UA_ANDROID_TABLET_FIREFOX, "Tablet, Android 10"),
         # Also what an iPad sends in desktop mode, so no Desktop and no macOS.
         (UA_MAC_SAFARI, "Mac or iPad"),
