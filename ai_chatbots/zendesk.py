@@ -185,12 +185,8 @@ async def _post_ticket(
 
 
 def _without_routing_fields(ticket_data: dict) -> dict:
-    """Drop the group, Type and Ticket Type option routing set; keep priority."""
-    unrouted = {
-        key: value
-        for key, value in ticket_data.items()
-        if key not in ("group_id", "type")
-    }
+    """Drop the group and Ticket Type option routing set; keep priority and Type."""
+    unrouted = {key: value for key, value in ticket_data.items() if key != "group_id"}
     fields = [
         field
         for field in ticket_data.get("custom_fields", [])
@@ -208,9 +204,9 @@ async def _unrouted_if_refused(client, response, ticket_data: dict, thread_id: s
 
     Zendesk refuses the whole ticket for a group id it doesn't know (a typo in
     the admin), and may for a Ticket Type option it doesn't have, so it is
-    filed without them rather than not at all. Priority stays: it comes from a
-    fixed list Zendesk always accepts. A new key: the refused request created
-    nothing to de-duplicate.
+    filed without them rather than not at all. Priority and Type stay: they come
+    from fixed lists Zendesk always accepts. A new key: the refused request
+    created nothing to de-duplicate.
     """
     if response.status_code != HTTPStatus.UNPROCESSABLE_ENTITY:
         return response
@@ -226,7 +222,7 @@ async def _unrouted_if_refused(client, response, ticket_data: dict, thread_id: s
     # The details may name a field routing didn't set; the re-post tells which.
     log.warning(
         "Zendesk refused the ticket (422, fields %s); filing it again without "
-        "the routing group and type",
+        "the routing group and Ticket Type option",
         refused,
     )
     unrouted["tags"] = [*ticket_data["tags"], ZENDESK_ROUTING_REFUSED_TAG]
@@ -383,7 +379,6 @@ async def file_support_ticket(  # noqa: PLR0913
         name=name,
         username=username,
         thread_id=thread_id,
-        verified=email_verified,
     )
     tags.extend(routing.tags)
     custom_fields = _custom_fields(page_url, name, username, routing)

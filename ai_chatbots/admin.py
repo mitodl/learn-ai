@@ -4,7 +4,7 @@ from django.contrib import admin
 
 from ai_chatbots.models import (
     LLMModel,
-    SupportTeam,
+    SupportGroup,
     SupportTicketType,
     SupportWidgetText,
     UserChatSession,
@@ -75,16 +75,14 @@ class SupportTicketTypeAdmin(RoutingOptionAdmin):
     list_display = (
         "label",
         "key",
-        "team",
+        "group",
         "ticket_type_value",
-        "zendesk_type",
-        "low_priority",
         "active",
         "order",
     )
-    list_filter = ("active", "team")
+    list_filter = ("active", "group")
 
 
-@admin.register(SupportTeam)
-class SupportTeamAdmin(RoutingOptionAdmin):
+@admin.register(SupportGroup)
+class SupportGroupAdmin(RoutingOptionAdmin):
     list_display = ("label", "key", "zendesk_group_id")

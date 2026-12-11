@@ -25,7 +25,7 @@ from ai_chatbots.factories import (
     VideoGPTAgentStateFactory,
 )
 from ai_chatbots.models import (
-    SupportTeam,
+    SupportGroup,
     SupportTicketType,
     SupportWidgetText,
 )
@@ -426,36 +426,34 @@ def fake_decision_model():
 
 @pytest.fixture
 def routing_rows():
-    """Two teams and one type, owned by the web team."""
-    triage = SupportTeam.objects.create(key="general_triage", label="General triage")
-    web = SupportTeam.objects.create(key="web", label="Web", zendesk_group_id=123)
+    """Two groups and one type, in the web group."""
+    triage = SupportGroup.objects.create(key="general_triage", label="General triage")
+    web = SupportGroup.objects.create(key="web", label="Web", zendesk_group_id=123)
     bug = SupportTicketType.objects.create(
-        key="bug", label="Bug", meaning="Broken", team=web
+        key="bug", label="Bug", meaning="Broken", group=web
     )
     return SimpleNamespace(bug=bug, triage=triage, web=web)
 
 
 def _routing_config():
-    """Named the Zendesk way: types after Ticket Type options, teams after groups."""
-    mit_learn = SupportTeam(key="mit_learn", label="MIT Learn", zendesk_group_id=123)
+    """Named after the Zendesk Ticket Type options and groups."""
+    mit_learn = SupportGroup(key="mit_learn", label="MIT Learn", zendesk_group_id=123)
     return {
         "technical_issue": SupportTicketType(
             key="technical_issue",
             meaning="Something on the site or in a course does not work",
             ticket_type_value="technical_issue",
-            zendesk_type="incident",
-            team=mit_learn,
+            group=mit_learn,
         ),
         "refund": SupportTicketType(
             key="refund",
             meaning="Asks for money back, or about a payment or a charge",
             ticket_type_value="refund",
-            team=mit_learn,
+            group=mit_learn,
         ),
         "learner_feedback": SupportTicketType(
             key="learner_feedback",
             meaning="Gives an opinion without asking for help",
-            low_priority=True,
         ),
     }
 
