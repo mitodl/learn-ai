@@ -2184,11 +2184,16 @@ class SupportBot(TruncatingChatbot):
         files the second one.
         """
         # as_node is required: with no checkpoint to infer from, or more than one
-        # candidate, LangGraph refuses the write as ambiguous.
+        # candidate, LangGraph refuses the write as ambiguous. One write per
+        # message because the chat history API reads one message per checkpoint.
+        # The state goes with the first, so a ticket on record lands soonest.
         await self.agent.aupdate_state(
             self.config,
-            {"messages": [HumanMessage(message), AIMessage(reply)], **extra_state},
+            {"messages": [HumanMessage(message)], **extra_state},
             as_node="agent",
+        )
+        await self.agent.aupdate_state(
+            self.config, {"messages": [AIMessage(reply)]}, as_node="agent"
         )
         yield reply
         metadata = await self.get_metadata(
