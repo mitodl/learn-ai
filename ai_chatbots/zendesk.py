@@ -7,6 +7,7 @@ emit a tool call, so this returns a dict rather than tools.py's JSON string.
 
 import logging
 import math
+import re
 from http import HTTPStatus
 from uuid import uuid4
 
@@ -61,6 +62,39 @@ HTTPX_TIMEOUT_PHASES = 4
 # Clear of the longest real user agents - an in-app webview runs past 250 - so
 # this only bounds a caller that decides to send something else.
 MAX_USER_AGENT_LENGTH = 512
+# First match wins. Edge, Opera, Samsung Internet and in-app browsers also send
+# Chrome/, and every iOS browser also sends Safari/, so those come before
+# Chrome and Safari. "; wv)" marks an Android app's built-in browser (WebView).
+BROWSER_PATTERNS = (
+    ("Android in-app browser, Chrome", re.compile(r"; wv\).*?\bChrome/(\d+)")),
+    ("Edge", re.compile(r"\bEdg(?:e|A|iOS)?/(\d+)")),
+    ("Opera", re.compile(r"\bOP[RT]/(\d+)")),
+    ("Samsung Internet", re.compile(r"\bSamsungBrowser/(\d+)")),
+    ("Firefox", re.compile(r"\b(?:Firefox|FxiOS)/(\d+)")),
+    ("Chrome", re.compile(r"\b(?:Chrome|CriOS)/(\d+)")),
+    ("Safari", re.compile(r"\bVersion/(\d+)\S* (?:Mobile/\S+ )?Safari/")),
+)
+# (token, name, version pattern), first token found wins. Android before Linux
+# because Android also says Linux. No version where browsers freeze it: Chrome
+# 110+ on Android always sends "Android 10; K", Safari on iOS 26 sends an iOS
+# 18 version, and Windows 11 still sends NT 10.0. iPadOS in desktop mode sends
+# macOS Safari's exact user agent, so Macintosh cannot rule out an iPad.
+OPERATING_SYSTEMS = (
+    ("iPad", "iPadOS", None),
+    ("iPhone", "iOS", None),
+    ("Android 10; K)", "Android", None),
+    ("Android", "Android", re.compile(r"\bAndroid (\d+)(?:\.(\d+))?")),
+    ("CrOS", "ChromeOS", None),
+    ("Windows NT 10.0", "Windows 10 or 11", None),
+    ("Windows", "Windows", None),
+    ("Macintosh", "Mac or iPad", None),
+    ("Linux", "Linux", None),
+)
+DEVICE_KINDS = {
+    ZENDESK_DEVICE_DESKTOP_TAG: "Desktop",
+    ZENDESK_DEVICE_MOBILE_TAG: "Phone",
+    ZENDESK_DEVICE_TABLET_TAG: "Tablet",
+}
 
 # Why the filing failed, for a caller deciding whether a retry is worth offering.
 # Zendesk turned the ticket down and will turn the same one down again.
@@ -275,18 +309,58 @@ def _brand_and_form() -> dict:
 
 def _clean_user_agent(user_agent: str) -> str:
     """
-    Fold the header onto one bounded line, so it stays a single Browser: entry
-    instead of adding lines to the body.
+    Fold the header onto one bounded line, so it stays a single User agent:
+    entry instead of adding lines to the body.
     """
     collapsed = " ".join((user_agent or "").split())
     return collapsed[:MAX_USER_AGENT_LENGTH]
 
 
-def _ticket_body(description: str, page_url: str, browser: str) -> str:
+def _browser_summary(user_agent: str) -> str:
+    """
+    Name the browser for an agent, e.g. "Chrome 131", or return "" when it is
+    not one we recognise. Takes the cleaned, bounded header.
+    """
+    for name, pattern in BROWSER_PATTERNS:
+        match = pattern.search(user_agent)
+        if match:
+            return f"{name} {match.group(1)}"
+    return ""
+
+
+def _operating_system(user_agent: str) -> str:
+    """Name the OS, with its version when the user agent gives one."""
+    for token, name, version_pattern in OPERATING_SYSTEMS:
+        if token in user_agent:
+            match = version_pattern and version_pattern.search(user_agent)
+            if match:
+                return f"{name} {'.'.join(part for part in match.groups() if part)}"
+            return name
+    return ""
+
+
+def _device_summary(user_agent: str) -> str:
+    """
+    Describe the device for an agent, e.g. "Phone, iOS", or return "".
+
+    Takes the raw header, for the same reason _device_tag does.
+    """
+    user_agent = user_agent or ""
+    kind = DEVICE_KINDS.get(_device_tag(user_agent), "")
+    return ", ".join(part for part in (kind, _operating_system(user_agent)) if part)
+
+
+def _ticket_body(description: str, page_url: str, user_agent: str) -> str:
     """Build the body: the learner's own words, then the context we have."""
+    cleaned = _clean_user_agent(user_agent)
     details = [
         f"{label}: {value}"
-        for label, value in (("Page", page_url), ("Browser", browser))
+        for label, value in (
+            ("Page", page_url),
+            ("Browser", _browser_summary(cleaned)),
+            ("Device", _device_summary(user_agent)),
+            ("User agent", cleaned),
+        )
         if value
     ]
     return f"{description}\n\n" + "\n".join(details) if details else description
@@ -368,8 +442,7 @@ async def file_support_ticket(  # noqa: PLR0913
         )
         return {"reference": f"STUB-{uuid4().hex[:8].upper()}", "stub": True}
 
-    browser = _clean_user_agent(user_agent)
-    body = _ticket_body(description, page_url, browser)
+    body = _ticket_body(description, page_url, user_agent)
     tags = [ZENDESK_SUPPORT_INTAKE_TAG]
     if not email_verified:
         tags.append(ZENDESK_UNVERIFIED_REQUESTER_TAG)

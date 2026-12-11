@@ -37,6 +37,8 @@ from ai_chatbots.zendesk import (
     TICKET_UNSENT,
     ZENDESK_TOKEN_CACHE_KEY,
     ZENDESK_TOKEN_LIFETIME,
+    _browser_summary,
+    _device_summary,
     file_support_ticket,
     max_filing_seconds,
 )
@@ -74,8 +76,10 @@ UA_IPHONE_SAFARI = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 )
+# Chrome 110+ on Android sends "Android 10; K" whatever the real version and
+# model are.
 UA_ANDROID_PHONE_CHROME = (
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 )
 UA_IPAD_SAFARI = (
@@ -83,8 +87,23 @@ UA_IPAD_SAFARI = (
     "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 )
 UA_ANDROID_TABLET_CHROME = (
-    "Mozilla/5.0 (Linux; Android 14; SM-X810) AppleWebKit/537.36 "
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+# An Android app's built-in browser, marked by "; wv)".
+UA_ANDROID_WEBVIEW = (
+    "Mozilla/5.0 (Linux; Android 14; SM-S921B Build/UP1A.231005.007; wv) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.81 "
+    "Mobile Safari/537.36"
+)
+# Safari on iOS 26 reports an iOS 18 version.
+UA_IPHONE_SAFARI_26 = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+)
+UA_IPHONE_OPERA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 OPT/5.0.0"
 )
 UA_ANDROID_TABLET_FIREFOX = (
     "Mozilla/5.0 (Android 10; Tablet; rv:152.0) Gecko/152.0 Firefox/152.0"
@@ -93,6 +112,28 @@ UA_ANDROID_TABLET_FIREFOX = (
 UA_ANDROID_TABLET_DESKTOP_MODE = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+# Chromium-based browsers that carry a Chrome/ token besides their own.
+UA_WINDOWS_EDGE = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+)
+UA_WINDOWS_OPERA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 OPR/116.0.0.0"
+)
+UA_ANDROID_SAMSUNG = (
+    "Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36"
+)
+# iOS browsers all run on WebKit and also send Version/ and Safari/.
+UA_IPHONE_CHROME = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1"
+)
+UA_IPHONE_FIREFOX = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15"
 )
 
 # A token already in the cache, so most tests file without hitting the mint
@@ -783,7 +824,9 @@ async def test_file_support_ticket_puts_the_browser_in_the_body(
     assert body == (
         "The week 3 video just spins."
         "\n\nPage: https://learn.mit.edu/week-3"
-        f"\nBrowser: {UA_WINDOWS_CHROME}"
+        "\nBrowser: Chrome 131"
+        "\nDevice: Desktop, Windows 10 or 11"
+        f"\nUser agent: {UA_WINDOWS_CHROME}"
     )
 
 
@@ -802,6 +845,8 @@ async def test_file_support_ticket_without_a_user_agent(
     _, kwargs = mock_patch.return_value.post.call_args
     ticket = kwargs["json"]["ticket"]
     assert "Browser:" not in ticket["comment"]["body"]
+    assert "Device:" not in ticket["comment"]["body"]
+    assert "User agent:" not in ticket["comment"]["body"]
     assert not [tag for tag in ticket["tags"] if tag.startswith("tim_device_")]
 
 
@@ -820,8 +865,90 @@ async def test_file_support_ticket_adds_the_browser_line_with_no_page_url(
 
     _, kwargs = mock_patch.return_value.post.call_args
     assert kwargs["json"]["ticket"]["comment"]["body"] == (
-        f"The week 3 video just spins.\n\nBrowser: {UA_WINDOWS_CHROME}"
+        "The week 3 video just spins."
+        "\n\nBrowser: Chrome 131"
+        "\nDevice: Desktop, Windows 10 or 11"
+        f"\nUser agent: {UA_WINDOWS_CHROME}"
     )
+
+
+@pytest.mark.parametrize(
+    ("user_agent", "expected"),
+    [
+        (UA_WINDOWS_CHROME, "Chrome 131"),
+        (UA_WINDOWS_EDGE, "Edge 131"),
+        (UA_WINDOWS_OPERA, "Opera 116"),
+        (UA_CHROMEOS, "Chrome 131"),
+        (UA_LINUX_FIREFOX, "Firefox 133"),
+        (UA_MAC_SAFARI, "Safari 18"),
+        (UA_IPHONE_SAFARI, "Safari 18"),
+        (UA_IPHONE_CHROME, "Chrome 131"),
+        (UA_IPHONE_FIREFOX, "Firefox 133"),
+        (UA_IPAD_SAFARI, "Safari 18"),
+        (UA_ANDROID_PHONE_CHROME, "Chrome 131"),
+        (UA_ANDROID_SAMSUNG, "Samsung Internet 27"),
+        (UA_ANDROID_WEBVIEW, "Android in-app browser, Chrome 131"),
+        (UA_IPHONE_OPERA, "Opera 5"),
+        (UA_IPHONE_SAFARI_26, "Safari 26"),
+        (UA_ANDROID_TABLET_FIREFOX, "Firefox 152"),
+        ("curl/8.7.1", ""),
+        ("MITBot/1.0", ""),
+        ("", ""),
+    ],
+)
+def test_browser_summary(user_agent, expected):
+    """Agents read "Chrome 131", not the Mozilla/5.0 header."""
+    assert _browser_summary(user_agent) == expected
+
+
+@pytest.mark.parametrize(
+    ("user_agent", "expected"),
+    [
+        # Windows 11 still reports NT 10.0, so the two can't be told apart.
+        (UA_WINDOWS_CHROME, "Desktop, Windows 10 or 11"),
+        (UA_CHROMEOS, "Desktop, ChromeOS"),
+        # No iOS version: Safari on iOS 26 reports iOS 18.
+        (UA_IPHONE_SAFARI, "Phone, iOS"),
+        (UA_IPHONE_SAFARI_26, "Phone, iOS"),
+        (UA_IPHONE_CHROME, "Phone, iOS"),
+        (UA_IPAD_SAFARI, "Tablet, iPadOS"),
+        # Chrome's frozen "Android 10; K" is not the real version.
+        (UA_ANDROID_PHONE_CHROME, "Phone, Android"),
+        (UA_ANDROID_TABLET_CHROME, "Tablet, Android"),
+        (UA_ANDROID_WEBVIEW, "Phone, Android 14"),
+        (UA_ANDROID_TABLET_FIREFOX, "Tablet, Android 10"),
+        # Also what an iPad sends in desktop mode, so no Desktop and no macOS.
+        (UA_MAC_SAFARI, "Mac or iPad"),
+        # Also what a large Android tablet sends in desktop mode.
+        (UA_LINUX_FIREFOX, "Linux"),
+        (UA_ANDROID_TABLET_DESKTOP_MODE, "Linux"),
+        ("curl/8.7.1", ""),
+        ("", ""),
+    ],
+)
+def test_device_summary(user_agent, expected):
+    """The device kind matches the tim_device_ tag, plus the OS and version."""
+    assert _device_summary(user_agent) == expected
+
+
+async def test_file_support_ticket_skips_the_browser_line_it_cannot_read(
+    zendesk_ticket_settings, mock_httpx_async_client
+):
+    """An unrecognised client gets no guess, only the raw user agent."""
+    mock_patch = mock_httpx_async_client(
+        {"ticket": {"id": 4821}},
+        patch_path="ai_chatbots.zendesk.get_async_http_client",
+    )
+
+    await file_support_ticket(
+        **_ticket_args(email_verified=True), user_agent="curl/8.7.1"
+    )
+
+    _, kwargs = mock_patch.return_value.post.call_args
+    body = kwargs["json"]["ticket"]["comment"]["body"]
+    assert "Browser:" not in body
+    assert "Device:" not in body
+    assert body.endswith("\nUser agent: curl/8.7.1")
 
 
 @pytest.mark.parametrize(
@@ -876,12 +1003,12 @@ async def test_file_support_ticket_classifies_the_device_before_truncating(
     _, kwargs = mock_patch.return_value.post.call_args
     ticket = kwargs["json"]["ticket"]
     assert ZENDESK_DEVICE_MOBILE_TAG in ticket["tags"]
-    browser_line = next(
+    user_agent_line = next(
         line
         for line in ticket["comment"]["body"].splitlines()
-        if line.startswith("Browser: ")
+        if line.startswith("User agent: ")
     )
-    assert len(browser_line) <= len("Browser: ") + MAX_USER_AGENT_LENGTH
+    assert len(user_agent_line) <= len("User agent: ") + MAX_USER_AGENT_LENGTH
 
 
 @pytest.mark.parametrize(
@@ -916,15 +1043,15 @@ async def test_file_support_ticket_leaves_an_ambiguous_device_untagged(
     _, kwargs = mock_patch.return_value.post.call_args
     ticket = kwargs["json"]["ticket"]
     assert not [tag for tag in ticket["tags"] if tag.startswith("tim_device_")]
-    assert f"Browser: {user_agent}" in ticket["comment"]["body"]
+    assert f"User agent: {user_agent}" in ticket["comment"]["body"]
 
 
 async def test_file_support_ticket_sanitises_the_user_agent(
     zendesk_ticket_settings, mock_httpx_async_client
 ):
     """
-    A header carrying newlines must still come out as one Browser: line, and
-    a long one must not run away with the body.
+    A header carrying newlines must still come out as one User agent: line,
+    and a long one must not run away with the body.
     """
     mock_patch = mock_httpx_async_client(
         {"ticket": {"id": 4821}},
@@ -938,15 +1065,15 @@ async def test_file_support_ticket_sanitises_the_user_agent(
 
     _, kwargs = mock_patch.return_value.post.call_args
     body = kwargs["json"]["ticket"]["comment"]["body"]
-    browser_line = next(
-        line for line in body.splitlines() if line.startswith("Browser: ")
+    user_agent_line = next(
+        line for line in body.splitlines() if line.startswith("User agent: ")
     )
-    assert "evil.invalid" in browser_line
-    # Folded onto the browser line rather than becoming a Page line of its own.
+    assert "evil.invalid" in user_agent_line
+    # Folded onto the user agent line rather than becoming a Page line of its own.
     assert [line for line in body.splitlines() if line.startswith("Page: ")] == [
         "Page: https://learn.mit.edu/week-3"
     ]
-    assert len(browser_line) <= len("Browser: ") + MAX_USER_AGENT_LENGTH
+    assert len(user_agent_line) <= len("User agent: ") + MAX_USER_AGENT_LENGTH
 
 
 @pytest.mark.parametrize("email_verified", [True, False])
