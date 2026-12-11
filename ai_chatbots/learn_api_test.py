@@ -286,3 +286,31 @@ async def test_learning_resources_platform(mock_async_get_client, httpx_response
         "limit": 5,
         "platform": "xpro",
     }
+
+
+async def test_learning_resource_items(mock_async_get_client, httpx_response):
+    """A resource's items come from its nested items endpoint, in one page."""
+    items = [{"relation_type": "PROGRAM_COURSES", "resource": {"readable_id": "a"}}]
+    client = mock_async_get_client(
+        return_value=httpx_response(200, json_body={"results": items})
+    )
+
+    assert await learn_api.learning_resource_items(42) == items
+    client.get.assert_called_once_with(
+        f"{RESOURCES_URL}42/items/",
+        params={"limit": 100},
+        headers={"Authorization": "Bearer learn-token"},
+        timeout=5,
+    )
+
+
+@pytest.mark.parametrize("resource_id", ["../contentfiles", "1/../2"])
+async def test_learning_resource_items_rejects_non_integer_id(
+    mock_async_get_client, resource_id
+):
+    """An id that is not an integer cannot reach another Learn endpoint."""
+    client = mock_async_get_client()
+
+    with pytest.raises(ValueError):  # noqa: PT011
+        await learn_api.learning_resource_items(resource_id)
+    client.get.assert_not_called()

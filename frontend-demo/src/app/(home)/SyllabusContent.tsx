@@ -125,9 +125,6 @@ const SyllabusContent = () => {
         model: settings.syllabus_model,
         course_id: resource.data?.readable_id,
         platform: resource.data?.platform?.code,
-        related_courses: Array.isArray(resource.data?.children)
-          ? resource.data.children.map((child) => child.readable_id)
-          : undefined,
         instructions: settings.syllabus_prompt,
       }}
       settings={settings}
