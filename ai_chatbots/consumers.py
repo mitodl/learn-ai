@@ -162,8 +162,6 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
     session_key = ""
     # Opt in per consumer.
     account_tools_allowed = False
-    # One session key for every request to this consumer, for callers that send none
-    shared_session_key = None
     # The bot's USE_CASE_NAME when it reads the learner's shared memory; None for
     # a bot that doesn't. Only set it behind the gateway's login, which is what
     # forwards the learner's session token.
@@ -171,6 +169,9 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
     learner_notes: LearnerNotes | None = None
     # (message, reply) once a reply has streamed, for the learner's notes
     memory_turn: tuple[str, str] | None = None
+    # Anonymous threads belong to whoever holds the signed thread cookie,
+    # instead of to the session key, for callers that never send the key back
+    signed_cookie_owns_thread = False
 
     @abstractmethod
     def create_chatbot(self, serializer):
@@ -245,22 +246,37 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         serializer.is_valid(raise_exception=True)
         return serializer
 
-    async def may_continue_thread(self, thread_id: str, user: User) -> bool:
+    async def may_continue_thread(
+        self, thread_id: str, user: User, *, signed: bool = False
+    ) -> bool:
         """
         Say whether this request is allowed to carry on an existing thread.
 
-        One rule however the thread id arrived, body or cookie: it belongs to
-        the user who started it, or - with no login - to the session that did.
-        Without this the thread id is a bearer token, and whoever sends it
-        resumes the conversation. On the support bot that files the owner's
-        ticket.
+        A thread belongs to the user who started it, or - with no login - to
+        the session that did. Without this the thread id is a bearer token, and
+        whoever sends it resumes the conversation. On the support bot that
+        files the owner's ticket.
+
+        signed: the thread id came from a cookie learn-ai signed.
         """
+        # The cookie splits thread id from object id at the first "|", so an
+        # id holding one would be signed and then read back as the part before
+        # it: someone else's thread.
+        if "|" in thread_id:
+            return False
+        anonymous = not user or user.is_anonymous
+        if anonymous and self.signed_cookie_owns_thread and not signed:
+            return False
         session = await UserChatSession.objects.filter(thread_id=thread_id).afirst()
         if not session:
             # Nothing started yet, so there is no owner to contradict.
             return True
-        if user and not user.is_anonymous:
+        if not anonymous:
             return session.user_id == user.id
+        if self.signed_cookie_owns_thread:
+            # Every bot signs with the same key, so a signed cookie from
+            # another bot must not carry that bot's thread over to this one
+            return session.user_id is None and session.agent == self.ROOM_NAME
         return bool(
             session.user_id is None
             and self.session_key
@@ -278,7 +294,9 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             # Object-specific thread, ensure it's the same object
             if cookie.object_id and object_id and object_id != cookie.object_id:
                 continue
-            if await self.may_continue_thread(cookie.thread_id, user):
+            if await self.may_continue_thread(
+                cookie.thread_id, user, signed=cookie.signed
+            ):
                 return cookie.thread_id
         return None
 
@@ -304,11 +322,20 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         """
         request_cookies = self.scope.get("cookies") or {}
         max_age = settings.AI_CHATBOTS_COOKIE_MAX_AGE
-        cookies = [
-            ChatbotCookie(name=key, value=request_cookies[key], max_age=max_age)
-            for key in (self.user_cookie_key, self.anon_cookie_key)
-            if parse_thread_cookie(request_cookies.get(key))
-        ]
+        cookies = []
+        for key in (self.user_cookie_key, self.anon_cookie_key):
+            cookie = parse_thread_cookie(request_cookies.get(key))
+            if not cookie:
+                continue
+            # The new max age outlasts the old signature, so renew it too. Only
+            # a valid signature: signing an unsigned cookie here would skip the
+            # ownership check that a signature stands for.
+            value = (
+                encode_thread_cookie(cookie.thread_id, cookie.object_id, sign=True)
+                if cookie.signed
+                else request_cookies[key]
+            )
+            cookies.append(ChatbotCookie(name=key, value=value, max_age=max_age))
         if session_key := self.request_session_key():
             cookies.append(
                 ChatbotCookie(
@@ -341,8 +368,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         self.user_id = self.get_trace_ident()
         # A random key in the format we issue, independent of the Django session
         cookie_session_key = self.request_session_key() or uuid4().hex
-        shared_key = self.shared_session_key if user.is_anonymous else None
-        self.session_key = shared_key or cookie_session_key
+        self.session_key = cookie_session_key
         if clear_history:
             # Create a new random thread id
             current_thread_id = uuid4().hex
@@ -367,7 +393,14 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             )
         current_thread_id = current_thread_id or uuid4().hex
 
-        cookie_value = encode_thread_cookie(current_thread_id, object_id, sign=False)
+        # Signed-in users' threads are matched on user id, so only the
+        # anonymous cookie needs a signature
+        user_cookie_value = encode_thread_cookie(
+            current_thread_id, object_id, sign=False
+        )
+        anon_cookie_value = encode_thread_cookie(
+            current_thread_id, object_id, sign=True
+        )
         # assign the cookie values
         max_age = settings.AI_CHATBOTS_COOKIE_MAX_AGE
         # Kept while anonymous, so logging back in resumes that thread. Only a
@@ -378,12 +411,12 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         cookies = [
             ChatbotCookie(
                 name=latest_cookie_key,
-                value=(kept_user_cookie if user.is_anonymous else cookie_value),
+                value=(kept_user_cookie if user.is_anonymous else user_cookie_value),
                 max_age=max_age,
             ),
             ChatbotCookie(
                 name=anon_cookie_key,
-                value=(cookie_value if user.is_anonymous else ""),
+                value=(anon_cookie_value if user.is_anonymous else ""),
                 max_age=max_age,
             ),
             ChatbotCookie(
@@ -819,9 +852,8 @@ class CanvasSyllabusBotHttpConsumer(SyllabusBotHttpConsumer):
     throttle_scope = "canvas_syllabus_bot"
     # The LMS calls this for every Canvas learner (ol_openedx_chat_xblock).
     throttle_anonymous_by_address = False
-    # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
-    # could not continue. Remove once it sends its own key (mitodl/hq#14614).
-    shared_session_key = "canvas-syllabus"
+    # The xblock sends back only the thread cookie (mitodl/hq#14614)
+    signed_cookie_owns_thread = True
     bot_class = CanvasSyllabusBot
     # Canvas requests don't come from a learner's MIT Learn session
     account_tools_allowed = False
@@ -843,7 +875,8 @@ class DemoCanvasSyllabusBotHttpConsumer(CanvasSyllabusBotHttpConsumer):
 
     # Called from the browser, so the address is the learner's.
     throttle_anonymous_by_address = True
-    shared_session_key = None
+    # The browser keeps the session key, so the usual rule applies
+    signed_cookie_owns_thread = False
 
     def create_chatbot(
         self,
@@ -926,9 +959,8 @@ class CanvasTutorBotHttpConsumer(BaseBotHttpConsumer):
     throttle_scope = "tutor_bot"
     # The LMS calls this for every Canvas learner (ol_openedx_chat_xblock).
     throttle_anonymous_by_address = False
-    # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
-    # could not continue. Remove once it sends its own key (mitodl/hq#14614).
-    shared_session_key = "canvas-tutor"
+    # The xblock sends back only the thread cookie (mitodl/hq#14614)
+    signed_cookie_owns_thread = True
 
     def create_chatbot(
         self,
@@ -982,7 +1014,8 @@ class DemoCanvasTutorBotHttpConsumer(CanvasTutorBotHttpConsumer):
 
     # Called from the browser, so the address is the learner's.
     throttle_anonymous_by_address = True
-    shared_session_key = None
+    # The browser keeps the session key, so the usual rule applies
+    signed_cookie_owns_thread = False
 
     def create_chatbot(
         self,
