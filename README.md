@@ -19,8 +19,10 @@ This application provides backend API endpoints to access various AI chatbots.
 ## Initial Setup
 
 Learn-AI follows the same [initial setup steps outlined in the common OL web app guide](https://mitodl.github.io/handbook/how-to/common-web-app-guide.html).
-Run through those steps **including the addition of `/etc/hosts` aliases and the optional step for running the
-`createsuperuser` command**.
+Run through those steps **including the addition of `/etc/hosts` aliases**, but skip `createsuperuser`: learn-ai only
+authenticates users through the API gateway, so a password account can't log in. Log in once through the gateway as
+a Keycloak user (e.g. `admin@odl.local` from the local realm), then run
+`docker compose run --rm web python manage.py promote_user admin@odl.local --promote --superuser`.
 
 - The backend app runs locally on port 8005.
 - A simple frontend sandbox runs at port 8003.
