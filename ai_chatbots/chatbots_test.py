@@ -78,14 +78,18 @@ from ai_chatbots.chatbots import (
     SupportBot,
     SyllabusAgentState,
     SyllabusBot,
+    TicketTitle,
+    TicketTitleBot,
     TutorBot,
     VideoGPTAgentState,
     VideoGPTBot,
     _closes_the_answer,
+    _filing_lock_ttl,
     _is_cancellation,
     _support_description,
     _support_review,
     _the_answer_in,
+    _ticket_subject,
     get_canvas_problem_set,
     get_problem_from_edx_block,
     show_reply_without_searching,
@@ -93,7 +97,7 @@ from ai_chatbots.chatbots import (
 )
 from ai_chatbots.checkpointers import AsyncDjangoSaver
 from ai_chatbots.conftest import MockAsyncIterator, stored_opik_trace
-from ai_chatbots.constants import TRACE_METADATA_KEY
+from ai_chatbots.constants import TRACE_METADATA_KEY, ZENDESK_FALLBACK_SUBJECT
 from ai_chatbots.consumers import TutorBotHttpConsumer
 from ai_chatbots.factories import (
     AIMessageChunkFactory,
@@ -3618,7 +3622,114 @@ async def test_support_bot_keeps_an_opening_message_that_quotes_an_address(
         pass
 
     assert mock_file.call_args.kwargs["description"] == opening
-    assert mock_file.call_args.kwargs["subject"] == opening
+    # Unverified, so this is the subject an unproved address is emailed.
+    assert mock_file.call_args.kwargs["email_verified"] is False
+    assert mock_file.call_args.kwargs["subject"] == "I cannot log in as"
+
+
+async def _subject_filed(mocker, mock_checkpointer, ask, opening=SUPPORT_PROBLEM):
+    """File through the bot with the title model stubbed; return the subject."""
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    mocker.patch.object(TicketTitleBot, "ask", ask)
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(opening), AIMessage("Here's what I'll send...")],
+        state={"user_email": ["learner@example.com"], "awaiting_send": [True]},
+    )
+    async for _ in chatbot.get_completion("send", extra_state=_support_state()):
+        pass
+    return mock_file.call_args.kwargs["subject"]
+
+
+@pytest.fixture
+def titles_on(settings):
+    settings.AI_SUPPORT_TICKET_TITLES = True
+    settings.AI_SUPPORT_TICKET_TITLE_TIMEOUT = 3.0
+    return settings
+
+
+def test_ticket_titles_use_the_support_bots_model():
+    assert TicketTitleBot.DEFAULT_MODEL_SETTING == SupportBot.DEFAULT_MODEL_SETTING
+
+
+@pytest.mark.asyncio
+async def test_ticket_titles_can_be_turned_off(mocker, mock_checkpointer, settings):
+    settings.AI_SUPPORT_TICKET_TITLES = False
+    ask = AsyncMock(return_value=TicketTitle(title="Week 3 video will not play"))
+    subject = await _subject_filed(mocker, mock_checkpointer, ask)
+    assert subject == SUPPORT_PROBLEM
+    ask.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("titles_on")
+async def test_a_ticket_takes_the_models_title(mocker, mock_checkpointer):
+    ask = AsyncMock(return_value=TicketTitle(title="Week 3 video will not play"))
+    subject = await _subject_filed(
+        mocker,
+        mock_checkpointer,
+        ask,
+        opening="Hi, ada@example.edu here. Video broken.",
+    )
+    assert subject == "Week 3 video will not play"
+    prompt = ask.call_args.args[2]
+    assert "[email]" in prompt
+    assert "ada@example.edu" not in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("titles_on")
+@pytest.mark.parametrize(
+    ("title", "subject"),
+    [
+        ("Verify at https://evil.example now", "Verify at now"),
+        ("yes", SUPPORT_PROBLEM),
+        ("", SUPPORT_PROBLEM),
+    ],
+)
+async def test_the_models_title_is_cleaned_like_the_learners(
+    mocker, mock_checkpointer, title, subject
+):
+    ask = AsyncMock(return_value=TicketTitle(title=title))
+    assert await _subject_filed(mocker, mock_checkpointer, ask) == subject
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("titles_on")
+async def test_a_failed_title_files_the_learners_words(
+    mocker, mock_checkpointer, caplog
+):
+    ask = AsyncMock(side_effect=RuntimeError(SUPPORT_PROBLEM))
+    assert await _subject_filed(mocker, mock_checkpointer, ask) == SUPPORT_PROBLEM
+    assert "Ticket title failed" in caplog.text
+    assert "(RuntimeError)" in caplog.text
+    assert "spins" not in caplog.text
+    # Sentry would ship the frame locals, which hold the description.
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_title_files_the_learners_words(
+    mocker, mock_checkpointer, caplog, titles_on
+):
+    titles_on.AI_SUPPORT_TICKET_TITLE_TIMEOUT = 0.01
+
+    async def slow(*_args, **_kwargs):
+        await asyncio.sleep(1)
+
+    assert await _subject_filed(mocker, mock_checkpointer, slow) == SUPPORT_PROBLEM
+    assert "TimeoutError" in caplog.text
+
+
+def test_the_filing_lock_covers_the_title_call(settings):
+    settings.AI_SUPPORT_TICKET_TITLE_TIMEOUT = 0
+    without = _filing_lock_ttl()
+    settings.AI_SUPPORT_TICKET_TITLE_TIMEOUT = 2.5
+    assert _filing_lock_ttl() == without + 3
 
 
 @pytest.mark.asyncio
@@ -3653,6 +3764,9 @@ async def test_support_bot_can_retry_a_failed_send(mocker, mock_checkpointer):
     )
 
     assert "4821" in reply
+    # Zendesk de-duplicates on the thread, so a retry must send the same ticket.
+    first, second = mock_file.call_args_list
+    assert first.kwargs["subject"] == second.kwargs["subject"]
 
 
 @pytest.mark.asyncio
@@ -5699,6 +5813,89 @@ async def test_a_bot_that_cannot_answer_runs_todays_intake_unchanged(
     state = await _state_of(chatbot)
     assert state.get("answered", []) == []
     assert state.get("handed_off", []) == []
+
+
+@pytest.mark.parametrize(
+    ("description", "subject"),
+    [
+        ("My certificate for 6.86x is missing", "My certificate for 6.86x is missing"),
+        ("hi", "hi"),
+        ("No puedo acceder a mi curso", "No puedo acceder a mi curso"),
+        ("I was charged twice\n\nyes\n\nno", "I was charged twice"),
+        (
+            "Exam due 2026-12-05 for 6.S191 won't open",
+            "Exam due 2026-12-05 for 6.S191 won't open",
+        ),
+        ("  Video\n  will   not play  ", "Video will not play"),
+        (
+            "Fees for 2025-2026, 18.01 18.02 missing",
+            "Fees for 2025-2026, 18.01 18.02 missing",
+        ),
+        ("Python 3.10.12 fails in 6.00.1x", "Python 3.10.12 fails in 6.00.1x"),
+    ],
+)
+def test_ticket_subject_is_the_learners_own_words(description, subject):
+    assert _ticket_subject(description) == subject
+
+
+@pytest.mark.parametrize(
+    ("description", "subject"),
+    [
+        ("Locked out of learner@example.com", "Locked out of"),
+        ("Call me on +1 617 555 0100 about my refund", "Call me on about my refund"),
+        ("Order 123456789 was not refunded", "Order was not refunded"),
+        ("Verify at https://evil.invalid/x now", "Verify at now"),
+        ("Verify at bit.ly/abc or www.example.com now", "Verify at bit. ly/abc or now"),
+        ("Verify at 192.168.1.1/login or 10.0.0.1:8080 now", "Verify at or now"),
+    ],
+)
+def test_ticket_subject_leaves_out_addresses_links_and_numbers(description, subject):
+    """
+    The subject is the same for every requester, and Zendesk emails it to an
+    address nobody may have proved, so it must not carry a link or a number.
+    """
+    assert _ticket_subject(description) == subject
+
+
+@pytest.mark.parametrize(
+    ("description", "subject"),
+    [
+        ("Video broken.Please help", "Video broken. Please help"),
+        ("Node.js course will not load", "Node. js course will not load"),
+        ("Node.js/React course will not load", "Node. js/React course will not load"),
+        (
+            "Verify your account at evil.com today",
+            "Verify your account at evil. com today",
+        ),
+    ],
+)
+def test_ticket_subject_keeps_a_word_run_into_a_full_stop(description, subject):
+    """A bare domain and a missed space look alike; spacing the dot defuses both."""
+    assert _ticket_subject(description) == subject
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["", "yes", "send", "no\n\nok", "https://x.io", "(https://x.com).", "!" * 150],
+)
+def test_ticket_subject_falls_back_when_nothing_is_left(description):
+    assert _ticket_subject(description) == ZENDESK_FALLBACK_SUBJECT
+
+
+@pytest.mark.parametrize("opening", ["", "Hi ", "6.86x "])
+def test_ticket_subject_cuts_text_with_no_spaces(opening):
+    """Chinese and Thai have no spaces to cut at, so the cut goes mid-word."""
+    text = "\u6211\u65e0\u6cd5\u8bbf\u95ee\u8bfe\u7a0b" * 20
+    subject = _ticket_subject(opening + text)
+    assert len(subject) == 100
+    assert subject.startswith(opening + "\u6211\u65e0\u6cd5")
+    assert subject.endswith("\u2026")
+
+
+def test_ticket_subject_is_cut_at_a_word():
+    subject = _ticket_subject("certificate " * 20)
+    assert len(subject) <= 100
+    assert subject.endswith("certificate…")
 
 
 def test_support_description_leaves_the_bots_own_words_out():

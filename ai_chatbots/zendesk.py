@@ -25,7 +25,6 @@ from ai_chatbots.constants import (
     ZENDESK_TICKET_PATH,
     ZENDESK_UNVERIFIED_REQUESTER_NOTE,
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
-    ZENDESK_UNVERIFIED_SUBJECT,
 )
 from ai_chatbots.ticket_routing import Routing, route_ticket
 from ai_chatbots.utils import get_async_http_client, get_django_cache
@@ -391,10 +390,10 @@ async def file_support_ticket(  # noqa: PLR0913
     try:
         client = get_async_http_client()
         ticket_data = {
-            # Neither the subject nor the body is the requester's to put in a
-            # notification email until something has proved the address is
-            # theirs. Agents still read both on the ticket.
-            "subject": subject if email_verified else ZENDESK_UNVERIFIED_SUBJECT,
+            # An unverified requester's body stays out of the notification email.
+            # The subject goes out for everyone, so _ticket_subject leaves out
+            # addresses, links and phone numbers.
+            "subject": subject,
             "comment": {"body": body, "public": email_verified},
             "requester": {"email": email.strip(), "name": name or email.strip()},
             "tags": tags,
