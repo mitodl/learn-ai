@@ -636,6 +636,11 @@ AI_DEFAULT_VIDEO_GPT_MAX_TOKENS = get_int("AI_DEFAULT_VIDEO_GPT_MAX_TOKENS", 163
 AI_DEFAULT_SUPPORT_MODEL = get_string("AI_DEFAULT_SUPPORT_MODEL", AI_DEFAULT_MODEL)
 # Shorter than a normal request: a slow answer must not hold up the intake.
 AI_SUPPORT_ANSWER_TIMEOUT = get_int("AI_SUPPORT_ANSWER_TIMEOUT", 20)
+# Ask AI_DEFAULT_SUPPORT_MODEL for each ticket's subject. Off, or when the call
+# fails or times out, the subject is the learner's own words.
+AI_SUPPORT_TICKET_TITLES = get_bool("AI_SUPPORT_TICKET_TITLES", True)  # noqa: FBT003
+# Filing waits for this, so keep it short.
+AI_SUPPORT_TICKET_TITLE_TIMEOUT = get_float("AI_SUPPORT_TICKET_TITLE_TIMEOUT", 5.0)
 # The ol-llm decision model that reads support replies the phrase lists don't
 # recognize, e.g. azure-decision:Decision-1.1. Unset, only the phrase
 # lists read them.

@@ -205,7 +205,8 @@ def _redact_phones(text: str) -> str:
 
 def redact(text: str, *, name: str = "", username: str = "") -> str:
     """
-    Strip what identifies the learner before text leaves for a model.
+    Strip what identifies the learner before text leaves for a model, or goes
+    into a ticket subject (chatbots._ticket_subject).
 
     Best effort: patterns miss some ways of writing a phone number or a name.
     """

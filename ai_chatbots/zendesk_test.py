@@ -958,8 +958,8 @@ async def test_file_support_ticket_withholds_unverified_text_from_the_requester(
     intake route takes anonymous requests. A public first comment hands whoever
     files a way to send chosen text to a chosen address over MIT's domain, via
     whichever received-request trigger the instance has turned on. A private
-    comment and a fixed subject leave the notification with nothing of theirs
-    to carry, whatever those triggers are set to.
+    comment keeps the body out of the notification. The subject goes out for
+    everyone, so _ticket_subject leaves out addresses, links and phone numbers.
     """
     mock_patch = mock_httpx_async_client(
         {"ticket": {"id": 4821}},
@@ -967,14 +967,14 @@ async def test_file_support_ticket_withholds_unverified_text_from_the_requester(
     )
 
     await file_support_ticket(
-        **_ticket_args(subject="Click http://evil.invalid to keep your account"),
+        **_ticket_args(subject="Video will not play"),
         email_verified=email_verified,
     )
 
     _, kwargs = mock_patch.return_value.post.call_args
     ticket = kwargs["json"]["ticket"]
     assert ticket["comment"]["public"] is email_verified
-    assert ("evil.invalid" in ticket["subject"]) is email_verified
+    assert ticket["subject"] == "Video will not play"
     # Either way the agent reads the learner's own words in the ticket body.
     assert "The week 3 video just spins." in ticket["comment"]["body"]
 
