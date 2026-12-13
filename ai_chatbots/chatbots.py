@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import re
+import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
@@ -17,6 +18,7 @@ from uuid import uuid4
 import ol_llm
 import posthog
 from asgiref.sync import sync_to_async
+from channels.db import database_sync_to_async
 from django.conf import settings
 from django.utils.module_loading import import_string
 from langchain_core.callbacks.base import BaseCallbackHandler
@@ -2252,25 +2254,36 @@ class SupportBot(TruncatingChatbot):
         prompt = redact(
             ticket["description"], name=ticket["name"], username=ticket["username"]
         )
+        started = time.monotonic()
+        title = None
         try:
             async with asyncio.timeout(settings.AI_SUPPORT_TICKET_TITLE_TIMEOUT):
-                bot = await sync_to_async(TicketTitleBot)(
-                    self.user_id, thread_id=self.thread_id
-                )
+                # Off the shared sync thread: setup can make a blocking proxy call,
+                # and a timeout can't stop a thread.
+                bot = await database_sync_to_async(
+                    TicketTitleBot, thread_sensitive=False
+                )(self.user_id, thread_id=self.thread_id)
                 answer = await bot.ask(TicketTitle, TICKET_TITLE_INSTRUCTIONS, prompt)
+            title = _ticket_subject(answer.title)
         except Exception as exc:  # noqa: BLE001
             # No exc_info: frame locals hold the learner's description.
             log.warning(
                 "Ticket title failed thread=%s (%s)", self.thread_id, type(exc).__name__
             )
-            return fallback
-        title = _ticket_subject(answer.title)
-        return fallback if title == ZENDESK_FALLBACK_SUBJECT else title
+        used = title not in (None, ZENDESK_FALLBACK_SUBJECT)
+        log.info(
+            "Ticket title thread=%s source=%s ms=%d",
+            self.thread_id,
+            "model" if used else "fallback",
+            (time.monotonic() - started) * 1000,
+        )
+        return title if used else fallback
 
     async def _send_to_zendesk(self, *, session, ticket: dict) -> tuple[str, dict]:
         """Call Zendesk and return the reply that reports how it went."""
         result = await file_support_ticket(
-            subject=await self._ticket_title(ticket),
+            subject=_ticket_subject(ticket["description"]),
+            make_subject=lambda: self._ticket_title(ticket),
             # Zendesk de-duplicates on this, which is the only thing that can
             # tell a retry after a lost response from a second request.
             thread_id=self.thread_id,

@@ -1,5 +1,6 @@
 """Tests for Zendesk support ticket creation."""
 
+import asyncio
 import logging
 import re
 
@@ -1328,6 +1329,45 @@ async def test_file_support_ticket_unanswered_unrouted_retry_is_uncertain(
     result = await file_support_ticket(**_ticket_args())
 
     assert result["uncertain"] is True
+
+
+async def test_file_support_ticket_titles_alongside_routing(
+    zendesk_ticket_settings, mocker
+):
+    """Both are model calls on the learner's send, so neither waits for the other."""
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    titled = asyncio.Event()
+
+    async def route(*_args, **_kwargs):
+        # Times out if the title only starts once routing is done.
+        await asyncio.wait_for(titled.wait(), 1)
+        return Routing(tags=[])
+
+    async def make_subject():
+        titled.set()
+        return "Week 3 video will not play"
+
+    mocker.patch("ai_chatbots.zendesk.route_ticket", route)
+    await file_support_ticket(**_ticket_args(), make_subject=make_subject)
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert ticket["subject"] == "Week 3 video will not play"
+
+
+@pytest.mark.parametrize("unfiled", ["stub", "bad_email"])
+async def test_file_support_ticket_titles_only_what_it_files(
+    zendesk_ticket_settings, mocker, unfiled
+):
+    make_subject = mocker.AsyncMock(return_value="Week 3 video will not play")
+    if unfiled == "stub":
+        zendesk_ticket_settings.AI_ZENDESK_STUB_MODE = True
+        await file_support_ticket(**_ticket_args(), make_subject=make_subject)
+    else:
+        await file_support_ticket(
+            **_ticket_args(email="not-an-address"), make_subject=make_subject
+        )
+    make_subject.assert_not_awaited()
 
 
 def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):

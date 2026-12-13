@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import json
+import logging
 import os
 import re
 import threading
@@ -3642,7 +3643,8 @@ async def _subject_filed(mocker, mock_checkpointer, ask, opening=SUPPORT_PROBLEM
     )
     async for _ in chatbot.get_completion("send", extra_state=_support_state()):
         pass
-    return mock_file.call_args.kwargs["subject"]
+    # file_support_ticket runs this alongside routing; the mock doesn't.
+    return await mock_file.call_args.kwargs["make_subject"]()
 
 
 @pytest.fixture
@@ -3667,7 +3669,8 @@ async def test_ticket_titles_can_be_turned_off(mocker, mock_checkpointer, settin
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("titles_on")
-async def test_a_ticket_takes_the_models_title(mocker, mock_checkpointer):
+async def test_a_ticket_takes_the_models_title(mocker, mock_checkpointer, caplog):
+    caplog.set_level(logging.INFO)
     ask = AsyncMock(return_value=TicketTitle(title="Week 3 video will not play"))
     subject = await _subject_filed(
         mocker,
@@ -3676,6 +3679,8 @@ async def test_a_ticket_takes_the_models_title(mocker, mock_checkpointer):
         opening="Hi, ada@example.edu here. Video broken.",
     )
     assert subject == "Week 3 video will not play"
+    # One line per ticket, so the fallback rate and latency can be read in logs.
+    assert re.search(r"Ticket title thread=\S+ source=model ms=\d+", caplog.text)
     prompt = ask.call_args.args[2]
     assert "[email]" in prompt
     assert "ada@example.edu" not in prompt
@@ -3707,6 +3712,7 @@ async def test_a_failed_title_files_the_learners_words(
     assert await _subject_filed(mocker, mock_checkpointer, ask) == SUPPORT_PROBLEM
     assert "Ticket title failed" in caplog.text
     assert "(RuntimeError)" in caplog.text
+    assert re.search(r"Ticket title thread=\S+ source=fallback ms=\d+", caplog.text)
     assert "spins" not in caplog.text
     # Sentry would ship the frame locals, which hold the description.
     assert all(record.exc_info is None for record in caplog.records)

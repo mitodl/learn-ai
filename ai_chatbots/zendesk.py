@@ -5,8 +5,10 @@ files deterministically from get_completion rather than waiting for the model to
 emit a tool call, so this returns a dict rather than tools.py's JSON string.
 """
 
+import asyncio
 import logging
 import math
+from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from uuid import uuid4
 
@@ -335,9 +337,13 @@ async def file_support_ticket(  # noqa: PLR0913
     user_agent: str = "",
     email_verified: bool = False,
     thread_id: str = "",
+    make_subject: Callable[[], Awaitable[str]] | None = None,
 ) -> dict:
     """
     Create a Zendesk ticket.
+
+    make_subject, when given, replaces subject. It runs alongside routing, and
+    only for a ticket that is actually posted, and must not raise.
 
     Returns {"reference": ...} on success. On failure, {"error": ...,
     "uncertain": ..., "reason": ...}, where uncertain means Zendesk may have
@@ -377,12 +383,16 @@ async def file_support_ticket(  # noqa: PLR0913
     if device_tag:
         tags.append(device_tag)
 
-    routing = await route_ticket(
-        description,
-        name=name,
-        username=username,
-        thread_id=thread_id,
-        verified=email_verified,
+    routing, subject = await asyncio.gather(
+        route_ticket(
+            description,
+            name=name,
+            username=username,
+            thread_id=thread_id,
+            verified=email_verified,
+        ),
+        # sleep(0, x) just returns x, so the given subject needs no branch.
+        make_subject() if make_subject else asyncio.sleep(0, subject),
     )
     tags.extend(routing.tags)
     custom_fields = _custom_fields(page_url, name, username, routing)
