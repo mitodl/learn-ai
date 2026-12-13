@@ -105,7 +105,8 @@ class ChatMessageViewSet(
     )
     pagination_class = DefaultPagination
 
-    # Blank human messages are button presses (Send, escalate), not learner text.
+    # Blank human messages are button presses (Send, Cancel, escalate), not
+    # learner text.
     message_filter = """
     (
         (metadata->'writes'->'__start__'->'messages'->0->'kwargs'->>'type')::text IN

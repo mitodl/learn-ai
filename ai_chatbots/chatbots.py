@@ -2506,10 +2506,14 @@ class SupportBot(TruncatingChatbot):
                 # Cancel first: filing cannot be undone.
                 button="cancel" if cancelled else "send" if confirmed else None,
             )
-            if confirmed or same_label(message, self.button_labels["send"]):
+            if (
+                confirmed
+                or cancelled
+                or same_label(message, self.button_labels["send"])
+            ):
                 # Blanked after the decision, so a cancel still wins, but before
-                # it is stored: a retry would file the button's label, pressed
-                # or typed.
+                # it is stored: a retry would file the Send label, pressed or
+                # typed, and the chat history would show either press.
                 message = ""
         else:
             reply, updates = await self._answer_or_collect(

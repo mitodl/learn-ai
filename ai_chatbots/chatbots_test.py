@@ -4869,6 +4869,33 @@ async def test_support_bot_cancel_flag_wins_over_confirm(mocker, mock_checkpoint
 
 
 @pytest.mark.asyncio
+async def test_support_bot_keeps_a_cancel_press_out_of_the_chat_history(
+    mocker, mock_checkpointer
+):
+    """A Cancel press carries the button's label, like Send, not the learner's words."""
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(SUPPORT_PROBLEM)],
+        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
+    )
+
+    async for _ in chatbot.get_completion(
+        "Cancel",
+        extra_state={**_support_state("signedin@mit.edu"), "cancel": [True]},
+    ):
+        pass
+
+    view = ChatMessageViewSet(kwargs={"thread_id": chatbot.thread_id})
+    history = await database_sync_to_async(
+        lambda: ChatMessageSerializer(view.get_queryset(), many=True).data
+    )()
+    assert [m["role"] for m in history] == ["human", "agent"]
+    assert history[0]["content"] == SUPPORT_PROBLEM
+    assert SUPPORT_TICKET_CANCELLED in history[1]["content"]
+
+
+@pytest.mark.asyncio
 async def test_support_bot_keeps_the_send_buttons_words_out_of_a_retried_ticket(
     mocker, mock_checkpointer
 ):
