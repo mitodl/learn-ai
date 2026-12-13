@@ -6,13 +6,13 @@ from django.test import RequestFactory
 
 from ai_chatbots.admin import (
     LLMModelAdmin,
-    SupportTeamAdmin,
+    SupportGroupAdmin,
     SupportTicketTypeAdmin,
     SupportWidgetTextAdmin,
 )
 from ai_chatbots.models import (
     LLMModel,
-    SupportTeam,
+    SupportGroup,
     SupportTicketType,
     SupportWidgetText,
 )
@@ -58,7 +58,7 @@ def test_support_widget_text_admin_no_delete(text_admin_request, support_widget_
     ("admin_class", "model", "row"),
     [
         (SupportTicketTypeAdmin, SupportTicketType, "bug"),
-        (SupportTeamAdmin, SupportTeam, "web"),
+        (SupportGroupAdmin, SupportGroup, "web"),
     ],
 )
 def test_routing_options_are_never_deleted(

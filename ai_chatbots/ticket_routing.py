@@ -1,7 +1,7 @@
 """
-Classify a support ticket and decide who owns it and how urgent it is.
+Classify a support ticket and decide its Zendesk group and how urgent it is.
 
-Only classification is a model call. The types and the team that owns each are
+Only classification is a model call. The types and the group each goes to are
 edited in the admin, and start empty: until CS has entered them, routing is
 off. The priority logic stays here, so tone can never set it. Nothing here may
 stop a ticket from being filed: any failure comes back as the "unclassified"
@@ -58,7 +58,10 @@ MAX_YEAR = 2100
 
 
 class Routing(NamedTuple):
-    """What routing adds to a ticket. Off or unclassified is tags only."""
+    """
+    What routing adds to a ticket. Off or failed is tags only; unsure adds
+    urgency and the Zendesk Type.
+    """
 
     tags: list[str]
     priority: str | None = None
@@ -89,6 +92,27 @@ DUE_QUESTION = (
     "Does the learner mention a deadline or an exam that is today, tonight, "
     "tomorrow or within two days?"
 )
+ZENDESK_TYPE_QUESTION = "What does the learner need from the support team?"
+# Zendesk's built-in Type. The model's top pick is used as is.
+ZENDESK_TYPES = {
+    "question": (
+        "An answer: whether something is allowed or possible, or how or when "
+        "something works, even if staff might act on it later, such as 'Can I get "
+        "a refund?' or 'How do I delete my account?'"
+    ),
+    "incident": (
+        "Something is broken or not working for them, such as a page, video, "
+        "sign-in, payment or certificate"
+    ),
+    "problem": (
+        "Something broken for many learners at once, not only them, such as the "
+        "whole site, sign-in or a course being down"
+    ),
+    "task": (
+        "Staff to do something they ask for outright, such as 'Please refund my "
+        "order', 'Defer me to the next run' or 'Fix the name on my certificate'"
+    ),
+}
 STATE_DOC = (
     "A learner's support request, with names, emails, phone numbers and long "
     "numbers removed."
@@ -110,6 +134,10 @@ def _classification_model(types: dict[str, str]) -> type[BaseModel]:
         "TicketClassification",
         __doc__=STATE_DOC,
         type=(_pick_one(types), Field(description=TYPE_QUESTION)),
+        zendesk_type=(
+            _pick_one(ZENDESK_TYPES),
+            Field(description=ZENDESK_TYPE_QUESTION),
+        ),
         blocked=(bool, Field(description=BLOCKED_QUESTION)),
         due_within_48h=(bool, Field(description=DUE_QUESTION)),
     )
@@ -119,7 +147,7 @@ def load_ticket_types() -> dict[str, SupportTicketType] | None:
     """Return the active types by key, or None (routing off) with fewer than two."""
     types = {
         row.key: row
-        for row in SupportTicketType.objects.filter(active=True).select_related("team")
+        for row in SupportTicketType.objects.filter(active=True).select_related("group")
     }
     if len(types) > 1:
         return types
@@ -226,13 +254,6 @@ def redact(text: str, *, name: str = "", username: str = "") -> str:
     return text
 
 
-def priority_for(*, low: bool, blocked: bool, due_within_48h: bool) -> str:
-    """Impact and deadline only, never tone."""
-    if blocked or due_within_48h:
-        return "urgent"
-    return "low" if low else "normal"
-
-
 def _probability(result, question: str, pick: str):
     # A chat model sends no probabilities, so this raises for one.
     return result.provider_details["probabilities"][question][pick]
@@ -265,17 +286,16 @@ async def route_ticket(
     name: str = "",
     username: str = "",
     thread_id: str = "",
-    verified: bool = True,
 ) -> Routing:
     """
     Return what routing adds to a ticket: nothing when routing is off.
 
-    Never raises: a slow, failing or unsure classifier yields only the
-    unclassified tag (plus urgency, when the learner is blocked or due), and the
-    ticket is filed regardless. Logs one line per ticket, with no learner text;
-    thread_id is the ticket's external_id, and names the model call's trace
-    (Opik). An unverified requester's ticket is never urgent: anyone can claim
-    a deadline without signing in.
+    Never raises: a slow or failing classifier yields only the unclassified tag,
+    and an unsure one the tag plus urgency (when the learner is blocked or due)
+    and the Zendesk Type. The ticket is filed regardless. Logs one line per ticket,
+    with no learner text; thread_id is the ticket's external_id, and names the
+    model call's trace (Opik). Signed in or not, urgency is the same: learners
+    don't have to sign in to ask for help.
     """
     if not settings.AI_TICKET_CLASSIFIER:
         return Routing(tags=[])
@@ -323,9 +343,12 @@ async def route_ticket(
         probability = _probability(result, "type", classification.type)
         runner_up, runner_up_p = _runner_up(result, classification.type)
         unsure = probability < settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
+        zendesk_type = classification.zendesk_type
+        zendesk_p = _probability(result, "zendesk_type", zendesk_type)
         picked = (
             f"type={classification.type} p={probability:.2f} "
             f"runner_up={runner_up} p={runner_up_p:.2f} "
+            f"zendesk_type={zendesk_type} p={zendesk_p:.2f} "
             f"blocked={'yes' if classification.blocked else 'no'} "
             f"due={'yes' if classification.due_within_48h else 'no'}"
         )
@@ -335,32 +358,30 @@ async def route_ticket(
             "Ticket classification failed thread=%s (%s)", thread, type(exc).__name__
         )
         return Routing(tags=[UNCLASSIFIED_TAG])
-    blocked = classification.blocked and verified
-    due = classification.due_within_48h and verified
-    urgent = blocked or due
+    urgent = classification.blocked or classification.due_within_48h
     if unsure:
         # Tells an unsure pick from a failure when tuning the cutoff.
         log.info("Ticket unrouted (unsure) thread=%s %s", thread, picked)
-        # Blocked and due are asked on their own, so an unsure type keeps them.
-        return Routing(tags=[UNCLASSIFIED_TAG], priority="urgent" if urgent else None)
+        return Routing(
+            tags=[UNCLASSIFIED_TAG],
+            priority="urgent" if urgent else None,
+            zendesk_type=zendesk_type,
+        )
     row = types[classification.type]
-    team = row.team
+    group = row.group
     routing = Routing(
-        tags=[f"tim_type_{row.key}", *([f"tim_team_{team.key}"] if team else [])],
-        priority=priority_for(
-            low=row.low_priority,
-            blocked=blocked,
-            due_within_48h=due,
-        ),
-        group_id=(team.zendesk_group_id or None) if team else None,
+        tags=[f"tim_type_{row.key}", *([f"tim_group_{group.key}"] if group else [])],
+        # Impact and deadline only, never tone.
+        priority="urgent" if urgent else "normal",
+        group_id=(group.zendesk_group_id or None) if group else None,
         type_value=row.ticket_type_value or None,
-        zendesk_type=row.zendesk_type or None,
+        zendesk_type=zendesk_type,
     )
     log.info(
-        "Ticket routed thread=%s %s team=%s priority=%s",
+        "Ticket routed thread=%s %s group=%s priority=%s",
         thread,
         picked,
-        team.key if team else "-",
+        group.key if group else "-",
         routing.priority,
     )
     return routing

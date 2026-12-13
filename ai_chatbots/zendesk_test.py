@@ -1116,22 +1116,11 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
     client = _mock_zendesk_client(
         mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
     )
-    route = mocker.patch(
-        "ai_chatbots.zendesk.route_ticket",
-        mocker.AsyncMock(
-            return_value=Routing(
-                tags=["tim_type_bug", "tim_team_web"],
-                priority="urgent",
-                group_id=123,
-                type_value="technical_issue",
-                zendesk_type="incident",
-            )
-        ),
-    )
+    route = _routed(mocker)
     zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
     await file_support_ticket(**_ticket_args(name="Ada", username="ada"))
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert {"tim_type_bug", "tim_team_web"} <= set(ticket["tags"])
+    assert {"tim_type_bug", "tim_group_learner_support"} <= set(ticket["tags"])
     assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
     assert ticket["priority"] == "urgent"
     assert ticket["group_id"] == 123
@@ -1143,7 +1132,6 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
         name="Ada",
         username="ada",
         thread_id="",
-        verified=False,
     )
 
 
@@ -1180,7 +1168,7 @@ def _routed(mocker, group_id=123):
         "ai_chatbots.zendesk.route_ticket",
         mocker.AsyncMock(
             return_value=Routing(
-                tags=["tim_type_bug", "tim_team_learner_support"],
+                tags=["tim_type_bug", "tim_group_learner_support"],
                 priority="urgent",
                 group_id=group_id,
                 type_value="technical_issue",
@@ -1214,20 +1202,19 @@ async def test_file_support_ticket_files_unrouted_when_zendesk_refuses_the_route
     assert {"id": 701, "value": "technical_issue"} in sent["custom_fields"]
     retry = second.kwargs["json"]["ticket"]
     assert "group_id" not in retry
-    assert "type" not in retry
     # The Ticket Type option goes too; the learner's own fields stay.
     assert [field["id"] for field in retry.get("custom_fields", [])] == [
         field["id"] for field in sent["custom_fields"] if field["id"] != 701
     ]
-    # Urgency survives: priority comes from a fixed list Zendesk accepts.
-    assert retry["priority"] == "urgent"
+    # Priority and Type survive: they come from fixed lists Zendesk accepts.
+    assert (retry["priority"], retry["type"]) == ("urgent", "incident")
     assert ZENDESK_ROUTING_REFUSED_TAG in retry["tags"]
     assert "tim_type_bug" in retry["tags"]
     assert retry["external_id"] == "thread-1"
     assert second.kwargs["headers"]["Idempotency-Key"] == "thread-1:unrouted"
 
 
-async def test_file_support_ticket_re_posts_a_refused_type_with_no_team(
+async def test_file_support_ticket_re_posts_a_refused_type_with_no_group(
     zendesk_ticket_settings, mocker
 ):
     """A Ticket Type option Zendesk refuses must not stop the ticket either."""
@@ -1245,7 +1232,7 @@ async def test_file_support_ticket_re_posts_a_refused_type_with_no_team(
 
     assert result == {"reference": 10, "stub": False}
     retry = _ticket_posts(client)[1].kwargs["json"]["ticket"]
-    assert "type" not in retry
+    assert retry["type"] == "incident"
     assert all(field["id"] != 701 for field in retry.get("custom_fields", []))
 
 
@@ -1257,7 +1244,10 @@ async def test_file_support_ticket_does_not_retry_a_refused_unrouted_ticket(
     )
     mocker.patch(
         "ai_chatbots.zendesk.route_ticket",
-        mocker.AsyncMock(return_value=Routing(tags=["tim_unclassified"])),
+        # An unsure ticket keeps its Type, which a re-post would send again.
+        mocker.AsyncMock(
+            return_value=Routing(tags=["tim_unclassified"], zendesk_type="question")
+        ),
     )
 
     result = await file_support_ticket(**_ticket_args())
@@ -1342,8 +1332,10 @@ def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
 
 @pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.freeze_time("2026-12-02 15:00:00")
+# Signing in doesn't change urgency: learners needn't sign in to ask for help.
+@pytest.mark.parametrize("email_verified", [True, False])
 async def test_a_filed_ticket_carries_what_the_decision_model_decided(
-    zendesk_ticket_settings, mocker, fake_decision_model
+    zendesk_ticket_settings, mocker, fake_decision_model, email_verified
 ):
     client = _mock_zendesk_client(
         mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
@@ -1351,7 +1343,7 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
     words = "Ada Lovelace here, ada@example.edu: the week 3 video just spins."
 
     with fake_decision_model(
-        choices={"type": "technical_issue"},
+        choices={"type": "technical_issue", "zendesk_type": "incident"},
         yes={"blocked": 0.95, "due_within_48h": 0.1},
     ) as sent:
         result = await file_support_ticket(
@@ -1359,14 +1351,15 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
                 description=words,
                 name="Ada Lovelace",
                 username="ada",
-                email_verified=True,
+                email_verified=email_verified,
             )
         )
 
     assert result["reference"] == 7
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert {"tim_type_technical_issue", "tim_team_mit_learn"} <= set(ticket["tags"])
+    assert {"tim_type_technical_issue", "tim_group_mit_learn"} <= set(ticket["tags"])
     assert ticket["priority"] == "urgent"
+    assert ticket["type"] == "incident"
     # Support reads the learner's own words; only the model's copy is redacted.
     assert words in ticket["comment"]["body"]
     assert [body["state"] for body in sent] == [
@@ -1389,5 +1382,6 @@ async def test_a_ticket_still_files_when_the_decision_model_is_down(
     assert result["reference"] == 7
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
     assert "tim_unclassified" in ticket["tags"]
-    assert not any(tag.startswith("tim_team_") for tag in ticket["tags"])
+    assert not any(tag.startswith("tim_group_") for tag in ticket["tags"])
     assert "priority" not in ticket
+    assert "type" not in ticket
