@@ -135,7 +135,7 @@ def enrolled_in(run):
 
 async def _invoke(tool, state):
     """Invoke a content search tool, returning its raw and parsed output."""
-    state["related_courses"] = [MITX_RUN]
+    state["related_courses"] = [[MITX_RUN]]
     raw = await tool.ainvoke({"q": "main topics", "state": state})
     return raw, json.loads(raw)
 
@@ -919,16 +919,30 @@ async def test_search_canvas_content_files(
     )
 
 
+RELATED_COURSES = ["course-v1:UAI+12", "course-v1:UAI+13"]
+
+
 @pytest.mark.parametrize("exclude_canvas", [True, False])
+@pytest.mark.parametrize(
+    "history",
+    [
+        [RELATED_COURSES],
+        # Each turn appends its list; only the latest is searched
+        [["course-v1:UAI+11"], RELATED_COURSES, RELATED_COURSES],
+        # A thread checkpointed when the ids themselves were appended
+        [*RELATED_COURSES, *RELATED_COURSES, RELATED_COURSES],
+    ],
+)
 async def test_search_related_course_content_files(
     mock_search_content_files,
     syllabus_agent_state,
     content_chunk_results,
     exclude_canvas,
+    history,
 ):
-    """The related-course search passes the related course list and honors exclude_canvas."""
-    related = ["course-v1:UAI+12", "course-v1:UAI+13"]
-    syllabus_agent_state["related_courses"] = related
+    """The related-course search passes the latest related course list and honors exclude_canvas."""
+    related = RELATED_COURSES
+    syllabus_agent_state["related_courses"] = history
     syllabus_agent_state["exclude_canvas"] = [str(exclude_canvas)]
     for result in content_chunk_results["results"]:
         result["platform"]["code"] = "canvas"

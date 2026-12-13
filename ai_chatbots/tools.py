@@ -433,7 +433,7 @@ async def search_related_course_content_files(
     """
     return await _content_file_search(
         q,
-        state["related_courses"],
+        state["related_courses"][-1],
         collection_name=state.get("collection_name", [None])[-1],
         exclude_canvas=state.get("exclude_canvas", ["True"])[-1],
     )

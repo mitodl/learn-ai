@@ -14,7 +14,8 @@ log = logging.getLogger(__name__)
 class IsThreadOwner(BasePermission):
     """
     Permission to only allow owners of a thread to view its messages.
-    Supports both authenticated users and anonymous users via session keys.
+    Supports both authenticated users and anonymous users via the signed
+    anonymous thread cookie.
     """
 
     def has_permission(self, request, view):
@@ -40,5 +41,11 @@ class IsThreadOwner(BasePermission):
             if cookie_value:
                 log.warning("Invalid cookie value for anon user and %s.", thread_id)
             return False
-        # A thread that belongs to a user is never open to anonymous requests
-        return chat_session.user_id is None and thread_id == cookie.thread_id
+        # Anyone can build an unsigned cookie for a thread id, so only a cookie
+        # learn-ai signed proves the thread is the caller's. A thread that
+        # belongs to a user is never open to anonymous requests.
+        return (
+            cookie.signed
+            and chat_session.user_id is None
+            and thread_id == cookie.thread_id
+        )
