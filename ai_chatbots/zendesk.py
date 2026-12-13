@@ -324,7 +324,7 @@ def _device_tag(user_agent: str) -> str:
 
 async def file_support_ticket(  # noqa: PLR0913
     *,
-    subject: str,
+    subject: str = "",
     description: str,
     email: str,
     page_url: str = "",
@@ -338,8 +338,8 @@ async def file_support_ticket(  # noqa: PLR0913
     """
     Create a Zendesk ticket.
 
-    make_subject, when given, replaces subject. It runs alongside routing, and
-    only for a ticket that is actually posted, and must not raise.
+    make_subject, if given, supplies the subject alongside routing, only for a
+    ticket that is posted. It must not raise.
 
     Returns {"reference": ...} on success. On failure, {"error": ...,
     "uncertain": ..., "reason": ...}, where uncertain means Zendesk may have
@@ -386,7 +386,7 @@ async def file_support_ticket(  # noqa: PLR0913
             username=username,
             thread_id=thread_id,
         ),
-        # sleep(0, x) just returns x, so the given subject needs no branch.
+        # Resolves to subject unchanged.
         make_subject() if make_subject else asyncio.sleep(0, subject),
     )
     tags.extend(routing.tags)
@@ -395,9 +395,8 @@ async def file_support_ticket(  # noqa: PLR0913
     try:
         client = get_async_http_client()
         ticket_data = {
-            # An unverified requester's body stays out of the notification email.
-            # The subject goes out for everyone, so _ticket_subject leaves out
-            # addresses, links and phone numbers.
+            # The body is private for unverified requesters; the subject goes to
+            # everyone.
             "subject": subject,
             "comment": {"body": body, "public": email_verified},
             "requester": {"email": email.strip(), "name": name or email.strip()},

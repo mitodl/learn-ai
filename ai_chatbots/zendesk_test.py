@@ -959,8 +959,7 @@ async def test_file_support_ticket_withholds_unverified_text_from_the_requester(
     intake route takes anonymous requests. A public first comment hands whoever
     files a way to send chosen text to a chosen address over MIT's domain, via
     whichever received-request trigger the instance has turned on. A private
-    comment keeps the body out of the notification. The subject goes out for
-    everyone, so _ticket_subject leaves out addresses, links and phone numbers.
+    comment keeps the body out of the notification.
     """
     mock_patch = mock_httpx_async_client(
         {"ticket": {"id": 4821}},
@@ -1324,7 +1323,6 @@ async def test_file_support_ticket_unanswered_unrouted_retry_is_uncertain(
 async def test_file_support_ticket_titles_alongside_routing(
     zendesk_ticket_settings, mocker
 ):
-    """Both are model calls on the learner's send, so neither waits for the other."""
     client = _mock_zendesk_client(
         mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
     )
@@ -1345,18 +1343,15 @@ async def test_file_support_ticket_titles_alongside_routing(
     assert ticket["subject"] == "Week 3 video will not play"
 
 
-@pytest.mark.parametrize("unfiled", ["stub", "bad_email"])
+@pytest.mark.parametrize(
+    ("stub", "email"), [(True, "learner@example.com"), (False, "not-an-address")]
+)
 async def test_file_support_ticket_titles_only_what_it_files(
-    zendesk_ticket_settings, mocker, unfiled
+    zendesk_ticket_settings, mocker, stub, email
 ):
+    zendesk_ticket_settings.AI_ZENDESK_STUB_MODE = stub
     make_subject = mocker.AsyncMock(return_value="Week 3 video will not play")
-    if unfiled == "stub":
-        zendesk_ticket_settings.AI_ZENDESK_STUB_MODE = True
-        await file_support_ticket(**_ticket_args(), make_subject=make_subject)
-    else:
-        await file_support_ticket(
-            **_ticket_args(email="not-an-address"), make_subject=make_subject
-        )
+    await file_support_ticket(**_ticket_args(email=email), make_subject=make_subject)
     make_subject.assert_not_awaited()
 
 

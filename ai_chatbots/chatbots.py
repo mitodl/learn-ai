@@ -1328,13 +1328,13 @@ def _filing_lock_ttl() -> int:
 
 
 ZENDESK_SUBJECT_MAX_LENGTH = 100
-# A link with a scheme or www., or a bare IPv4 host, which DOT_INTO_WORD can't
-# break because it only splits a dot before letters. Bare domains are left to it.
+# Links with a scheme or www., and bare IPv4 hosts. DOT_INTO_WORD handles bare
+# domains.
 LINK_IN_MESSAGE = re.compile(
     r"(?:https?://|www\.)\S+|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}\b\S*", re.IGNORECASE
 )
-# A dot run into a word: a bare domain (evil.com) or a missed space
-# ("broken.Please"). Spaced, neither is a link. Course numbers (6.S191) stay.
+# A dot run into a word (evil.com, "broken.Please"). Spaced out, it can't be a
+# link. Course numbers (6.S191) stay.
 DOT_INTO_WORD = re.compile(r"(?<=\w)\.(?=[A-Za-z]{2})")
 # What ticket_routing.redact() leaves for an email, phone or long number.
 REDACTED_DETAIL = re.compile(r"\[(?:email|phone|number)\]")
@@ -1905,11 +1905,9 @@ def _the_answer_in(result: dict) -> str:
 
 def _ticket_subject(description: str) -> str:
     """
-    Build a subject from the learner's own words, no model involved.
-
-    The same for every requester, and Zendesk emails it to an address nobody
-    may have proved, so addresses, phone and long numbers and links are left
-    out. Bare answers to us ("yes", "no") are too.
+    Return the learner's own words, minus yes/no replies, addresses, phone and
+    long numbers, and links: Zendesk emails the subject to an address nobody
+    may have proved.
     """
     typed = " ".join(
         part for part in (description or "").split("\n\n") if not _is_filler(part)
@@ -1921,8 +1919,7 @@ def _ticket_subject(description: str) -> str:
     if len(subject) > ZENDESK_SUBJECT_MAX_LENGTH:
         cut = subject[:ZENDESK_SUBJECT_MAX_LENGTH]
         space = cut.rfind(" ")
-        # Back up to a word break, unless there is none near the end, as in
-        # Chinese or Thai, which don't use spaces.
+        # No space near the end (Chinese, Thai): cut mid-word.
         cut = (
             cut[:space]
             if space > ZENDESK_SUBJECT_MAX_LENGTH // 2
@@ -2242,12 +2239,7 @@ class SupportBot(TruncatingChatbot):
         yield f"\n\n<!-- {metadata} -->\n\n"
 
     async def _ticket_title(self, ticket: dict) -> str:
-        """
-        Return the model's title for the ticket, cleaned like the learner's words.
-
-        Off, empty, or failed in any way, it is the learner's own words: filing
-        never depends on the model.
-        """
+        """Return the model's title, or the learner's words if off or failed."""
         fallback = _ticket_subject(ticket["description"])
         if not settings.AI_SUPPORT_TICKET_TITLES:
             return fallback
@@ -2258,8 +2250,8 @@ class SupportBot(TruncatingChatbot):
         title = None
         try:
             async with asyncio.timeout(settings.AI_SUPPORT_TICKET_TITLE_TIMEOUT):
-                # Off the shared sync thread: setup can make a blocking proxy call,
-                # and a timeout can't stop a thread.
+                # Own thread: setup may block on the proxy, and a timeout can't
+                # stop a thread.
                 bot = await database_sync_to_async(
                     TicketTitleBot, thread_sensitive=False
                 )(self.user_id, thread_id=self.thread_id)
@@ -2282,7 +2274,6 @@ class SupportBot(TruncatingChatbot):
     async def _send_to_zendesk(self, *, session, ticket: dict) -> tuple[str, dict]:
         """Call Zendesk and return the reply that reports how it went."""
         result = await file_support_ticket(
-            subject=_ticket_subject(ticket["description"]),
             make_subject=lambda: self._ticket_title(ticket),
             # Zendesk de-duplicates on this, which is the only thing that can
             # tell a retry after a lost response from a second request.
@@ -2747,9 +2738,7 @@ class TicketTitle(BaseModel):
             "what went wrong and keep the detail that explains it, such as what "
             "they paid for, tried or were told. Name the course, program, "
             "certificate or feature if they did. No greetings, people's names "
-            "(even misspelled), email addresses, numbers or links, and no health, "
-            "medical, family or other personal reasons, even when they explain "
-            "the problem."
+            "(even misspelled), email addresses, numbers or links."
         )
     )
 
