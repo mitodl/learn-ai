@@ -2147,13 +2147,26 @@ class SupportBot(TruncatingChatbot):
         # candidate, LangGraph refuses the write as ambiguous. One write per
         # message because the chat history API reads one message per checkpoint.
         # The state goes with the first, so a ticket on record lands soonest.
+        # cancelled_after counts both messages, so the first write stops one
+        # short: a turn cut off between the writes then starts the next request
+        # at the message that follows, not one past it.
+        moved = extra_state.get("cancelled_after")
         await self.agent.aupdate_state(
             self.config,
-            {"messages": [HumanMessage(message)], **extra_state},
+            {
+                "messages": [HumanMessage(message)],
+                **extra_state,
+                **({"cancelled_after": [moved[-1] - 1]} if moved else {}),
+            },
             as_node="agent",
         )
         await self.agent.aupdate_state(
-            self.config, {"messages": [AIMessage(reply)]}, as_node="agent"
+            self.config,
+            {
+                "messages": [AIMessage(reply)],
+                **({"cancelled_after": moved} if moved else {}),
+            },
+            as_node="agent",
         )
         yield reply
         metadata = await self.get_metadata(

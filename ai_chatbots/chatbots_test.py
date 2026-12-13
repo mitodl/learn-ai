@@ -4896,6 +4896,57 @@ async def test_support_bot_keeps_a_cancel_press_out_of_the_chat_history(
 
 
 @pytest.mark.asyncio
+async def test_support_bot_files_the_next_request_after_a_cancel_cut_off_mid_write(
+    mocker, mock_checkpointer
+):
+    """
+    A cancel turn that saved the learner's message but not the reply must not
+    move the next request's start past words the learner types afterwards.
+    """
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(SUPPORT_PROBLEM)],
+        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
+    )
+    write = chatbot.agent.aupdate_state
+    calls = 0
+
+    async def fail_the_reply_write(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError
+        return await write(*args, **kwargs)
+
+    mocker.patch.object(chatbot.agent, "aupdate_state", fail_the_reply_write)
+    with pytest.raises(RuntimeError):
+        async for _ in chatbot.get_completion(
+            "Cancel",
+            extra_state={**_support_state("signedin@mit.edu"), "cancel": [True]},
+        ):
+            pass
+
+    async for _ in chatbot.get_completion(
+        "my certificate is missing", extra_state=_support_state("signedin@mit.edu")
+    ):
+        pass
+    async for _ in chatbot.get_completion(
+        "Send request",
+        extra_state={**_support_state("signedin@mit.edu"), "confirm": [True]},
+    ):
+        pass
+
+    mock_file.assert_called_once()
+    assert "my certificate is missing" in mock_file.call_args.kwargs["description"]
+    assert SUPPORT_PROBLEM not in mock_file.call_args.kwargs["description"]
+
+
+@pytest.mark.asyncio
 async def test_support_bot_keeps_the_send_buttons_words_out_of_a_retried_ticket(
     mocker, mock_checkpointer
 ):
