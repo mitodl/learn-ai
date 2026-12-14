@@ -6,9 +6,13 @@ import pytest
 
 from ai_chatbots.ticket_details import (
     DETAILS,
+    SUPPORT_DETAILS_OPENING,
+    DetailsReading,
+    confirmed_course_in,
     course_number,
     detail_given,
     details_for,
+    details_question,
     page_course,
 )
 
@@ -136,3 +140,65 @@ def test_page_course_reads_the_courseware_key_on_the_openedx_host_only(
 )
 def test_course_number_from_a_run_key(course_key, expected):
     assert course_number(course_key) == expected
+
+
+PAGE_COURSE = "course-v1:MITxT+6.86x+1T2026"
+CONFIRM = "Is this about **6.86x**?"
+COURSE_ASK = "Which course is this about?"
+ERROR_ASK = "If there's an error message, paste it here. It can help our team."
+
+
+def _reading(missing, course_reading):
+    return DetailsReading("technical_issue", missing, course_reading)
+
+
+@pytest.mark.parametrize(
+    ("reading", "page", "expected"),
+    [
+        # Courseware page, "the video won't load".
+        (
+            _reading(("course", "symptom"), "about_a_course_unnamed"),
+            PAGE_COURSE,
+            f"{SUPPORT_DETAILS_OPENING} {CONFIRM} {ERROR_ASK}",
+        ),
+        # Dashboard, "my course won't open".
+        (
+            _reading(("course", "symptom"), "about_a_course_unnamed"),
+            None,
+            f"{SUPPORT_DETAILS_OPENING} {COURSE_ASK} {ERROR_ASK}",
+        ),
+        # Sign-in: no course needed, only the error.
+        (
+            _reading(("symptom",), "not_course_specific"),
+            None,
+            f"{SUPPORT_DETAILS_OPENING} {ERROR_ASK}",
+        ),
+        # Names the course and quotes the error.
+        (_reading((), "names_it"), PAGE_COURSE, None),
+        # Unsure of the course and no page to confirm: don't guess.
+        (
+            _reading(("course", "symptom"), None),
+            None,
+            f"{SUPPORT_DETAILS_OPENING} {ERROR_ASK}",
+        ),
+        # Unsure of the course on a course page: cheap to confirm.
+        (
+            _reading(("course",), None),
+            PAGE_COURSE,
+            f"{SUPPORT_DETAILS_OPENING} {CONFIRM}",
+        ),
+        # Unsure, no page, nothing else missing: nothing to ask.
+        (_reading(("course",), None), None, None),
+    ],
+)
+def test_details_question(reading, page, expected):
+    assert details_question(reading, page) == expected
+
+
+def test_confirmed_course_in_reads_the_number_back():
+    question = details_question(
+        _reading(("course", "symptom"), "about_a_course_unnamed"), PAGE_COURSE
+    )
+
+    assert confirmed_course_in(question) == "6.86x"
+    assert confirmed_course_in(f"{SUPPORT_DETAILS_OPENING} {ERROR_ASK}") == ""

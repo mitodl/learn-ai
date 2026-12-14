@@ -31,6 +31,7 @@ from ai_chatbots.constants import (
 from ai_chatbots.models import SupportTicketType
 from ai_chatbots.ticket_details import (
     DETAILS,
+    DetailsReading,
     detail_given,
     details_for,
     given_probability,
@@ -393,15 +394,6 @@ async def _classify(  # noqa: PLR0913
             attribution=ol_llm.Attribution(thread_id=thread_id or None),
         )
     return _Classified(types, needs, details, result)
-
-
-class DetailsReading(NamedTuple):
-    """What the learner's text lacks for its type, before the review."""
-
-    type_key: str
-    missing: tuple[str, ...]
-    # The course option the model is sure of, or None.
-    course_reading: str | None
 
 
 async def read_details(

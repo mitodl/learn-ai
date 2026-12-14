@@ -7,7 +7,9 @@ every word. Which details a type needs is set per type in the admin.
 """
 
 import logging
+import re
 from dataclasses import dataclass
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -17,6 +19,9 @@ from ai_chatbots.learner_api import COURSE_KEY_RE
 log = logging.getLogger(__name__)
 
 NOT_APPLICABLE = "Isn't about something broken or not working"
+# The transcript finds the question by this opening, so it must not change
+# while threads asked with it are open.
+SUPPORT_DETAILS_OPENING = "To help our team look into this:"
 
 
 @dataclass(frozen=True)
@@ -132,3 +137,48 @@ def page_course(page_url: str) -> str | None:
 def course_number(course_key: str) -> str:
     """Return the course number learners know: course-v1:MITxT+6.86x+1T2026 -> 6.86x."""
     return course_key.split("+")[1]
+
+
+class DetailsReading(NamedTuple):
+    """What the learner's text lacks for its type, before the review."""
+
+    type_key: str
+    missing: tuple[str, ...]
+    # The course option the model is sure of, or None.
+    course_reading: str | None
+
+
+def details_question(
+    reading: DetailsReading, page_course_key: str | None
+) -> str | None:
+    """
+    Return the one question that asks for what's missing, or None.
+
+    The course is confirmed from the page when there is one, asked for when the
+    learner said it's about a course without naming it, and otherwise left
+    alone: an unsure reading with no page isn't worth a question.
+    """
+    parts = []
+    for key in reading.missing:
+        detail = DETAILS[key]
+        if key != "course":
+            parts.append(detail.ask)
+        elif page_course_key and reading.course_reading in (
+            "about_a_course_unnamed",
+            None,
+        ):
+            parts.append(detail.confirm.format(number=course_number(page_course_key)))
+        elif reading.course_reading == "about_a_course_unnamed":
+            parts.append(detail.ask)
+    if not parts:
+        return None
+    return " ".join([SUPPORT_DETAILS_OPENING, *parts])
+
+
+_CONFIRMED = re.compile(r"\*\*(.+?)\*\*")
+
+
+def confirmed_course_in(question: str) -> str:
+    """Return the course number a question asked the learner to confirm, or ""."""
+    found = _CONFIRMED.search(question)
+    return found.group(1) if found else ""
