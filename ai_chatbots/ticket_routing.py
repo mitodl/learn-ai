@@ -28,6 +28,13 @@ from ai_chatbots.constants import (
     TICKET_ROUTING_FEATURE_FLAG,
 )
 from ai_chatbots.models import SupportTicketType
+from ai_chatbots.ticket_details import (
+    DETAILS,
+    detail_given,
+    details_for,
+    given_probability,
+    page_course,
+)
 from main.features import is_enabled
 
 log = logging.getLogger(__name__)
@@ -129,7 +136,9 @@ def _pick_one(options: dict[str, str]):
     ]
 
 
-def _classification_model(types: dict[str, str]) -> type[BaseModel]:
+def _classification_model(
+    types: dict[str, str], details: tuple[str, ...] = ()
+) -> type[BaseModel]:
     return create_model(
         "TicketClassification",
         __doc__=STATE_DOC,
@@ -140,7 +149,39 @@ def _classification_model(types: dict[str, str]) -> type[BaseModel]:
         ),
         blocked=(bool, Field(description=BLOCKED_QUESTION)),
         due_within_48h=(bool, Field(description=DUE_QUESTION)),
+        **{
+            key: (
+                _pick_one(DETAILS[key].options),
+                Field(description=DETAILS[key].question),
+            )
+            for key in details
+        },
     )
+
+
+def _details_missing(
+    result, required: tuple[str, ...], page_url: str, confirmed_course: str
+) -> list[str]:
+    """Return the required details the ticket lacks. Unknown counts as missing."""
+    return [
+        key
+        for key in required
+        if not (key == "course" and (confirmed_course or page_course(page_url)))
+        and not detail_given(result, key)
+    ]
+
+
+def _details_log(result, details: tuple[str, ...], missing: list[str] | None) -> str:
+    if missing is None:
+        return ""
+    state = f"missing:{','.join(missing)}" if missing else "complete"
+    probabilities = []
+    for key in details:
+        probability = given_probability(result, key)
+        probabilities.append(
+            f"{key}_p={'-' if probability is None else f'{probability:.2f}'}"
+        )
+    return " ".join([f" details={state}", *probabilities])
 
 
 def load_ticket_types() -> dict[str, SupportTicketType] | None:
@@ -280,12 +321,14 @@ def _types_if_enabled() -> dict[str, SupportTicketType] | None:
     return load_ticket_types()
 
 
-async def route_ticket(
+async def route_ticket(  # noqa: PLR0913
     description: str,
     *,
     name: str = "",
     username: str = "",
     thread_id: str = "",
+    page_url: str = "",
+    confirmed_course: str = "",
 ) -> Routing:
     """
     Return what routing adds to a ticket: nothing when routing is off.
@@ -296,6 +339,9 @@ async def route_ticket(
     with no learner text; thread_id is the ticket's external_id, and names the
     model call's trace (Opik). Signed in or not, urgency is the same: learners
     don't have to sign in to ask for help.
+
+    A type with required details only gets its group once the ticket has them
+    all; otherwise it is tagged with what's missing and left to Zendesk.
     """
     if not settings.AI_TICKET_CLASSIFIER:
         return Routing(tags=[])
@@ -315,6 +361,12 @@ async def route_ticket(
             )()
             if types is None:
                 return Routing(tags=[])
+            needs = {key: details_for(row) for key, row in types.items()}
+            # The type isn't known before the call, so it asks every detail any
+            # active type needs.
+            details = tuple(
+                key for key in DETAILS if any(key in keys for keys in needs.values())
+            )
             result = await ol_llm.complete(
                 ol_llm.UseCase(
                     app=APP_NAME,
@@ -327,7 +379,7 @@ async def route_ticket(
                 ),
                 state,
                 output_type=_classification_model(
-                    {key: row.meaning for key, row in types.items()}
+                    {key: row.meaning for key, row in types.items()}, details
                 ),
                 # A yes below this reads as no, so a guess never makes a ticket
                 # urgent. Its own setting: it is a probability of yes, not a
@@ -368,9 +420,27 @@ async def route_ticket(
             zendesk_type=zendesk_type,
         )
     row = types[classification.type]
-    group = row.group
+    required = needs[row.key]
+    missing = (
+        _details_missing(result, required, page_url, confirmed_course)
+        if required
+        else None
+    )
+    details_tags = (
+        []
+        if missing is None
+        else [f"tim_details_missing_{key}" for key in missing]
+        or ["tim_details_complete"]
+    )
+    # An incomplete ticket goes to no group, and carries no group tag a
+    # Zendesk trigger could route on.
+    group = None if missing else row.group
     routing = Routing(
-        tags=[f"tim_type_{row.key}", *([f"tim_group_{group.key}"] if group else [])],
+        tags=[
+            f"tim_type_{row.key}",
+            *([f"tim_group_{group.key}"] if group else []),
+            *details_tags,
+        ],
         # Impact and deadline only, never tone.
         priority="urgent" if urgent else "normal",
         group_id=(group.zendesk_group_id or None) if group else None,
@@ -378,10 +448,11 @@ async def route_ticket(
         zendesk_type=zendesk_type,
     )
     log.info(
-        "Ticket routed thread=%s %s group=%s priority=%s",
+        "Ticket routed thread=%s %s group=%s priority=%s%s",
         thread,
         picked,
         group.key if group else "-",
         routing.priority,
+        _details_log(result, details, missing),
     )
     return routing

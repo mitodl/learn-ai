@@ -379,6 +379,7 @@ async def file_support_ticket(  # noqa: PLR0913
         name=name,
         username=username,
         thread_id=thread_id,
+        page_url=page_url,
     )
     tags.extend(routing.tags)
     custom_fields = _custom_fields(page_url, name, username, routing)

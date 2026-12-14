@@ -83,10 +83,10 @@ def details_for(row) -> tuple[str, ...]:
     return tuple(known)
 
 
-def detail_given(result, key: str) -> bool | None:
+def given_probability(result, key: str) -> float | None:
     """
-    Say whether the learner's text gives this detail, or None when the model
-    sent no probabilities for it.
+    Return how likely the learner's text gives this detail, or None when the
+    model sent no probabilities for it.
 
     Sums the given options: 0.45 "quotes it" plus 0.40 "describes it" is a sure
     "given" even though neither option alone passes the cutoff.
@@ -95,8 +95,15 @@ def detail_given(result, key: str) -> bool | None:
         probabilities = result.provider_details["probabilities"][key]
     except (KeyError, TypeError):
         return None
-    given = sum(probabilities.get(option, 0) for option in DETAILS[key].given)
-    return given >= settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
+    return sum(probabilities.get(option, 0) for option in DETAILS[key].given)
+
+
+def detail_given(result, key: str) -> bool | None:
+    """Say whether the learner's text gives this detail, or None when unknown."""
+    probability = given_probability(result, key)
+    if probability is None:
+        return None
+    return probability >= settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
 
 
 def page_course(page_url: str) -> str | None:

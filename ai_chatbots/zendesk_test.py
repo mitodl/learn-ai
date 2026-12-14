@@ -1132,6 +1132,8 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
         name="Ada",
         username="ada",
         thread_id="",
+        # A courseware page counts as the course.
+        page_url="https://learn.mit.edu/week-3",
     )
 
 
