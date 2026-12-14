@@ -80,8 +80,10 @@ from ai_chatbots.prompts import (
 from ai_chatbots.ticket_details import (
     SUPPORT_DETAILS_OPENING,
     confirmed_course_in,
+    details_question,
     page_course,
 )
+from ai_chatbots.ticket_routing import read_details
 from ai_chatbots.utils import (
     catalog_model_id,
     comment_safe_json,
@@ -2321,7 +2323,7 @@ class SupportBot(TruncatingChatbot):
             if await cache.aget(lock_key) == token:
                 await cache.adelete(lock_key)
 
-    def _collect_the_request(
+    async def _collect_the_request(
         self, message: str, *, extra_state: dict, prior_state: dict
     ) -> tuple[str, dict]:
         """
@@ -2335,6 +2337,16 @@ class SupportBot(TruncatingChatbot):
         # Moving cancelled_after past this exchange keeps it out of the request.
         if not prior_messages and (_is_filler(message) or _closes_the_answer(message)):
             return SUPPORT_FILLER_OPENER, {"cancelled_after": [2]}
+        # The details question comes after a review could have been shown, so a
+        # cancel typed in reply drops the request as one typed at the review.
+        if (
+            prior_messages
+            and _is_details_question(prior_messages[-1])
+            and _is_cancellation(message)
+        ):
+            return SUPPORT_TICKET_CANCELLED, {
+                "cancelled_after": [len(prior_messages) + 2],
+            }
         email = _support_email(prior_state, extra_state, message)
         if not email:
             # Only this request's turns count: a "thanks" opener asked nothing.
@@ -2356,14 +2368,62 @@ class SupportBot(TruncatingChatbot):
                     "cancelled_after": [len(prior_messages) + 2],
                 }
             return SUPPORT_ASK_PROBLEM, {"user_email": [email]}
-        return _support_review(
+        question = await self._maybe_ask_for_details(
             description,
-            _accumulated(prior_state, extra_state, "page_url"),
-            email,
-            labels=self.button_labels,
+            message=message,
+            prior_state=prior_state,
+            extra_state=extra_state,
+            email=email,
+        )
+        return question or (
+            _support_review(
+                description,
+                _accumulated(prior_state, extra_state, "page_url"),
+                email,
+                labels=self.button_labels,
+            ),
             # An address parsed out of this turn reaches state no other way,
             # and the turn that files has to still know it.
-        ), {"user_email": [email], "awaiting_send": [True]}
+            {"user_email": [email], "awaiting_send": [True]},
+        )
+
+    async def _maybe_ask_for_details(
+        self,
+        description: str,
+        *,
+        message: str,
+        prior_state: dict,
+        extra_state: dict,
+        email: str,
+    ) -> tuple[str, dict] | None:
+        """
+        Ask once for what this request's type is missing, in place of the
+        review. None shows the review: already asked, nothing new to read, or
+        nothing worth asking.
+        """
+        if _details_asked(prior_state) or _is_filler(message):
+            return None
+        reading = await read_details(
+            description,
+            name=_accumulated(prior_state, extra_state, "user_name"),
+            username=_accumulated(prior_state, extra_state, "user_username"),
+            thread_id=self.thread_id,
+        )
+        if reading is None:
+            return None
+        question = details_question(
+            reading, page_course(_accumulated(prior_state, extra_state, "page_url"))
+        )
+        if question is None:
+            return None
+        log.info(
+            "Ticket details asked thread=%s missing=%s",
+            self.thread_id,
+            ",".join(reading.missing),
+        )
+        # Not awaiting_send: a "yes" to the question must show the review, not
+        # file it.
+        return question, {"user_email": [email], "awaiting_send": [False]}
 
     async def _send_edit_or_cancel(
         self, message: str, *, extra_state: dict, prior_state: dict, session, button
@@ -2409,8 +2469,18 @@ class SupportBot(TruncatingChatbot):
                 return SUPPORT_SEND_UNCLEAR.format(**self.button_labels), {
                     "awaiting_send": [True]
                 }
+            description = _support_description(prior_messages, message, since=since)
+            question = await self._maybe_ask_for_details(
+                description,
+                message=message,
+                prior_state=prior_state,
+                extra_state=extra_state,
+                email=email,
+            )
+            if question:
+                return question
             return _support_review(
-                _support_description(prior_messages, message, since=since),
+                description,
                 page_url,
                 email,
                 labels=self.button_labels,
@@ -2485,7 +2555,7 @@ class SupportBot(TruncatingChatbot):
             if answer:
                 return answer, {"answered": [True]}
 
-        reply, updates = self._collect_the_request(
+        reply, updates = await self._collect_the_request(
             message,
             extra_state=extra_state,
             prior_state=prior_state,

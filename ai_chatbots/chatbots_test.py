@@ -115,7 +115,7 @@ from ai_chatbots.prompts import (
     SYSTEM_PROMPT_MAPPING,
 )
 from ai_chatbots.proxies import LiteLLMProxy
-from ai_chatbots.ticket_details import SUPPORT_DETAILS_OPENING
+from ai_chatbots.ticket_details import SUPPORT_DETAILS_OPENING, DetailsReading
 from ai_chatbots.tools import SearchToolSchema
 from ai_chatbots.utils import get_django_cache
 from ai_chatbots.zendesk import (
@@ -6870,3 +6870,189 @@ def test_a_confirmation_before_a_cancellation_does_not_count():
     }
 
     assert _confirmed_course(state, "my grade is wrong") == ""
+
+
+COURSE_PAGE = (
+    "https://courses.learn.test/learn/course/course-v1:MITxT+6.86x+1T2026/home"
+)
+NEEDS_BOTH = DetailsReading(
+    "technical_issue", ("course", "symptom"), "about_a_course_unnamed"
+)
+ERROR_ASK = "If there's an error message, paste it here. It can help our team."
+
+
+def _reads_details(mocker, *readings):
+    """Answer read_details with each reading in turn, then None."""
+    return mocker.patch(
+        "ai_chatbots.chatbots.read_details",
+        AsyncMock(side_effect=[*readings, *([None] * 10)]),
+    )
+
+
+@pytest.fixture
+def on_a_course_page(settings):
+    settings.LEARNER_API_OPENEDX_BASE_URL = "https://courses.learn.test/"
+
+
+@pytest.mark.asyncio
+async def test_a_technical_problem_gets_one_question_before_the_review(
+    mocker, mock_checkpointer
+):
+    read = _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+
+    reply = await _say(chatbot, SUPPORT_PROBLEM)
+
+    assert reply.startswith(
+        f"{SUPPORT_DETAILS_OPENING} Which course is this about? {ERROR_ASK}"
+    )
+    assert _metadata_of(reply)["awaiting_send"] is False
+    assert read.await_args.args[0] == SUPPORT_PROBLEM
+    assert read.await_args.kwargs["thread_id"] == chatbot.thread_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("on_a_course_page")
+async def test_on_a_course_page_the_question_confirms_the_course(
+    mocker, mock_checkpointer
+):
+    _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+
+    reply = await _say(chatbot, SUPPORT_PROBLEM, page_url=[COURSE_PAGE])
+
+    assert reply.startswith(
+        f"{SUPPORT_DETAILS_OPENING} Is this about **6.86x**? {ERROR_ASK}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_answer_leads_to_the_review_not_another_question(
+    mocker, mock_checkpointer
+):
+    read = _reads_details(mocker, NEEDS_BOTH, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    await _say(chatbot, SUPPORT_PROBLEM)
+
+    review = await _say(chatbot, "18.01x, and it says Error 403")
+
+    assert review.startswith(f"> {SUPPORT_TICKET_REVIEW_HEADER}")
+    assert _metadata_of(review)["awaiting_send"] is True
+    assert (
+        f"**Your message:** {SUPPORT_PROBLEM}\n>\n> 18.01x, and it says Error 403"
+        in review
+    )
+    assert read.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("on_a_course_page")
+async def test_yes_to_the_question_shows_the_review_not_files(
+    mocker, mock_checkpointer
+):
+    """The question can come from an edit, while a review was showing."""
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 1}),
+    )
+    _reads_details(mocker, None, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    first = await _say(chatbot, SUPPORT_PROBLEM, page_url=[COURSE_PAGE])
+    question = await _say(chatbot, "it happens on week 4 too", page_url=[COURSE_PAGE])
+
+    reply = await _say(chatbot, "yes", page_url=[COURSE_PAGE])
+
+    assert first.startswith(f"> {SUPPORT_TICKET_REVIEW_HEADER}")
+    assert question.startswith(SUPPORT_DETAILS_OPENING)
+    assert _metadata_of(question)["awaiting_send"] is False
+    assert reply.startswith(f"> {SUPPORT_TICKET_REVIEW_HEADER}")
+    mock_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancel_at_the_question_cancels(mocker, mock_checkpointer):
+    _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    await _say(chatbot, SUPPORT_PROBLEM)
+
+    reply = await _say(chatbot, "cancel")
+
+    assert reply.startswith(SUPPORT_TICKET_CANCELLED)
+    state = await _state_of(chatbot)
+    assert state["cancelled_after"][-1] == len(state["messages"])
+    assert _metadata_of(reply)["awaiting_send"] is False
+
+
+@pytest.mark.asyncio
+async def test_question_keeps_an_email_given_on_that_turn(mocker, mock_checkpointer):
+    _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    asked = await _say(chatbot, SUPPORT_PROBLEM, user_email=[""])
+    question = await _say(chatbot, "me@example.com", user_email=[""])
+
+    review = await _say(chatbot, "18.01x", user_email=[""])
+
+    assert asked.startswith(SUPPORT_ASK_EMAIL)
+    assert question.startswith(SUPPORT_DETAILS_OPENING)
+    assert "**Reply to:** me@example.com" in review
+
+
+@pytest.mark.asyncio
+async def test_hi_hello_then_a_sign_in_problem_asks_once(mocker, mock_checkpointer):
+    """Asked before each review until it asks: unsure readings ask nothing."""
+    read = _reads_details(
+        mocker,
+        None,
+        None,
+        DetailsReading("technical_issue", ("symptom",), "not_course_specific"),
+    )
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    await _say(chatbot, "hi")
+    await _say(chatbot, "hello")
+
+    question = await _say(chatbot, "I am facing a sign in issue")
+    review = await _say(chatbot, "it just says try again later")
+
+    assert question.startswith(f"{SUPPORT_DETAILS_OPENING} {ERROR_ASK}")
+    assert review.startswith(f"> {SUPPORT_TICKET_REVIEW_HEADER}")
+    assert read.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_no_question_when_read_details_returns_none(mocker, mock_checkpointer):
+    _reads_details(mocker)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+
+    reply = await _say(chatbot, SUPPORT_PROBLEM)
+
+    assert reply.split("\n\n<!--")[0] == _support_review(
+        SUPPORT_PROBLEM,
+        "https://learn.mit.edu/week-3",
+        "learner@mit.edu",
+        labels=chatbots_module.DEFAULT_BUTTON_LABELS,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_filler_turn_asks_nothing(mocker, mock_checkpointer):
+    read = _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM), AIMessage("x")]
+    )
+
+    await _say(chatbot, "ok", user_email=[""])
+
+    read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_with_answering_on_the_question_comes_after_an_empty_answer_attempt(
+    mocker, mock_checkpointer
+):
+    _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _answering_support_bot(mocker, mock_checkpointer, "")
+
+    reply = await _say(chatbot, SUPPORT_PROBLEM)
+
+    assert SupportBot._try_to_answer.await_count == 1  # noqa: SLF001
+    assert reply.startswith(SUPPORT_DETAILS_OPENING)
