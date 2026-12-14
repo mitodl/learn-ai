@@ -14,7 +14,7 @@ import datetime
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Annotated, Literal, NamedTuple, Union
+from typing import Annotated, Any, Literal, NamedTuple, Union
 
 import ol_llm
 from channels.db import database_sync_to_async
@@ -28,6 +28,14 @@ from ai_chatbots.constants import (
     TICKET_ROUTING_FEATURE_FLAG,
 )
 from ai_chatbots.models import SupportTicketType
+from ai_chatbots.ticket_details import (
+    DETAILS,
+    DetailsReading,
+    detail_given,
+    details_for,
+    given_probability,
+    page_course,
+)
 from main.features import is_enabled
 
 log = logging.getLogger(__name__)
@@ -129,7 +137,9 @@ def _pick_one(options: dict[str, str]):
     ]
 
 
-def _classification_model(types: dict[str, str]) -> type[BaseModel]:
+def _classification_model(
+    types: dict[str, str], details: tuple[str, ...] = ()
+) -> type[BaseModel]:
     return create_model(
         "TicketClassification",
         __doc__=STATE_DOC,
@@ -140,7 +150,48 @@ def _classification_model(types: dict[str, str]) -> type[BaseModel]:
         ),
         blocked=(bool, Field(description=BLOCKED_QUESTION)),
         due_within_48h=(bool, Field(description=DUE_QUESTION)),
+        **{
+            key: (
+                _pick_one(DETAILS[key].options),
+                Field(description=DETAILS[key].question),
+            )
+            for key in details
+        },
     )
+
+
+def _details_missing(
+    result,
+    required: tuple[str, ...],
+    *,
+    page_url: str,
+    confirmed_course: str,
+    course_declined: bool,
+) -> list[str]:
+    """
+    Return the required details the ticket lacks. Unknown counts as missing.
+    A course page counts as the course unless the learner said it isn't.
+    """
+    page = "" if course_declined else page_course(page_url)
+    return [
+        key
+        for key in required
+        if not (key == "course" and (confirmed_course or page))
+        and not detail_given(result, key)
+    ]
+
+
+def _details_log(result, details: tuple[str, ...], missing: list[str] | None) -> str:
+    if missing is None:
+        return ""
+    state = f"missing:{','.join(missing)}" if missing else "complete"
+    probabilities = []
+    for key in details:
+        probability = given_probability(result, key)
+        probabilities.append(
+            f"{key}_p={'-' if probability is None else f'{probability:.2f}'}"
+        )
+    return " ".join([f" details={state}", *probabilities])
 
 
 def load_ticket_types() -> dict[str, SupportTicketType] | None:
@@ -280,12 +331,154 @@ def _types_if_enabled() -> dict[str, SupportTicketType] | None:
     return load_ticket_types()
 
 
-async def route_ticket(
+class _Classified(NamedTuple):
+    types: dict[str, SupportTicketType]
+    # Each type's required details, and the union the call asked about.
+    needs: dict[str, tuple[str, ...]]
+    details: tuple[str, ...]
+    result: Any
+
+
+async def _classify(  # noqa: PLR0913
+    description: str,
+    *,
+    name: str,
+    username: str,
+    thread_id: str,
+    use_case: str,
+    policy_reason: str,
+    only_with_details: bool = False,
+) -> _Classified | None:
+    """
+    Ask the decision model about a redacted description. None when routing is
+    off, or when only_with_details and no type needs any. Raises on failure.
+    """
+    today = timezone.now().date()
+    # The date lets "due on the 3rd" be judged against today. UTC, so it can
+    # be a day off for the learner; fine for 48 hours.
+    state = (
+        f"Today is {today:%A} {today.day} {today:%B %Y}.\n\n"
+        f"{redact(description, name=name, username=username)}"
+    )
+    # One budget for reading the admin's types and asking the model.
+    async with asyncio.timeout(settings.AI_TICKET_CLASSIFIER_TIMEOUT):
+        types = await database_sync_to_async(
+            _types_if_enabled, thread_sensitive=False, executor=_READS
+        )()
+        if types is None:
+            return None
+        needs = {key: details_for(row) for key, row in types.items()}
+        # The type isn't known before the call, so it asks every detail any
+        # active type needs.
+        details = tuple(
+            key for key in DETAILS if any(key in keys for keys in needs.values())
+        )
+        if only_with_details and not details:
+            return None
+        result = await ol_llm.complete(
+            ol_llm.UseCase(
+                app=APP_NAME,
+                name=use_case,
+                profile="request",
+                model=settings.AI_TICKET_CLASSIFIER,
+                timeout_seconds=settings.AI_TICKET_CLASSIFIER_TIMEOUT,
+                max_retries=0,
+                policy_reason=policy_reason,
+            ),
+            state,
+            output_type=_classification_model(
+                {key: row.meaning for key, row in types.items()}, details
+            ),
+            # A yes below this reads as no, so a guess never makes a ticket
+            # urgent. Its own setting: it is a probability of yes, not a
+            # top pick among the types like the type's cutoff.
+            model_settings={
+                "decision_boolean_threshold": (
+                    settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD
+                )
+            },
+            attribution=ol_llm.Attribution(thread_id=thread_id or None),
+        )
+    return _Classified(types, needs, details, result)
+
+
+async def read_details(
     description: str,
     *,
     name: str = "",
     username: str = "",
     thread_id: str = "",
+) -> DetailsReading | None:
+    """
+    Read which of its type's details the request lacks, so the bot can ask.
+
+    None means ask nothing: routing is off, the call failed or timed out, the
+    type is unsure, or the type needs no details. Never raises. Logs one line,
+    with no learner text.
+    """
+    if not settings.AI_TICKET_CLASSIFIER:
+        return None
+    thread = thread_id or "-"
+    try:
+        classified = await _classify(
+            description,
+            name=name,
+            username=username,
+            thread_id=thread_id,
+            use_case="support-ticket-details",
+            policy_reason="the bot asks nothing when this call fails",
+            only_with_details=True,
+        )
+        if classified is None:
+            return None
+        result = classified.result
+        type_key = result.output.type
+        probability = _probability(result, "type", type_key)
+    except Exception as exc:  # noqa: BLE001
+        # No exc_info: frame locals hold the learner's description.
+        log.warning(
+            "Ticket details read failed thread=%s (%s)", thread, type(exc).__name__
+        )
+        return None
+    required = classified.needs.get(type_key, ())
+    if probability < settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE or not required:
+        log.info(
+            "Ticket details read thread=%s type=%s p=%.2f missing=-",
+            thread,
+            type_key,
+            probability,
+        )
+        return None
+    missing = tuple(key for key in required if not detail_given(result, key))
+    log.info(
+        "Ticket details read thread=%s type=%s p=%.2f missing=%s",
+        thread,
+        type_key,
+        probability,
+        ",".join(missing) or "-",
+    )
+    return DetailsReading(type_key, missing, _course_reading(result))
+
+
+def _course_reading(result) -> str | None:
+    try:
+        options = result.provider_details["probabilities"]["course"]
+        pick = max(options, key=options.get)
+        sure = options[pick] >= settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return pick if sure else None
+
+
+async def route_ticket(  # noqa: PLR0913
+    description: str,
+    *,
+    name: str = "",
+    username: str = "",
+    thread_id: str = "",
+    page_url: str = "",
+    confirmed_course: str = "",
+    course_declined: bool = False,
 ) -> Routing:
     """
     Return what routing adds to a ticket: nothing when routing is off.
@@ -296,49 +489,25 @@ async def route_ticket(
     with no learner text; thread_id is the ticket's external_id, and names the
     model call's trace (Opik). Signed in or not, urgency is the same: learners
     don't have to sign in to ask for help.
+
+    A type with required details only gets its group once the ticket has them
+    all; otherwise it is tagged with what's missing and left to Zendesk.
     """
     if not settings.AI_TICKET_CLASSIFIER:
         return Routing(tags=[])
     thread = thread_id or "-"
     try:
-        today = timezone.now().date()
-        # The date lets "due on the 3rd" be judged against today. UTC, so it can
-        # be a day off for the learner; fine for 48 hours.
-        state = (
-            f"Today is {today:%A} {today.day} {today:%B %Y}.\n\n"
-            f"{redact(description, name=name, username=username)}"
+        classified = await _classify(
+            description,
+            name=name,
+            username=username,
+            thread_id=thread_id,
+            use_case="support-ticket-routing",
+            policy_reason="the ticket files unclassified when this call fails",
         )
-        # One budget for reading the admin's types and asking the model.
-        async with asyncio.timeout(settings.AI_TICKET_CLASSIFIER_TIMEOUT):
-            types = await database_sync_to_async(
-                _types_if_enabled, thread_sensitive=False, executor=_READS
-            )()
-            if types is None:
-                return Routing(tags=[])
-            result = await ol_llm.complete(
-                ol_llm.UseCase(
-                    app=APP_NAME,
-                    name="support-ticket-routing",
-                    profile="request",
-                    model=settings.AI_TICKET_CLASSIFIER,
-                    timeout_seconds=settings.AI_TICKET_CLASSIFIER_TIMEOUT,
-                    max_retries=0,
-                    policy_reason="the ticket files unclassified when this call fails",
-                ),
-                state,
-                output_type=_classification_model(
-                    {key: row.meaning for key, row in types.items()}
-                ),
-                # A yes below this reads as no, so a guess never makes a ticket
-                # urgent. Its own setting: it is a probability of yes, not a
-                # top pick among the types like the type's cutoff.
-                model_settings={
-                    "decision_boolean_threshold": (
-                        settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD
-                    )
-                },
-                attribution=ol_llm.Attribution(thread_id=thread_id or None),
-            )
+        if classified is None:
+            return Routing(tags=[])
+        types, needs, details, result = classified
         classification = result.output
         probability = _probability(result, "type", classification.type)
         runner_up, runner_up_p = _runner_up(result, classification.type)
@@ -368,9 +537,33 @@ async def route_ticket(
             zendesk_type=zendesk_type,
         )
     row = types[classification.type]
-    group = row.group
+    required = needs[row.key]
+    missing = (
+        _details_missing(
+            result,
+            required,
+            page_url=page_url,
+            confirmed_course=confirmed_course,
+            course_declined=course_declined,
+        )
+        if required
+        else None
+    )
+    details_tags = (
+        []
+        if missing is None
+        else [f"tim_details_missing_{key}" for key in missing]
+        or ["tim_details_complete"]
+    )
+    # An incomplete ticket goes to no group, and carries no group tag a
+    # Zendesk trigger could route on.
+    group = None if missing else row.group
     routing = Routing(
-        tags=[f"tim_type_{row.key}", *([f"tim_group_{group.key}"] if group else [])],
+        tags=[
+            f"tim_type_{row.key}",
+            *([f"tim_group_{group.key}"] if group else []),
+            *details_tags,
+        ],
         # Impact and deadline only, never tone.
         priority="urgent" if urgent else "normal",
         group_id=(group.zendesk_group_id or None) if group else None,
@@ -378,10 +571,11 @@ async def route_ticket(
         zendesk_type=zendesk_type,
     )
     log.info(
-        "Ticket routed thread=%s %s group=%s priority=%s",
+        "Ticket routed thread=%s %s group=%s priority=%s%s",
         thread,
         picked,
         group.key if group else "-",
         routing.priority,
+        _details_log(result, details, missing),
     )
     return routing

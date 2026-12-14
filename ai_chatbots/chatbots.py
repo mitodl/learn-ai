@@ -10,7 +10,6 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from operator import add
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import ol_llm
@@ -65,7 +64,6 @@ from ai_chatbots.constants import (
     EMAIL_IN_MESSAGE,
     TRACE_METADATA_KEY,
 )
-from ai_chatbots.learner_api import COURSE_KEY_RE
 from ai_chatbots.models import (
     SUPPORT_WIDGET_CANCEL_DEFAULT,
     SUPPORT_WIDGET_SEND_DEFAULT,
@@ -79,9 +77,18 @@ from ai_chatbots.prompts import (
     PROMPT_SEARCH_SUMMARY_QUERY,
     SYSTEM_PROMPT_MAPPING,
 )
+from ai_chatbots.ticket_details import (
+    SUPPORT_DETAILS_OPENING,
+    confirmed_course_in,
+    course_home_url,
+    details_question,
+    page_course,
+)
+from ai_chatbots.ticket_routing import read_details
 from ai_chatbots.utils import (
     catalog_model_id,
     comment_safe_json,
+    get_async_http_client,
     get_azure_openai_kwargs,
     get_django_cache,
     get_run_readable_id_from_block_id,
@@ -1777,6 +1784,83 @@ def _cancelled_after(prior_state: dict) -> int:
     return (prior_state.get("cancelled_after") or [0])[-1]
 
 
+# The name only dresses up the question, so it doesn't get to slow it down.
+COURSE_NAME_TIMEOUT = 2
+
+
+async def _course_name(course_key: str) -> str:
+    """
+    Return a course run's name from the Open edX course API, or "". Read from
+    the same host the page was recognised on, so the key is that host's own.
+    """
+    base = settings.LEARNER_API_OPENEDX_BASE_URL.rstrip("/")
+    try:
+        response = await get_async_http_client().get(
+            f"{base}/api/courses/v1/courses/{course_key}/",
+            timeout=COURSE_NAME_TIMEOUT,
+        )
+        response.raise_for_status()
+        # The question wraps the name in bold and a link, so it can't carry its own.
+        name = str(response.json().get("name") or "")
+        return name.translate(str.maketrans("", "", "*[]")).strip()
+    except Exception as exc:  # noqa: BLE001
+        log.info(
+            "Course name lookup failed course=%s (%s)", course_key, type(exc).__name__
+        )
+        return ""
+
+
+def _is_details_question(message: BaseMessage) -> bool:
+    return isinstance(message, AIMessage) and str(message.content).startswith(
+        SUPPORT_DETAILS_OPENING
+    )
+
+
+def _details_asked(prior_state: dict) -> bool:
+    """
+    Report whether this request was already asked for its details. Read from
+    the thread, so a cancellation resets it with no state of its own.
+    """
+    messages = (prior_state.get("messages") or [])[_cancelled_after(prior_state) :]
+    return any(_is_details_question(msg) for msg in messages)
+
+
+def _details_question_and_reply(
+    prior_state: dict, message: str = ""
+) -> tuple[str, str] | None:
+    """
+    Return this request's details question and the learner's reply to it, or
+    None before one. message is this turn's, not yet in the thread.
+    """
+    messages = (prior_state.get("messages") or [])[_cancelled_after(prior_state) :]
+    if message:
+        messages = [*messages, HumanMessage(message)]
+    for position, msg in enumerate(messages):
+        if _is_details_question(msg):
+            reply = messages[position + 1 : position + 2]
+            if reply and isinstance(reply[0], HumanMessage):
+                return str(msg.content), str(reply[0].content)
+            return None
+    return None
+
+
+def _confirmed_course(prior_state: dict, message: str = "") -> str:
+    """
+    Return the course this request's learner confirmed, or "". Only a bare yes
+    confirms: "no, it's 18.01" is the learner's own words, which routing reads.
+    """
+    asked = _details_question_and_reply(prior_state, message)
+    if asked and _is_affirmative(asked[1]):
+        return confirmed_course_in(asked[0])
+    return ""
+
+
+def _course_declined(prior_state: dict) -> bool:
+    """Report whether the learner said no to the course page we offered."""
+    asked = _details_question_and_reply(prior_state)
+    return bool(asked and confirmed_course_in(asked[0]) and _is_decline(asked[1]))
+
+
 def _accumulated(prior_state: dict, extra_state: dict, key: str) -> str:
     """
     Latest non-empty value for a key, across the thread and this request.
@@ -1825,10 +1909,17 @@ def _support_email(prior_state: dict, extra_state: dict, message: str) -> str:
 
 
 def _support_review(
-    description: str, page_url: str, email: str, *, labels: dict[str, str]
+    description: str,
+    page_url: str,
+    email: str,
+    *,
+    labels: dict[str, str],
+    confirmed_course: str = "",
 ) -> str:
     """Show the learner the ticket before it exists, in their own words."""
     lines = [SUPPORT_TICKET_REVIEW_HEADER, "", f"**Your message:** {description}"]
+    if confirmed_course:
+        lines += ["", f"**Course:** {confirmed_course}, confirmed"]
     if page_url:
         lines += ["", f"**Where you were:** {page_url}"]
     lines += ["", f"**Reply to:** {email}"]
@@ -2069,19 +2160,10 @@ class SupportBot(TruncatingChatbot):
     def _page_course(page_url: str) -> tuple[str | None, str | None]:
         """
         Return the course run on this page and its platform, or (None, None).
-        page_url is browser-supplied, but the tools only read the learner's own
-        records.
+        The tools only read the learner's own records.
         """
-        openedx = settings.LEARNER_API_OPENEDX_BASE_URL
-        if not page_url or not openedx:
-            return None, None
-        base, page = urlsplit(openedx), urlsplit(page_url)
-        # Scheme+host, not prefix: a prefix would match
-        # courses.learn.mit.edu.evil.test.
-        if (page.scheme, page.netloc.lower()) != (base.scheme, base.netloc.lower()):
-            return None, None
-        found = COURSE_KEY_RE.search(page_url)
-        return (found.group(0), tools.MITXONLINE_PLATFORM) if found else (None, None)
+        course_id = page_course(page_url)
+        return (course_id, tools.MITXONLINE_PLATFORM) if course_id else (None, None)
 
     async def _run_the_attempt(
         self,
@@ -2290,7 +2372,7 @@ class SupportBot(TruncatingChatbot):
             if await cache.aget(lock_key) == token:
                 await cache.adelete(lock_key)
 
-    def _collect_the_request(
+    async def _collect_the_request(
         self, message: str, *, extra_state: dict, prior_state: dict
     ) -> tuple[str, dict]:
         """
@@ -2304,6 +2386,16 @@ class SupportBot(TruncatingChatbot):
         # Moving cancelled_after past this exchange keeps it out of the request.
         if not prior_messages and (_is_filler(message) or _closes_the_answer(message)):
             return SUPPORT_FILLER_OPENER, {"cancelled_after": [2]}
+        # The details question comes after a review could have been shown, so a
+        # cancel typed in reply drops the request as one typed at the review.
+        if (
+            prior_messages
+            and _is_details_question(prior_messages[-1])
+            and _is_cancellation(message)
+        ):
+            return SUPPORT_TICKET_CANCELLED, {
+                "cancelled_after": [len(prior_messages) + 2],
+            }
         email = _support_email(prior_state, extra_state, message)
         if not email:
             # Only this request's turns count: a "thanks" opener asked nothing.
@@ -2325,14 +2417,61 @@ class SupportBot(TruncatingChatbot):
                     "cancelled_after": [len(prior_messages) + 2],
                 }
             return SUPPORT_ASK_PROBLEM, {"user_email": [email]}
-        return _support_review(
+        question = await self._maybe_ask_for_details(
             description,
-            _accumulated(prior_state, extra_state, "page_url"),
-            email,
-            labels=self.button_labels,
+            prior_state=prior_state,
+            extra_state=extra_state,
+            email=email,
+        )
+        return question or (
+            _support_review(
+                description,
+                _accumulated(prior_state, extra_state, "page_url"),
+                email,
+                labels=self.button_labels,
+                confirmed_course=_confirmed_course(prior_state, message),
+            ),
             # An address parsed out of this turn reaches state no other way,
             # and the turn that files has to still know it.
-        ), {"user_email": [email], "awaiting_send": [True]}
+            {"user_email": [email], "awaiting_send": [True]},
+        )
+
+    async def _maybe_ask_for_details(
+        self,
+        description: str,
+        *,
+        prior_state: dict,
+        extra_state: dict,
+        email: str,
+    ) -> tuple[str, dict] | None:
+        """
+        Ask once for what this request's type is missing, in place of the
+        review. None shows the review: already asked, or nothing worth asking.
+        """
+        if _details_asked(prior_state):
+            return None
+        reading = await read_details(
+            description,
+            name=_accumulated(prior_state, extra_state, "user_name"),
+            username=_accumulated(prior_state, extra_state, "user_username"),
+            thread_id=self.thread_id,
+        )
+        if reading is None:
+            return None
+        page_url = _accumulated(prior_state, extra_state, "page_url")
+        page = page_course(page_url)
+        name = await _course_name(page) if page and "course" in reading.missing else ""
+        question = details_question(reading, page, name, course_home_url(page_url))
+        if question is None:
+            return None
+        log.info(
+            "Ticket details asked thread=%s missing=%s",
+            self.thread_id,
+            ",".join(reading.missing),
+        )
+        # Not awaiting_send: a "yes" to the question must show the review, not
+        # file it.
+        return question, {"user_email": [email], "awaiting_send": [False]}
 
     async def _send_edit_or_cancel(
         self, message: str, *, extra_state: dict, prior_state: dict, session, button
@@ -2378,11 +2517,21 @@ class SupportBot(TruncatingChatbot):
                 return SUPPORT_SEND_UNCLEAR.format(**self.button_labels), {
                     "awaiting_send": [True]
                 }
+            description = _support_description(prior_messages, message, since=since)
+            question = await self._maybe_ask_for_details(
+                description,
+                prior_state=prior_state,
+                extra_state=extra_state,
+                email=email,
+            )
+            if question:
+                return question
             return _support_review(
-                _support_description(prior_messages, message, since=since),
+                description,
                 page_url,
                 email,
                 labels=self.button_labels,
+                confirmed_course=_confirmed_course(prior_state),
             ), {"user_email": [email], "awaiting_send": [True]}
 
         reply, filing_updates = await self._file_the_ticket(
@@ -2402,6 +2551,10 @@ class SupportBot(TruncatingChatbot):
                 # inherit a sign-in it never presented.
                 "email_verified": bool(email)
                 and email in (extra_state.get("verified_email") or []),
+                # As shown in the review, not the page sent with this turn.
+                "confirmed_course": _confirmed_course(prior_state),
+                "details_asked": _details_asked(prior_state),
+                "course_declined": _course_declined(prior_state),
             },
         )
         # A retry after a Zendesk failure reads the address back out of state,
@@ -2454,7 +2607,7 @@ class SupportBot(TruncatingChatbot):
             if answer:
                 return answer, {"answered": [True]}
 
-        reply, updates = self._collect_the_request(
+        reply, updates = await self._collect_the_request(
             message,
             extra_state=extra_state,
             prior_state=prior_state,

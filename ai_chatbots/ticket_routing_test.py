@@ -11,11 +11,14 @@ import pytest
 from channels.db import database_sync_to_async
 
 from ai_chatbots.models import SupportTicketType
+from ai_chatbots.ticket_details import DETAILS
 from ai_chatbots.ticket_routing import (
     UNCLASSIFIED_TAG,
     ZENDESK_TYPES,
+    DetailsReading,
     Routing,
     load_ticket_types,
+    read_details,
     redact,
     route_ticket,
 )
@@ -170,10 +173,13 @@ def test_redact_keeps_a_name_that_is_also_a_month():
     assert out == "[name] here, my exam is due May 5."
 
 
-def _classifies_as(mocker, classification, *, probability=0.95, error=None):
+def _classifies_as(
+    mocker, classification, *, probability=0.95, error=None, details=None
+):
     """
     Answer every classification with one result. A None probability is a
-    response that carries no probabilities, as a chat model's does.
+    response that carries no probabilities, as a chat model's does. details
+    maps a detail key to its options' probabilities.
     """
     result = SimpleNamespace(
         output=classification,
@@ -183,6 +189,7 @@ def _classifies_as(mocker, classification, *, probability=0.95, error=None):
             "probabilities": {
                 "type": {classification.type: probability},
                 "zendesk_type": {classification.zendesk_type: probability},
+                **(details or {}),
             }
         },
     )
@@ -327,6 +334,253 @@ async def test_a_routed_ticket_logs_one_line_without_the_description(mocker, cap
     assert complete.call_args.kwargs["attribution"].thread_id == "t-1"
 
 
+COURSE_NAMED = {"course": {"names_it": 0.9, "about_a_course_unnamed": 0.1}}
+COURSE_UNNAMED = {"course": {"about_a_course_unnamed": 0.9, "names_it": 0.1}}
+ERROR_QUOTED = {"symptom": {"quotes_error_text": 0.9, "only_says_it_fails": 0.1}}
+ERROR_MISSING = {"symptom": {"only_says_it_fails": 0.9, "quotes_error_text": 0.1}}
+COURSE_PAGE = (
+    "https://courses.learn.test/learn/course/course-v1:MITxT+6.86x+1T2026/home"
+)
+
+
+@pytest.fixture
+def needs_details(configured):
+    configured["technical_issue"].required_details = ["course", "symptom"]
+    return configured
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_a_complete_technical_ticket_keeps_its_group(mocker):
+    complete = _classifies_as(
+        mocker, _ticket(), details={**COURSE_NAMED, **ERROR_QUOTED}
+    )
+
+    routed = await route_ticket("6.86x week 3 says 'Error 403' on the video")
+
+    assert routed == Routing(
+        tags=[
+            "tim_type_technical_issue",
+            "tim_group_mit_learn",
+            "tim_details_complete",
+        ],
+        priority="normal",
+        group_id=123,
+        type_value="technical_issue",
+        zendesk_type="incident",
+    )
+    asked = complete.call_args.kwargs["output_type"].model_fields
+    assert list(asked)[-2:] == ["course", "symptom"]
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_a_ticket_missing_the_error_has_no_group_and_says_why(mocker):
+    _classifies_as(mocker, _ticket(), details={**COURSE_NAMED, **ERROR_MISSING})
+
+    routed = await route_ticket("6.86x videos don't work")
+
+    assert routed.tags == ["tim_type_technical_issue", "tim_details_missing_symptom"]
+    assert routed.group_id is None
+    # Still the type and urgency: only the group waits for the details.
+    assert routed.type_value == "technical_issue"
+    assert routed.priority == "normal"
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_a_detail_the_model_did_not_answer_counts_as_missing(mocker):
+    _classifies_as(mocker, _ticket(), details=ERROR_QUOTED)
+
+    routed = await route_ticket("It says 'Error 403'")
+
+    assert routed.tags == ["tim_type_technical_issue", "tim_details_missing_course"]
+    assert routed.group_id is None
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_a_course_page_counts_as_the_course(mocker, settings):
+    settings.LEARNER_API_OPENEDX_BASE_URL = "https://courses.learn.test/"
+    _classifies_as(mocker, _ticket(), details={**COURSE_UNNAMED, **ERROR_QUOTED})
+
+    routed = await route_ticket("This video says 'Error 403'", page_url=COURSE_PAGE)
+
+    assert "tim_details_complete" in routed.tags
+    assert routed.group_id == 123
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_a_course_page_the_learner_declined_does_not_count(mocker, settings):
+    settings.LEARNER_API_OPENEDX_BASE_URL = "https://courses.learn.test/"
+    _classifies_as(mocker, _ticket(), details={**COURSE_UNNAMED, **ERROR_QUOTED})
+
+    routed = await route_ticket(
+        "This video says 'Error 403'", page_url=COURSE_PAGE, course_declined=True
+    )
+
+    assert "tim_details_missing_course" in routed.tags
+    assert routed.group_id is None
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_a_confirmed_course_counts_as_the_course(mocker):
+    _classifies_as(mocker, _ticket(), details={**COURSE_UNNAMED, **ERROR_QUOTED})
+
+    routed = await route_ticket("This video says 'Error 403'", confirmed_course="6.86x")
+
+    assert "tim_details_complete" in routed.tags
+    assert routed.group_id == 123
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_types_without_required_details_route_as_before(mocker):
+    _classifies_as(mocker, _ticket("refund", zendesk="task"), details=COURSE_UNNAMED)
+
+    routed = await route_ticket("Please refund my order")
+
+    assert routed.tags == ["tim_type_refund", "tim_group_mit_learn"]
+    assert routed.group_id == 123
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_an_unsure_type_gets_no_details_tags(mocker):
+    _classifies_as(
+        mocker, _ticket(), probability=0.5, details={**COURSE_NAMED, **ERROR_MISSING}
+    )
+
+    routed = await route_ticket("something is off")
+
+    assert routed.tags == [UNCLASSIFIED_TAG]
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_a_malformed_detail_reading_still_routes(mocker):
+    """Read after the classification's guard, so it must not raise."""
+    _classifies_as(mocker, _ticket(), details={"course": None, "symptom": {"x": None}})
+
+    routed = await route_ticket("It doesn't work")
+
+    assert routed.tags == [
+        "tim_type_technical_issue",
+        "tim_details_missing_course",
+        "tim_details_missing_symptom",
+    ]
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+async def test_a_bad_admin_value_does_not_stop_routing(mocker, configured):
+    configured["refund"].required_details = [["course"]]
+    _classifies_as(mocker, _ticket())
+
+    routed = await route_ticket("My video won't play")
+
+    assert routed.tags == ["tim_type_technical_issue", "tim_group_mit_learn"]
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+async def test_no_details_means_no_extra_questions_in_the_call(mocker):
+    complete = _classifies_as(mocker, _ticket())
+
+    await route_ticket("My video won't play")
+
+    asked = complete.call_args.kwargs["output_type"].model_fields
+    assert set(asked) == {"type", "zendesk_type", "blocked", "due_within_48h"}
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_details_are_logged_without_learner_text(mocker, caplog):
+    _classifies_as(mocker, _ticket(), details={**COURSE_NAMED, **ERROR_MISSING})
+
+    with caplog.at_level(logging.INFO, logger="ai_chatbots.ticket_routing"):
+        await route_ticket("6.86x videos don't work for Ada", name="Ada")
+
+    assert (
+        "group=- priority=normal details=missing:symptom course_p=0.90 symptom_p=0.10"
+    ) in caplog.text
+    assert "Ada" not in caplog.text
+    assert "6.86x" not in caplog.text
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+async def test_read_details_returns_nothing_for_a_type_without_details(mocker):
+    complete = _classifies_as(mocker, _ticket(), details=COURSE_UNNAMED)
+
+    assert await read_details("my video won't load") is None
+    # No type needs details, so there is nothing to ask the model.
+    complete.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_read_details_returns_nothing_when_unsure(mocker):
+    _classifies_as(
+        mocker, _ticket(), probability=0.5, details={**COURSE_UNNAMED, **ERROR_MISSING}
+    )
+
+    assert await read_details("something is off") is None
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_read_details_returns_nothing_for_another_type(mocker):
+    _classifies_as(mocker, _ticket("refund", zendesk="task"), details=COURSE_UNNAMED)
+
+    assert await read_details("refund me") is None
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_read_details_lists_what_is_missing(mocker, caplog):
+    complete = _classifies_as(
+        mocker, _ticket(), details={**COURSE_UNNAMED, **ERROR_MISSING}
+    )
+
+    with caplog.at_level(logging.INFO, logger="ai_chatbots.ticket_routing"):
+        reading = await read_details(
+            "Ada's video won't load", name="Ada", thread_id="t-1"
+        )
+
+    assert reading == DetailsReading(
+        type_key="technical_issue",
+        missing=("course", "symptom"),
+        course_reading="about_a_course_unnamed",
+    )
+    assert complete.call_args.args[0].name == "support-ticket-details"
+    assert "Ada" not in complete.call_args.args[1]
+    assert (
+        "Ticket details read thread=t-1 type=technical_issue p=0.95 "
+        "missing=course,symptom"
+    ) in caplog.text
+    assert "Ada" not in caplog.text
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_read_details_leaves_out_what_is_given(mocker):
+    _classifies_as(mocker, _ticket(), details={**COURSE_NAMED, **ERROR_QUOTED})
+
+    reading = await read_details("6.86x says 'Error 403'")
+
+    assert reading == DetailsReading("technical_issue", (), "names_it")
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_read_details_has_no_course_reading_when_unsure_of_it(mocker):
+    _classifies_as(
+        mocker,
+        _ticket(),
+        details={
+            "course": {"about_a_course_unnamed": 0.5, "names_it": 0.5},
+            **ERROR_QUOTED,
+        },
+    )
+
+    reading = await read_details("week 3 says 'Error 403'")
+
+    assert reading == DetailsReading("technical_issue", ("course",), None)
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_read_details_fails_open_on_timeout(mocker, caplog):
+    _classifies_as(mocker, _ticket(), error=TimeoutError())
+
+    assert await read_details("my video won't load") is None
+    assert "Ticket details read failed" in caplog.text
+
+
 @pytest.mark.usefixtures("classifier_on", "configured")
 async def test_route_ticket_files_unclassified_when_the_model_is_not_set_up(caplog):
     # No decision endpoint is configured in tests, so ol-llm refuses to build it.
@@ -426,6 +680,48 @@ async def test_a_ticket_runs_through_a_real_decision_model(  # noqa: PLR0913
     # Every option carries what it means, not only its label.
     assert all(criteria.values())
     assert body["questions"]["zendesk_type"]["criteria"] == ZENDESK_TYPES
+
+
+@pytest.mark.usefixtures("classifier_on")
+@pytest.mark.parametrize(
+    ("symptom", "expected_tags", "group_id"),
+    [
+        (
+            "quotes_error_text",
+            [
+                "tim_type_technical_issue",
+                "tim_group_mit_learn",
+                "tim_details_complete",
+            ],
+            123,
+        ),
+        (
+            "only_says_it_fails",
+            ["tim_type_technical_issue", "tim_details_missing_symptom"],
+            None,
+        ),
+    ],
+)
+async def test_details_run_through_a_real_decision_model(
+    fake_decision_model, needs_details, symptom, expected_tags, group_id
+):
+    """Each detail goes out as its own pick-one, and its probabilities come back."""
+    with fake_decision_model(
+        choices={
+            "type": "technical_issue",
+            "zendesk_type": "incident",
+            "course": "names_it",
+            "symptom": symptom,
+        },
+        yes={"blocked": 0.1, "due_within_48h": 0.1},
+    ) as sent:
+        routed = await route_ticket("6.86x week 3 video won't load")
+
+    assert routed.tags == expected_tags
+    assert routed.group_id == group_id
+    [body] = sent
+    assert body["questions"]["course"]["criteria"] == DETAILS["course"].options
+    assert body["questions"]["symptom"]["criteria"] == DETAILS["symptom"].options
 
 
 def _admin_types(routing_rows):

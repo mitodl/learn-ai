@@ -12,6 +12,7 @@ from ai_chatbots.models import (
     request_label,
     same_label,
 )
+from ai_chatbots.ticket_details import details_for
 
 
 def test_support_widget_text_strips_whitespace():
@@ -188,6 +189,66 @@ def test_a_key_must_work_as_a_zendesk_tag(key):
 def test_a_routing_row_is_checked_on_every_save():
     with pytest.raises(ValidationError, match="key"):
         SupportTicketType.objects.create(key="Bug Fix", label="Bug", meaning="m")
+
+
+@pytest.mark.django_db
+def test_required_details_defaults_to_empty():
+    row = SupportTicketType.objects.create(key="bug", label="Bug", meaning="m")
+
+    assert row.required_details == []
+    assert details_for(row) == ()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        ["course", "gone"],
+        "course",
+        ["course", 1],
+        ["course", ["symptom"]],
+        {"course": True},
+    ],
+)
+def test_required_details_rejects_an_unknown_key(value):
+    row = SupportTicketType(key="bug", label="Bug", meaning="m", required_details=value)
+
+    with pytest.raises(ValidationError, match="required_details"):
+        row.clean()
+
+
+def test_a_cleared_required_details_box_means_none():
+    """The admin sends an emptied JSON box as None."""
+    row = SupportTicketType(key="bug", label="Bug", meaning="m", required_details=None)
+
+    row.clean()
+
+    assert row.required_details == []
+
+
+def test_required_details_rejects_duplicates():
+    row = SupportTicketType(
+        key="bug", label="Bug", meaning="m", required_details=["course", "course"]
+    )
+
+    with pytest.raises(ValidationError, match="required_details"):
+        row.clean()
+
+
+@pytest.mark.django_db
+def test_unknown_detail_key_is_skipped_and_logged(caplog):
+    """.update() skips clean(), so a key the code dropped can still be stored."""
+    row = SupportTicketType.objects.create(
+        key="bug", label="Bug", meaning="m", required_details=["course"]
+    )
+    SupportTicketType.objects.filter(pk=row.pk).update(
+        required_details=["course", "gone"]
+    )
+    row.refresh_from_db()
+
+    assert details_for(row) == ("course",)
+    assert [r.getMessage() for r in caplog.records] == [
+        "Unknown ticket detail key=gone type=bug"
+    ]
 
 
 @pytest.mark.django_db
