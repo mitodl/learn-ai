@@ -160,7 +160,8 @@ def if_feature_enabled(name: str, *, default: bool | None = None):
 
     Args:
         name (str): Feature flag name
-        default (bool): default value if not set in settings
+        default (bool): passed to is_enabled; None falls back to
+            MITOL_FEATURES_DEFAULT
     """  # noqa: D401
 
     def if_feature_enabled_inner(func):
