@@ -9,6 +9,8 @@ from ai_chatbots.ticket_details import (
     SUPPORT_DETAILS_OPENING,
     DetailsReading,
     confirmed_course_in,
+    course_home_url,
+    course_link_parts,
     course_number,
     detail_given,
     details_for,
@@ -216,3 +218,46 @@ def test_the_confirm_names_the_course_when_its_name_is_known():
         "Is this about **Machine Learning with Python (6.86x)**?"
     )
     assert confirmed_course_in(question) == "Machine Learning with Python (6.86x)"
+
+
+COURSE_HOME = (
+    "https://courses.learn.test/learn/course/course-v1:MITxT+6.86x+1T2026/home"
+)
+
+
+@pytest.mark.parametrize(
+    ("page_url", "expected"),
+    [
+        (COURSE_HOME, COURSE_HOME),
+        (
+            "https://courses.learn.test/learn/course/course-v1:MITxT+6.86x+1T2026"
+            "/block-v1:MITxT+6.86x+1T2026+type@sequential+block@abc?x=1",
+            COURSE_HOME,
+        ),
+        ("https://evil.example/learn/course/course-v1:MITxT+6.86x+1T2026/home", ""),
+        ("https://learn.mit.edu/dashboard", ""),
+    ],
+)
+def test_course_home_url_from_the_page(settings, page_url, expected):
+    settings.LEARNER_API_OPENEDX_BASE_URL = "https://courses.learn.test/"
+
+    assert course_home_url(page_url) == expected
+
+
+def test_the_confirm_links_the_course():
+    question = details_question(
+        _reading(("course",), "about_a_course_unnamed"),
+        PAGE_COURSE,
+        "Machine Learning with Python",
+        COURSE_HOME,
+    )
+
+    assert question == (
+        f"{SUPPORT_DETAILS_OPENING} Is this about "
+        f"**[Machine Learning with Python (6.86x)]({COURSE_HOME})**?"
+    )
+    assert course_link_parts(confirmed_course_in(question)) == (
+        "Machine Learning with Python (6.86x)",
+        COURSE_HOME,
+    )
+    assert course_link_parts("6.86x") == ("6.86x", "")

@@ -80,6 +80,7 @@ from ai_chatbots.prompts import (
 from ai_chatbots.ticket_details import (
     SUPPORT_DETAILS_OPENING,
     confirmed_course_in,
+    course_home_url,
     details_question,
     page_course,
 )
@@ -2456,9 +2457,10 @@ class SupportBot(TruncatingChatbot):
         )
         if reading is None:
             return None
-        page = page_course(_accumulated(prior_state, extra_state, "page_url"))
+        page_url = _accumulated(prior_state, extra_state, "page_url")
+        page = page_course(page_url)
         name = await _course_name(page) if page and "course" in reading.missing else ""
-        question = details_question(reading, page, name)
+        question = details_question(reading, page, name, course_home_url(page_url))
         if question is None:
             return None
         log.info(

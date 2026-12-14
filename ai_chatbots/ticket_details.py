@@ -151,7 +151,10 @@ class DetailsReading(NamedTuple):
 
 
 def details_question(
-    reading: DetailsReading, page_course_key: str | None, course_name: str = ""
+    reading: DetailsReading,
+    page_course_key: str | None,
+    course_name: str = "",
+    course_url: str = "",
 ) -> str | None:
     """
     Return the one question that asks for what's missing, or None.
@@ -170,9 +173,10 @@ def details_question(
             None,
         ):
             number = course_number(page_course_key)
+            course = f"{course_name} ({number})" if course_name else number
             parts.append(
                 detail.confirm.format(
-                    course=f"{course_name} ({number})" if course_name else number
+                    course=f"[{course}]({course_url})" if course_url else course
                 )
             )
         elif reading.course_reading == "about_a_course_unnamed":
@@ -189,3 +193,20 @@ def confirmed_course_in(question: str) -> str:
     """Return the course number a question asked the learner to confirm, or ""."""
     found = _CONFIRMED.search(question)
     return found.group(1) if found else ""
+
+
+def course_home_url(page_url: str) -> str:
+    """Return the course home for a courseware page, or "" off one."""
+    if not page_course(page_url):
+        return ""
+    found = COURSE_KEY_RE.search(page_url)
+    return f"{page_url[: found.end()]}/home"
+
+
+_COURSE_LINK = re.compile(r"\[(.+)\]\((\S+)\)")
+
+
+def course_link_parts(course: str) -> tuple[str, str]:
+    """Split a confirmed course into its text and link: "[6.86x](url)" -> both."""
+    found = _COURSE_LINK.fullmatch(course)
+    return (found.group(1), found.group(2)) if found else (course, "")

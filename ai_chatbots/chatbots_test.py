@@ -6926,7 +6926,7 @@ async def test_on_a_course_page_the_question_confirms_the_course(
     reply = await _say(chatbot, SUPPORT_PROBLEM, page_url=[COURSE_PAGE])
 
     assert reply.startswith(
-        f"{SUPPORT_DETAILS_OPENING} Is this about **6.86x**? {ERROR_ASK}"
+        f"{SUPPORT_DETAILS_OPENING} Is this about **[6.86x]({COURSE_PAGE})**? {ERROR_ASK}"
     )
 
 
@@ -7059,7 +7059,7 @@ async def test_the_review_shows_the_confirmed_course(mocker, mock_checkpointer):
 
     review = await _say(chatbot, "yes", page_url=[COURSE_PAGE])
 
-    assert "> **Course:** 6.86x, confirmed\n" in review
+    assert f"> **Course:** [6.86x]({COURSE_PAGE}), confirmed\n" in review
 
 
 @pytest.mark.asyncio
@@ -7079,9 +7079,9 @@ async def test_confirmed_course_is_the_one_shown(mocker, mock_checkpointer):
 
     await _say(chatbot, "send", page_url=[other_page])
 
-    assert "**Course:** 6.86x, confirmed" in edited
+    assert f"**Course:** [6.86x]({COURSE_PAGE}), confirmed" in edited
     ticket = mock_file.await_args.kwargs
-    assert ticket["confirmed_course"] == "6.86x"
+    assert ticket["confirmed_course"] == f"[6.86x]({COURSE_PAGE})"
     assert ticket["details_asked"] is True
     assert "yes" not in ticket["description"].split("\n\n")
 
@@ -7153,7 +7153,7 @@ async def test_the_confirm_shows_the_courses_name(
 
     assert reply.startswith(
         f"{SUPPORT_DETAILS_OPENING} Is this about "
-        f"**Machine Learning with Python (6.86x)**? {ERROR_ASK}"
+        f"**[Machine Learning with Python (6.86x)]({COURSE_PAGE})**? {ERROR_ASK}"
     )
     assert on_a_course_page.get.await_args.args[0] == (
         "https://courses.learn.test/api/courses/v1/courses/"

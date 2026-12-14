@@ -809,6 +809,31 @@ async def test_body_has_the_confirmed_course_line(
     )
 
 
+async def test_body_links_the_confirmed_course(
+    zendesk_ticket_settings, mock_httpx_async_client
+):
+    mock_patch = mock_httpx_async_client(
+        {"ticket": {"id": 4821}},
+        patch_path="ai_chatbots.zendesk.get_async_http_client",
+    )
+    home = "https://courses.learn.test/learn/course/course-v1:MITxT+6.86x+1T2026/home"
+
+    await file_support_ticket(
+        **_ticket_args(email_verified=True),
+        confirmed_course=f"[Machine Learning with Python (6.86x)]({home})",
+    )
+
+    body = mock_patch.return_value.post.call_args.kwargs["json"]["ticket"]["comment"][
+        "body"
+    ]
+    assert body == (
+        "The week 3 video just spins."
+        "\n\nCourse: Machine Learning with Python (6.86x), confirmed by the learner"
+        f"\nCourse home: {home}"
+        "\nPage: https://learn.mit.edu/week-3"
+    )
+
+
 @pytest.mark.parametrize("asked", [True, False])
 async def test_an_asked_ticket_is_tagged(
     zendesk_ticket_settings, mock_httpx_async_client, mocker, asked

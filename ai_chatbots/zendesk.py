@@ -28,6 +28,7 @@ from ai_chatbots.constants import (
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
     ZENDESK_UNVERIFIED_SUBJECT,
 )
+from ai_chatbots.ticket_details import course_link_parts
 from ai_chatbots.ticket_routing import Routing, route_ticket
 from ai_chatbots.utils import get_async_http_client, get_django_cache
 
@@ -283,11 +284,12 @@ def _ticket_body(
     description: str, page_url: str, browser: str, confirmed_course: str = ""
 ) -> str:
     """Build the body: the learner's own words, then the context we have."""
-    course = f"{confirmed_course}, confirmed by the learner" if confirmed_course else ""
+    course, course_home = course_link_parts(confirmed_course)
     details = [
         f"{label}: {value}"
         for label, value in (
-            ("Course", course),
+            ("Course", f"{course}, confirmed by the learner" if course else ""),
+            ("Course home", course_home),
             ("Page", page_url),
             ("Browser", browser),
         )
