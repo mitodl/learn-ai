@@ -6890,8 +6890,12 @@ def _reads_details(mocker, *readings):
 
 
 @pytest.fixture
-def on_a_course_page(settings):
+def on_a_course_page(settings, mocker):
     settings.LEARNER_API_OPENEDX_BASE_URL = "https://courses.learn.test/"
+    # The course name lookup fails, so questions show the course number.
+    client = mocker.Mock(get=AsyncMock(side_effect=OSError("down")))
+    mocker.patch("ai_chatbots.chatbots.get_async_http_client", return_value=client)
+    return client
 
 
 @pytest.mark.asyncio
@@ -7133,3 +7137,25 @@ async def test_a_declined_course_page_is_sent_as_declined(
     await _say(chatbot, "send", page_url=[COURSE_PAGE])
 
     assert mock_file.await_args.kwargs["course_declined"] is declined
+
+
+@pytest.mark.asyncio
+async def test_the_confirm_shows_the_courses_name(
+    mocker, mock_checkpointer, on_a_course_page
+):
+    response = mocker.Mock(status_code=200, raise_for_status=mocker.Mock())
+    response.json.return_value = {"name": "Machine Learning with Python"}
+    on_a_course_page.get = AsyncMock(return_value=response)
+    _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+
+    reply = await _say(chatbot, SUPPORT_PROBLEM, page_url=[COURSE_PAGE])
+
+    assert reply.startswith(
+        f"{SUPPORT_DETAILS_OPENING} Is this about "
+        f"**Machine Learning with Python (6.86x)**? {ERROR_ASK}"
+    )
+    assert on_a_course_page.get.await_args.args[0] == (
+        "https://courses.learn.test/api/courses/v1/courses/"
+        "course-v1:MITxT+6.86x+1T2026/"
+    )

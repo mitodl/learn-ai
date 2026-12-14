@@ -87,6 +87,7 @@ from ai_chatbots.ticket_routing import read_details
 from ai_chatbots.utils import (
     catalog_model_id,
     comment_safe_json,
+    get_async_http_client,
     get_azure_openai_kwargs,
     get_django_cache,
     get_run_readable_id_from_block_id,
@@ -1782,6 +1783,31 @@ def _cancelled_after(prior_state: dict) -> int:
     return (prior_state.get("cancelled_after") or [0])[-1]
 
 
+# The name only dresses up the question, so it doesn't get to slow it down.
+COURSE_NAME_TIMEOUT = 2
+
+
+async def _course_name(course_key: str) -> str:
+    """
+    Return a course run's name from the Open edX course API, or "". Read from
+    the same host the page was recognised on, so the key is that host's own.
+    """
+    base = settings.LEARNER_API_OPENEDX_BASE_URL.rstrip("/")
+    try:
+        response = await get_async_http_client().get(
+            f"{base}/api/courses/v1/courses/{course_key}/",
+            timeout=COURSE_NAME_TIMEOUT,
+        )
+        response.raise_for_status()
+        # Bold marks the course in the question, so the name can't carry its own.
+        return str(response.json().get("name") or "").replace("*", "").strip()
+    except Exception as exc:  # noqa: BLE001
+        log.info(
+            "Course name lookup failed course=%s (%s)", course_key, type(exc).__name__
+        )
+        return ""
+
+
 def _is_details_question(message: BaseMessage) -> bool:
     return isinstance(message, AIMessage) and str(message.content).startswith(
         SUPPORT_DETAILS_OPENING
@@ -2430,9 +2456,9 @@ class SupportBot(TruncatingChatbot):
         )
         if reading is None:
             return None
-        question = details_question(
-            reading, page_course(_accumulated(prior_state, extra_state, "page_url"))
-        )
+        page = page_course(_accumulated(prior_state, extra_state, "page_url"))
+        name = await _course_name(page) if page and "course" in reading.missing else ""
+        question = details_question(reading, page, name)
         if question is None:
             return None
         log.info(

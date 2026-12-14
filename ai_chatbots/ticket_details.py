@@ -55,7 +55,7 @@ DETAILS: dict[str, Detail] = {
         },
         given=frozenset({"names_it", "not_course_specific"}),
         ask="Which course is this about?",
-        confirm="Is this about **{number}**?",
+        confirm="Is this about **{course}**?",
     ),
     "symptom": Detail(
         question="Does the learner say what they see when it goes wrong?",
@@ -151,7 +151,7 @@ class DetailsReading(NamedTuple):
 
 
 def details_question(
-    reading: DetailsReading, page_course_key: str | None
+    reading: DetailsReading, page_course_key: str | None, course_name: str = ""
 ) -> str | None:
     """
     Return the one question that asks for what's missing, or None.
@@ -169,7 +169,12 @@ def details_question(
             "about_a_course_unnamed",
             None,
         ):
-            parts.append(detail.confirm.format(number=course_number(page_course_key)))
+            number = course_number(page_course_key)
+            parts.append(
+                detail.confirm.format(
+                    course=f"{course_name} ({number})" if course_name else number
+                )
+            )
         elif reading.course_reading == "about_a_course_unnamed":
             parts.append(detail.ask)
     if not parts:

@@ -202,3 +202,17 @@ def test_confirmed_course_in_reads_the_number_back():
 
     assert confirmed_course_in(question) == "6.86x"
     assert confirmed_course_in(f"{SUPPORT_DETAILS_OPENING} {ERROR_ASK}") == ""
+
+
+def test_the_confirm_names_the_course_when_its_name_is_known():
+    question = details_question(
+        _reading(("course",), "about_a_course_unnamed"),
+        PAGE_COURSE,
+        "Machine Learning with Python",
+    )
+
+    assert question == (
+        f"{SUPPORT_DETAILS_OPENING} "
+        "Is this about **Machine Learning with Python (6.86x)**?"
+    )
+    assert confirmed_course_in(question) == "Machine Learning with Python (6.86x)"
