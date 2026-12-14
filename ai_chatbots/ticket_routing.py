@@ -25,7 +25,6 @@ from pydantic import BaseModel, Field, create_model
 from ai_chatbots.constants import (
     APP_NAME,
     EMAIL_IN_MESSAGE,
-    SUPPORT_TICKET_DETAILS_FEATURE_FLAG,
     TICKET_ROUTING_FEATURE_FLAG,
 )
 from ai_chatbots.models import SupportTicketType
@@ -324,12 +323,11 @@ def _runner_up(result, pick: str) -> tuple[str, float]:
     return key, others[key]
 
 
-def _types_if_enabled(*flags: str) -> dict[str, SupportTicketType] | None:
-    """Return the admin's types, or None while routing or any of flags is off."""
+def _types_if_enabled() -> dict[str, SupportTicketType] | None:
+    """Return the admin's types, or None while the flag is off."""
     # The flag can call PostHog, so it shares the read's thread and time budget.
-    for flag in (TICKET_ROUTING_FEATURE_FLAG, *flags):
-        if not is_enabled(flag, default=False):
-            return None
+    if not is_enabled(TICKET_ROUTING_FEATURE_FLAG, default=False):
+        return None
     return load_ticket_types()
 
 
@@ -349,7 +347,6 @@ async def _classify(  # noqa: PLR0913
     thread_id: str,
     use_case: str,
     policy_reason: str,
-    flags: tuple[str, ...] = (),
     only_with_details: bool = False,
 ) -> _Classified | None:
     """
@@ -367,7 +364,7 @@ async def _classify(  # noqa: PLR0913
     async with asyncio.timeout(settings.AI_TICKET_CLASSIFIER_TIMEOUT):
         types = await database_sync_to_async(
             _types_if_enabled, thread_sensitive=False, executor=_READS
-        )(*flags)
+        )()
         if types is None:
             return None
         needs = {key: details_for(row) for key, row in types.items()}
@@ -415,9 +412,9 @@ async def read_details(
     """
     Read which of its type's details the request lacks, so the bot can ask.
 
-    None means ask nothing: the flag or routing is off, the call failed or
-    timed out, the type is unsure, or the type needs no details. Never raises.
-    Logs one line, with no learner text.
+    None means ask nothing: routing is off, the call failed or timed out, the
+    type is unsure, or the type needs no details. Never raises. Logs one line,
+    with no learner text.
     """
     if not settings.AI_TICKET_CLASSIFIER:
         return None
@@ -430,7 +427,6 @@ async def read_details(
             thread_id=thread_id,
             use_case="support-ticket-details",
             policy_reason="the bot asks nothing when this call fails",
-            flags=(SUPPORT_TICKET_DETAILS_FEATURE_FLAG,),
             only_with_details=True,
         )
         if classified is None:
