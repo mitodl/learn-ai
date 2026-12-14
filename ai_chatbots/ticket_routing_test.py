@@ -408,6 +408,19 @@ async def test_a_course_page_counts_as_the_course(mocker, settings):
 
 
 @pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_a_course_page_the_learner_declined_does_not_count(mocker, settings):
+    settings.LEARNER_API_OPENEDX_BASE_URL = "https://courses.learn.test/"
+    _classifies_as(mocker, _ticket(), details={**COURSE_UNNAMED, **ERROR_QUOTED})
+
+    routed = await route_ticket(
+        "This video says 'Error 403'", page_url=COURSE_PAGE, course_declined=True
+    )
+
+    assert "tim_details_missing_course" in routed.tags
+    assert routed.group_id is None
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
 async def test_a_confirmed_course_counts_as_the_course(mocker):
     _classifies_as(mocker, _ticket(), details={**COURSE_UNNAMED, **ERROR_QUOTED})
 

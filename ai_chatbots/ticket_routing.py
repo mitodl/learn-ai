@@ -162,13 +162,22 @@ def _classification_model(
 
 
 def _details_missing(
-    result, required: tuple[str, ...], page_url: str, confirmed_course: str
+    result,
+    required: tuple[str, ...],
+    *,
+    page_url: str,
+    confirmed_course: str,
+    course_declined: bool,
 ) -> list[str]:
-    """Return the required details the ticket lacks. Unknown counts as missing."""
+    """
+    Return the required details the ticket lacks. Unknown counts as missing.
+    A course page counts as the course unless the learner said it isn't.
+    """
+    page = "" if course_declined else page_course(page_url)
     return [
         key
         for key in required
-        if not (key == "course" and (confirmed_course or page_course(page_url)))
+        if not (key == "course" and (confirmed_course or page))
         and not detail_given(result, key)
     ]
 
@@ -473,6 +482,7 @@ async def route_ticket(  # noqa: PLR0913
     thread_id: str = "",
     page_url: str = "",
     confirmed_course: str = "",
+    course_declined: bool = False,
 ) -> Routing:
     """
     Return what routing adds to a ticket: nothing when routing is off.
@@ -533,7 +543,13 @@ async def route_ticket(  # noqa: PLR0913
     row = types[classification.type]
     required = needs[row.key]
     missing = (
-        _details_missing(result, required, page_url, confirmed_course)
+        _details_missing(
+            result,
+            required,
+            page_url=page_url,
+            confirmed_course=confirmed_course,
+            course_declined=course_declined,
+        )
         if required
         else None
     )

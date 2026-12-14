@@ -1179,6 +1179,7 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
         # A courseware page counts as the course.
         page_url="https://learn.mit.edu/week-3",
         confirmed_course="",
+        course_declined=False,
     )
 
 

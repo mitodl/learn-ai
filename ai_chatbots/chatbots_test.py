@@ -7034,18 +7034,6 @@ async def test_no_question_when_read_details_returns_none(mocker, mock_checkpoin
 
 
 @pytest.mark.asyncio
-async def test_a_filler_turn_asks_nothing(mocker, mock_checkpointer):
-    read = _reads_details(mocker, NEEDS_BOTH)
-    chatbot = await _support_bot(
-        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM), AIMessage("x")]
-    )
-
-    await _say(chatbot, "ok", user_email=[""])
-
-    read.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_with_answering_on_the_question_comes_after_an_empty_answer_attempt(
     mocker, mock_checkpointer
 ):
@@ -7109,3 +7097,39 @@ async def test_a_ticket_never_asked_is_not_marked(mocker, mock_checkpointer):
     ticket = mock_file.await_args.kwargs
     assert ticket["confirmed_course"] == ""
     assert ticket["details_asked"] is False
+
+
+@pytest.mark.asyncio
+async def test_taking_up_an_answers_offer_still_gets_the_question(
+    mocker, mock_checkpointer
+):
+    """The "yes" is the first turn the request is read on, so it can't be skipped."""
+    _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _answering_support_bot(
+        mocker, mock_checkpointer, ["You're enrolled in 18.01x.", ""]
+    )
+    await _say(chatbot, "my video won't load")
+
+    reply = await _say(chatbot, "yes")
+
+    assert reply.startswith(SUPPORT_DETAILS_OPENING)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("on_a_course_page")
+@pytest.mark.parametrize(("answer", "declined"), [("no", True), ("yes", False)])
+async def test_a_declined_course_page_is_sent_as_declined(
+    mocker, mock_checkpointer, answer, declined
+):
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 7}),
+    )
+    _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    await _say(chatbot, SUPPORT_PROBLEM, page_url=[COURSE_PAGE])
+    await _say(chatbot, answer, page_url=[COURSE_PAGE])
+
+    await _say(chatbot, "send", page_url=[COURSE_PAGE])
+
+    assert mock_file.await_args.kwargs["course_declined"] is declined

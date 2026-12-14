@@ -1797,11 +1797,12 @@ def _details_asked(prior_state: dict) -> bool:
     return any(_is_details_question(msg) for msg in messages)
 
 
-def _confirmed_course(prior_state: dict, message: str = "") -> str:
+def _details_question_and_reply(
+    prior_state: dict, message: str = ""
+) -> tuple[str, str] | None:
     """
-    Return the course this request's learner confirmed, or "". Only a bare yes
-    confirms: "no, it's 18.01" is the learner's own words, which routing reads.
-    message is this turn's, not yet in the thread.
+    Return this request's details question and the learner's reply to it, or
+    None before one. message is this turn's, not yet in the thread.
     """
     messages = (prior_state.get("messages") or [])[_cancelled_after(prior_state) :]
     if message:
@@ -1809,14 +1810,27 @@ def _confirmed_course(prior_state: dict, message: str = "") -> str:
     for position, msg in enumerate(messages):
         if _is_details_question(msg):
             reply = messages[position + 1 : position + 2]
-            if (
-                reply
-                and isinstance(reply[0], HumanMessage)
-                and _is_affirmative(reply[0].content)
-            ):
-                return confirmed_course_in(msg.content)
-            return ""
+            if reply and isinstance(reply[0], HumanMessage):
+                return str(msg.content), str(reply[0].content)
+            return None
+    return None
+
+
+def _confirmed_course(prior_state: dict, message: str = "") -> str:
+    """
+    Return the course this request's learner confirmed, or "". Only a bare yes
+    confirms: "no, it's 18.01" is the learner's own words, which routing reads.
+    """
+    asked = _details_question_and_reply(prior_state, message)
+    if asked and _is_affirmative(asked[1]):
+        return confirmed_course_in(asked[0])
     return ""
+
+
+def _course_declined(prior_state: dict) -> bool:
+    """Report whether the learner said no to the course page we offered."""
+    asked = _details_question_and_reply(prior_state)
+    return bool(asked and confirmed_course_in(asked[0]) and _is_decline(asked[1]))
 
 
 def _accumulated(prior_state: dict, extra_state: dict, key: str) -> str:
@@ -2377,7 +2391,6 @@ class SupportBot(TruncatingChatbot):
             return SUPPORT_ASK_PROBLEM, {"user_email": [email]}
         question = await self._maybe_ask_for_details(
             description,
-            message=message,
             prior_state=prior_state,
             extra_state=extra_state,
             email=email,
@@ -2399,17 +2412,15 @@ class SupportBot(TruncatingChatbot):
         self,
         description: str,
         *,
-        message: str,
         prior_state: dict,
         extra_state: dict,
         email: str,
     ) -> tuple[str, dict] | None:
         """
         Ask once for what this request's type is missing, in place of the
-        review. None shows the review: already asked, nothing new to read, or
-        nothing worth asking.
+        review. None shows the review: already asked, or nothing worth asking.
         """
-        if _details_asked(prior_state) or _is_filler(message):
+        if _details_asked(prior_state):
             return None
         reading = await read_details(
             description,
@@ -2480,7 +2491,6 @@ class SupportBot(TruncatingChatbot):
             description = _support_description(prior_messages, message, since=since)
             question = await self._maybe_ask_for_details(
                 description,
-                message=message,
                 prior_state=prior_state,
                 extra_state=extra_state,
                 email=email,
@@ -2515,6 +2525,7 @@ class SupportBot(TruncatingChatbot):
                 # As shown in the review, not the page sent with this turn.
                 "confirmed_course": _confirmed_course(prior_state),
                 "details_asked": _details_asked(prior_state),
+                "course_declined": _course_declined(prior_state),
             },
         )
         # A retry after a Zendesk failure reads the address back out of state,

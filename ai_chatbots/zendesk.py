@@ -342,6 +342,7 @@ async def file_support_ticket(  # noqa: PLR0913
     thread_id: str = "",
     confirmed_course: str = "",
     details_asked: bool = False,
+    course_declined: bool = False,
 ) -> dict:
     """
     Create a Zendesk ticket.
@@ -394,6 +395,7 @@ async def file_support_ticket(  # noqa: PLR0913
         thread_id=thread_id,
         page_url=page_url,
         confirmed_course=confirmed_course,
+        course_declined=course_declined,
     )
     tags.extend(routing.tags)
     custom_fields = _custom_fields(page_url, name, username, routing)
