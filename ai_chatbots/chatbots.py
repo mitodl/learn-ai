@@ -10,7 +10,6 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from operator import add
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import ol_llm
@@ -65,7 +64,6 @@ from ai_chatbots.constants import (
     EMAIL_IN_MESSAGE,
     TRACE_METADATA_KEY,
 )
-from ai_chatbots.learner_api import COURSE_KEY_RE
 from ai_chatbots.models import (
     SUPPORT_WIDGET_CANCEL_DEFAULT,
     SUPPORT_WIDGET_SEND_DEFAULT,
@@ -79,6 +77,7 @@ from ai_chatbots.prompts import (
     PROMPT_SEARCH_SUMMARY_QUERY,
     SYSTEM_PROMPT_MAPPING,
 )
+from ai_chatbots.ticket_details import page_course
 from ai_chatbots.utils import (
     catalog_model_id,
     comment_safe_json,
@@ -2069,19 +2068,10 @@ class SupportBot(TruncatingChatbot):
     def _page_course(page_url: str) -> tuple[str | None, str | None]:
         """
         Return the course run on this page and its platform, or (None, None).
-        page_url is browser-supplied, but the tools only read the learner's own
-        records.
+        The tools only read the learner's own records.
         """
-        openedx = settings.LEARNER_API_OPENEDX_BASE_URL
-        if not page_url or not openedx:
-            return None, None
-        base, page = urlsplit(openedx), urlsplit(page_url)
-        # Scheme+host, not prefix: a prefix would match
-        # courses.learn.mit.edu.evil.test.
-        if (page.scheme, page.netloc.lower()) != (base.scheme, base.netloc.lower()):
-            return None, None
-        found = COURSE_KEY_RE.search(page_url)
-        return (found.group(0), tools.MITXONLINE_PLATFORM) if found else (None, None)
+        course_id = page_course(page_url)
+        return (course_id, tools.MITXONLINE_PLATFORM) if course_id else (None, None)
 
     async def _run_the_attempt(
         self,

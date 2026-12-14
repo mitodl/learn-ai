@@ -1,0 +1,109 @@
+"""Tests for ticket_details"""
+
+from types import SimpleNamespace
+
+import pytest
+
+from ai_chatbots.ticket_details import (
+    DETAILS,
+    course_number,
+    detail_given,
+    page_course,
+)
+
+
+def _result(probabilities):
+    return SimpleNamespace(provider_details={"probabilities": probabilities})
+
+
+def test_detail_given_sums_the_given_options(settings):
+    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
+    result = _result(
+        {
+            "symptom": {
+                "quotes_error_text": 0.45,
+                "describes_what_appears": 0.40,
+                "only_says_it_fails": 0.15,
+            }
+        }
+    )
+
+    assert detail_given(result, "symptom") is True
+
+
+def test_detail_given_is_false_below_the_cutoff(settings):
+    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
+    result = _result(
+        {
+            "symptom": {
+                "quotes_error_text": 0.30,
+                "describes_what_appears": 0.30,
+                "only_says_it_fails": 0.40,
+            }
+        }
+    )
+
+    assert detail_given(result, "symptom") is False
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        SimpleNamespace(provider_details=None),
+        SimpleNamespace(provider_details={}),
+        _result({"course": {"names_it": 0.9}}),
+    ],
+)
+def test_detail_given_is_none_without_probabilities(result):
+    assert detail_given(result, "symptom") is None
+
+
+def test_every_detail_gives_only_its_own_options():
+    for detail in DETAILS.values():
+        assert detail.given
+        assert detail.given <= detail.options.keys()
+
+
+LOOKALIKE_HOST_PAGE = (
+    "https://courses.learn.test.evil.example"
+    "/learn/course/course-v1:MITx+18.01x+2T2025/home"
+)
+
+
+@pytest.mark.parametrize(
+    ("base_url", "page_url", "expected"),
+    [
+        (
+            "https://courses.learn.test/",
+            "https://courses.learn.test/learn/course/course-v1:MITx+18.01x+2T2025/home",
+            "course-v1:MITx+18.01x+2T2025",
+        ),
+        (
+            "https://courses.learn.test/",
+            "https://evil.example/course-v1:MITx+18.01x+2T2025",
+            None,
+        ),
+        ("https://courses.learn.test/", LOOKALIKE_HOST_PAGE, None),
+        ("https://courses.learn.test", LOOKALIKE_HOST_PAGE, None),
+        ("https://courses.learn.test/", "https://learn.mit.edu/dashboard", None),
+        ("https://courses.learn.test/", "", None),
+        ("", "https://courses.learn.test/course-v1:MITx+18.01x+2T2025", None),
+    ],
+)
+def test_page_course_reads_the_courseware_key_on_the_openedx_host_only(
+    settings, base_url, page_url, expected
+):
+    settings.LEARNER_API_OPENEDX_BASE_URL = base_url
+
+    assert page_course(page_url) == expected
+
+
+@pytest.mark.parametrize(
+    ("course_key", "expected"),
+    [
+        ("course-v1:MITxT+6.86x+1T2026", "6.86x"),
+        ("course-v1:MITx+18.01x+2T2025", "18.01x"),
+    ],
+)
+def test_course_number_from_a_run_key(course_key, expected):
+    assert course_number(course_key) == expected

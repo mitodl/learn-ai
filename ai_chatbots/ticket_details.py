@@ -1,0 +1,105 @@
+"""
+The details a support ticket type needs before engineering can act on it.
+
+Each detail is a pick-one question the decision model answers about the
+learner's own words. The wording learners read lives here too, so a test pins
+every word. Which details a type needs is set per type in the admin.
+"""
+
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from django.conf import settings
+
+from ai_chatbots.learner_api import COURSE_KEY_RE
+
+NOT_APPLICABLE = "Isn't about something broken or not working"
+
+
+@dataclass(frozen=True)
+class Detail:
+    question: str
+    options: dict[str, str]
+    # Options that mean the learner already gave this detail.
+    given: frozenset[str]
+    ask: str
+    confirm: str = ""
+
+
+DETAILS: dict[str, Detail] = {
+    "course": Detail(
+        question="Does the learner say which course or program this is about?",
+        options={
+            "names_it": (
+                "Names the course or program: a title, a course number or a "
+                "nickname staff could find"
+            ),
+            "about_a_course_unnamed": (
+                "Is about one course or program but doesn't say which"
+            ),
+            "not_course_specific": (
+                "Is about their account, sign-in or the whole site, not one course "
+                "or program"
+            ),
+            "not_applicable": NOT_APPLICABLE,
+        },
+        given=frozenset({"names_it", "not_course_specific"}),
+        ask="Which course is this about?",
+        confirm="Is this about **{number}**?",
+    ),
+    "symptom": Detail(
+        question="Does the learner say what they see when it goes wrong?",
+        options={
+            "quotes_error_text": "Quotes or copies an error message or code they see",
+            "describes_what_appears": (
+                "Says exactly what appears on screen, such as a blank page, a "
+                "spinner or a greyed-out button"
+            ),
+            "only_says_it_fails": (
+                "Only says something doesn't work, without saying what they see"
+            ),
+            "not_applicable": NOT_APPLICABLE,
+        },
+        # A precise description of the screen counts as having the error.
+        given=frozenset({"quotes_error_text", "describes_what_appears"}),
+        ask="If there's an error message, paste it here. It can help our team.",
+    ),
+}
+
+
+def detail_given(result, key: str) -> bool | None:
+    """
+    Say whether the learner's text gives this detail, or None when the model
+    sent no probabilities for it.
+
+    Sums the given options: 0.45 "quotes it" plus 0.40 "describes it" is a sure
+    "given" even though neither option alone passes the cutoff.
+    """
+    try:
+        probabilities = result.provider_details["probabilities"][key]
+    except (KeyError, TypeError):
+        return None
+    given = sum(probabilities.get(option, 0) for option in DETAILS[key].given)
+    return given >= settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
+
+
+def page_course(page_url: str) -> str | None:
+    """
+    Return the course run key on an Open edX courseware page, or None.
+    page_url is browser-supplied, so only the configured host counts.
+    """
+    openedx = settings.LEARNER_API_OPENEDX_BASE_URL
+    if not page_url or not openedx:
+        return None
+    base, page = urlsplit(openedx), urlsplit(page_url)
+    # Scheme+host, not prefix: a prefix would match
+    # courses.learn.mit.edu.evil.test.
+    if (page.scheme, page.netloc.lower()) != (base.scheme, base.netloc.lower()):
+        return None
+    found = COURSE_KEY_RE.search(page_url)
+    return found.group(0) if found else None
+
+
+def course_number(course_key: str) -> str:
+    """Return the course number learners know: course-v1:MITxT+6.86x+1T2026 -> 6.86x."""
+    return course_key.split("+")[1]
