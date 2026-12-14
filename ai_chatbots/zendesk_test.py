@@ -787,6 +787,50 @@ async def test_file_support_ticket_puts_the_browser_in_the_body(
     )
 
 
+async def test_body_has_the_confirmed_course_line(
+    zendesk_ticket_settings, mock_httpx_async_client
+):
+    mock_patch = mock_httpx_async_client(
+        {"ticket": {"id": 4821}},
+        patch_path="ai_chatbots.zendesk.get_async_http_client",
+    )
+
+    await file_support_ticket(
+        **_ticket_args(email_verified=True), confirmed_course="6.86x"
+    )
+
+    body = mock_patch.return_value.post.call_args.kwargs["json"]["ticket"]["comment"][
+        "body"
+    ]
+    assert body == (
+        "The week 3 video just spins."
+        "\n\nCourse: 6.86x, confirmed by the learner"
+        "\nPage: https://learn.mit.edu/week-3"
+    )
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_an_asked_ticket_is_tagged(
+    zendesk_ticket_settings, mock_httpx_async_client, mocker, asked
+):
+    mock_patch = mock_httpx_async_client(
+        {"ticket": {"id": 4821}},
+        patch_path="ai_chatbots.zendesk.get_async_http_client",
+    )
+    route = mocker.patch(
+        "ai_chatbots.zendesk.route_ticket",
+        mocker.AsyncMock(return_value=Routing(tags=[])),
+    )
+
+    await file_support_ticket(
+        **_ticket_args(), details_asked=asked, confirmed_course="6.86x"
+    )
+
+    tags = mock_patch.return_value.post.call_args.kwargs["json"]["ticket"]["tags"]
+    assert ("tim_details_asked" in tags) is asked
+    assert route.await_args.kwargs["confirmed_course"] == "6.86x"
+
+
 @pytest.mark.parametrize("user_agent", ["", None])
 async def test_file_support_ticket_without_a_user_agent(
     zendesk_ticket_settings, mock_httpx_async_client, user_agent
@@ -1134,6 +1178,7 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
         thread_id="",
         # A courseware page counts as the course.
         page_url="https://learn.mit.edu/week-3",
+        confirmed_course="",
     )
 
 

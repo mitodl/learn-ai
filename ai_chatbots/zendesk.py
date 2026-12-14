@@ -16,6 +16,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 
 from ai_chatbots.constants import (
+    TICKET_DETAILS_ASKED_TAG,
     ZENDESK_DEVICE_DESKTOP_TAG,
     ZENDESK_DEVICE_MOBILE_TAG,
     ZENDESK_DEVICE_TABLET_TAG,
@@ -278,11 +279,18 @@ def _clean_user_agent(user_agent: str) -> str:
     return collapsed[:MAX_USER_AGENT_LENGTH]
 
 
-def _ticket_body(description: str, page_url: str, browser: str) -> str:
+def _ticket_body(
+    description: str, page_url: str, browser: str, confirmed_course: str = ""
+) -> str:
     """Build the body: the learner's own words, then the context we have."""
+    course = f"{confirmed_course}, confirmed by the learner" if confirmed_course else ""
     details = [
         f"{label}: {value}"
-        for label, value in (("Page", page_url), ("Browser", browser))
+        for label, value in (
+            ("Course", course),
+            ("Page", page_url),
+            ("Browser", browser),
+        )
         if value
     ]
     return f"{description}\n\n" + "\n".join(details) if details else description
@@ -332,6 +340,8 @@ async def file_support_ticket(  # noqa: PLR0913
     user_agent: str = "",
     email_verified: bool = False,
     thread_id: str = "",
+    confirmed_course: str = "",
+    details_asked: bool = False,
 ) -> dict:
     """
     Create a Zendesk ticket.
@@ -365,8 +375,11 @@ async def file_support_ticket(  # noqa: PLR0913
         return {"reference": f"STUB-{uuid4().hex[:8].upper()}", "stub": True}
 
     browser = _clean_user_agent(user_agent)
-    body = _ticket_body(description, page_url, browser)
-    tags = [ZENDESK_SUPPORT_INTAKE_TAG]
+    body = _ticket_body(description, page_url, browser, confirmed_course)
+    tags = [
+        ZENDESK_SUPPORT_INTAKE_TAG,
+        *([TICKET_DETAILS_ASKED_TAG] if details_asked else []),
+    ]
     if not email_verified:
         tags.append(ZENDESK_UNVERIFIED_REQUESTER_TAG)
         body = f"{body}\n\n{ZENDESK_UNVERIFIED_REQUESTER_NOTE}"
@@ -380,6 +393,7 @@ async def file_support_ticket(  # noqa: PLR0913
         username=username,
         thread_id=thread_id,
         page_url=page_url,
+        confirmed_course=confirmed_course,
     )
     tags.extend(routing.tags)
     custom_fields = _custom_fields(page_url, name, username, routing)

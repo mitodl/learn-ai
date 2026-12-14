@@ -7056,3 +7056,56 @@ async def test_with_answering_on_the_question_comes_after_an_empty_answer_attemp
 
     assert SupportBot._try_to_answer.await_count == 1  # noqa: SLF001
     assert reply.startswith(SUPPORT_DETAILS_OPENING)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("on_a_course_page")
+async def test_the_review_shows_the_confirmed_course(mocker, mock_checkpointer):
+    _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    await _say(chatbot, SUPPORT_PROBLEM, page_url=[COURSE_PAGE])
+
+    review = await _say(chatbot, "yes", page_url=[COURSE_PAGE])
+
+    assert "> **Course:** 6.86x, confirmed\n" in review
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("on_a_course_page")
+async def test_confirmed_course_is_the_one_shown(mocker, mock_checkpointer):
+    """Confirmed on the 6.86x page, edited from an 18.01x page, then sent."""
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 7}),
+    )
+    _reads_details(mocker, NEEDS_BOTH)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    await _say(chatbot, SUPPORT_PROBLEM, page_url=[COURSE_PAGE])
+    await _say(chatbot, "yes", page_url=[COURSE_PAGE])
+    other_page = COURSE_PAGE.replace("MITxT+6.86x+1T2026", "MITx+18.01x+2T2025")
+    edited = await _say(chatbot, "the error says 403", page_url=[other_page])
+
+    await _say(chatbot, "send", page_url=[other_page])
+
+    assert "**Course:** 6.86x, confirmed" in edited
+    ticket = mock_file.await_args.kwargs
+    assert ticket["confirmed_course"] == "6.86x"
+    assert ticket["details_asked"] is True
+    assert "yes" not in ticket["description"].split("\n\n")
+
+
+@pytest.mark.asyncio
+async def test_a_ticket_never_asked_is_not_marked(mocker, mock_checkpointer):
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 7}),
+    )
+    _reads_details(mocker)
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    await _say(chatbot, SUPPORT_PROBLEM)
+
+    await _say(chatbot, "send")
+
+    ticket = mock_file.await_args.kwargs
+    assert ticket["confirmed_course"] == ""
+    assert ticket["details_asked"] is False

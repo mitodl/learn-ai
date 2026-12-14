@@ -1867,10 +1867,17 @@ def _support_email(prior_state: dict, extra_state: dict, message: str) -> str:
 
 
 def _support_review(
-    description: str, page_url: str, email: str, *, labels: dict[str, str]
+    description: str,
+    page_url: str,
+    email: str,
+    *,
+    labels: dict[str, str],
+    confirmed_course: str = "",
 ) -> str:
     """Show the learner the ticket before it exists, in their own words."""
     lines = [SUPPORT_TICKET_REVIEW_HEADER, "", f"**Your message:** {description}"]
+    if confirmed_course:
+        lines += ["", f"**Course:** {confirmed_course}, confirmed"]
     if page_url:
         lines += ["", f"**Where you were:** {page_url}"]
     lines += ["", f"**Reply to:** {email}"]
@@ -2381,6 +2388,7 @@ class SupportBot(TruncatingChatbot):
                 _accumulated(prior_state, extra_state, "page_url"),
                 email,
                 labels=self.button_labels,
+                confirmed_course=_confirmed_course(prior_state, message),
             ),
             # An address parsed out of this turn reaches state no other way,
             # and the turn that files has to still know it.
@@ -2484,6 +2492,7 @@ class SupportBot(TruncatingChatbot):
                 page_url,
                 email,
                 labels=self.button_labels,
+                confirmed_course=_confirmed_course(prior_state),
             ), {"user_email": [email], "awaiting_send": [True]}
 
         reply, filing_updates = await self._file_the_ticket(
@@ -2503,6 +2512,9 @@ class SupportBot(TruncatingChatbot):
                 # inherit a sign-in it never presented.
                 "email_verified": bool(email)
                 and email in (extra_state.get("verified_email") or []),
+                # As shown in the review, not the page sent with this turn.
+                "confirmed_course": _confirmed_course(prior_state),
+                "details_asked": _details_asked(prior_state),
             },
         )
         # A retry after a Zendesk failure reads the address back out of state,

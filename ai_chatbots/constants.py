@@ -108,6 +108,9 @@ ZENDESK_SUPPORT_INTAKE_TAG = "tim_support_intake"
 # from an authenticated session, so support does not read it as confirmed.
 ZENDESK_UNVERIFIED_REQUESTER_TAG = "tim_unverified_requester"
 
+# The bot asked the learner for missing details before the review.
+TICKET_DETAILS_ASKED_TAG = "tim_details_asked"
+
 # Zendesk refused the routed ticket (422), so it was filed without its group,
 # Type and Ticket Type option.
 ZENDESK_ROUTING_REFUSED_TAG = "tim_routing_refused"
