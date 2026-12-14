@@ -1800,8 +1800,9 @@ async def _course_name(course_key: str) -> str:
             timeout=COURSE_NAME_TIMEOUT,
         )
         response.raise_for_status()
-        # Bold marks the course in the question, so the name can't carry its own.
-        return str(response.json().get("name") or "").replace("*", "").strip()
+        # The question wraps the name in bold and a link, so it can't carry its own.
+        name = str(response.json().get("name") or "")
+        return name.translate(str.maketrans("", "", "*[]")).strip()
     except Exception as exc:  # noqa: BLE001
         log.info(
             "Course name lookup failed course=%s (%s)", course_key, type(exc).__name__

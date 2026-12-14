@@ -7144,7 +7144,8 @@ async def test_the_confirm_shows_the_courses_name(
     mocker, mock_checkpointer, on_a_course_page
 ):
     response = mocker.Mock(status_code=200, raise_for_status=mocker.Mock())
-    response.json.return_value = {"name": "Machine Learning with Python"}
+    # Its own markdown is dropped: the question bolds and links the name.
+    response.json.return_value = {"name": "**Machine Learning** with [Python]"}
     on_a_course_page.get = AsyncMock(return_value=response)
     _reads_details(mocker, NEEDS_BOTH)
     chatbot = await _support_bot(mocker, mock_checkpointer, [])
