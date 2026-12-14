@@ -234,6 +234,11 @@ COURSE_HOME = (
             "/block-v1:MITxT+6.86x+1T2026+type@sequential+block@abc?x=1",
             COURSE_HOME,
         ),
+        (
+            "https://courses.learn.test/login?next=/learn/course/"
+            "course-v1:MITxT+6.86x+1T2026/home",
+            "",
+        ),
         ("https://evil.example/learn/course/course-v1:MITxT+6.86x+1T2026/home", ""),
         ("https://learn.mit.edu/dashboard", ""),
     ],

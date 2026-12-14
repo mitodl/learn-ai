@@ -202,8 +202,12 @@ def course_home_url(page_url: str) -> str:
     """Return the course home for a courseware page, or "" off one."""
     if not page_course(page_url):
         return ""
-    found = COURSE_KEY_RE.search(page_url)
-    return f"{page_url[: found.end()]}/home"
+    # Path only: a key in ?next= is a redirect, and cutting there breaks the link.
+    page = urlsplit(page_url)
+    found = COURSE_KEY_RE.search(page.path)
+    if not found:
+        return ""
+    return f"{page.scheme}://{page.netloc}{page.path[: found.end()]}/home"
 
 
 _COURSE_LINK = re.compile(r"\[(.+)\]\((\S+)\)")
