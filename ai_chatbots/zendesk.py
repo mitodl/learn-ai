@@ -324,7 +324,7 @@ def _device_tag(user_agent: str) -> str:
 
 async def file_support_ticket(  # noqa: PLR0913
     *,
-    subject: str = "",
+    make_subject: Callable[[], Awaitable[str]],
     description: str,
     email: str,
     page_url: str = "",
@@ -333,13 +333,12 @@ async def file_support_ticket(  # noqa: PLR0913
     user_agent: str = "",
     email_verified: bool = False,
     thread_id: str = "",
-    make_subject: Callable[[], Awaitable[str]] | None = None,
 ) -> dict:
     """
     Create a Zendesk ticket.
 
-    make_subject, if given, supplies the subject alongside routing, only for a
-    ticket that is posted. It must not raise.
+    make_subject supplies the subject alongside routing, only for a ticket that
+    is posted. It must not raise.
 
     Returns {"reference": ...} on success. On failure, {"error": ...,
     "uncertain": ..., "reason": ...}, where uncertain means Zendesk may have
@@ -386,8 +385,7 @@ async def file_support_ticket(  # noqa: PLR0913
             username=username,
             thread_id=thread_id,
         ),
-        # Resolves to subject unchanged.
-        make_subject() if make_subject else asyncio.sleep(0, subject),
+        make_subject(),
     )
     tags.extend(routing.tags)
     custom_fields = _custom_fields(page_url, name, username, routing)

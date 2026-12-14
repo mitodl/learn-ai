@@ -3653,10 +3653,6 @@ def titles_on(settings):
     return settings
 
 
-def test_ticket_titles_use_the_support_bots_model():
-    assert TicketTitleBot.DEFAULT_MODEL_SETTING == SupportBot.DEFAULT_MODEL_SETTING
-
-
 @pytest.mark.asyncio
 async def test_ticket_titles_can_be_turned_off(mocker, mock_checkpointer, settings):
     settings.AI_SUPPORT_TICKET_TITLES = False

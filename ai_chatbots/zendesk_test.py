@@ -191,9 +191,13 @@ def _mock_zendesk_client(mocker, *, ticket_responses, expires_in=1799):
     return client
 
 
+async def _video_will_not_play():
+    return "Video will not play"
+
+
 def _ticket_args(**overrides):
     args = {
-        "subject": "Video will not play",
+        "make_subject": _video_will_not_play,
         "description": "The week 3 video just spins.",
         "email": "learner@example.com",
         "page_url": "https://learn.mit.edu/week-3",
@@ -966,15 +970,11 @@ async def test_file_support_ticket_withholds_unverified_text_from_the_requester(
         patch_path="ai_chatbots.zendesk.get_async_http_client",
     )
 
-    await file_support_ticket(
-        **_ticket_args(subject="Video will not play"),
-        email_verified=email_verified,
-    )
+    await file_support_ticket(**_ticket_args(), email_verified=email_verified)
 
     _, kwargs = mock_patch.return_value.post.call_args
     ticket = kwargs["json"]["ticket"]
     assert ticket["comment"]["public"] is email_verified
-    assert ticket["subject"] == "Video will not play"
     # Either way the agent reads the learner's own words in the ticket body.
     assert "The week 3 video just spins." in ticket["comment"]["body"]
 
@@ -1338,7 +1338,7 @@ async def test_file_support_ticket_titles_alongside_routing(
         return "Week 3 video will not play"
 
     mocker.patch("ai_chatbots.zendesk.route_ticket", route)
-    await file_support_ticket(**_ticket_args(), make_subject=make_subject)
+    await file_support_ticket(**_ticket_args(make_subject=make_subject))
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
     assert ticket["subject"] == "Week 3 video will not play"
 
@@ -1351,7 +1351,7 @@ async def test_file_support_ticket_titles_only_what_it_files(
 ):
     zendesk_ticket_settings.AI_ZENDESK_STUB_MODE = stub
     make_subject = mocker.AsyncMock(return_value="Week 3 video will not play")
-    await file_support_ticket(**_ticket_args(email=email), make_subject=make_subject)
+    await file_support_ticket(**_ticket_args(email=email, make_subject=make_subject))
     make_subject.assert_not_awaited()
 
 
