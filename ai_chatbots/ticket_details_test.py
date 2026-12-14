@@ -8,6 +8,7 @@ from ai_chatbots.ticket_details import (
     DETAILS,
     course_number,
     detail_given,
+    details_for,
     page_course,
 )
 
@@ -56,6 +57,34 @@ def test_detail_given_is_false_below_the_cutoff(settings):
 )
 def test_detail_given_is_none_without_probabilities(result):
     assert detail_given(result, "symptom") is None
+
+
+@pytest.mark.parametrize(
+    "probabilities",
+    [
+        {"symptom": None},
+        {"symptom": ["quotes_error_text"]},
+        {"symptom": {"quotes_error_text": None}},
+        {"symptom": {"quotes_error_text": "high"}},
+    ],
+)
+def test_detail_given_is_none_for_a_malformed_response(probabilities):
+    assert detail_given(_result(probabilities), "symptom") is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("course,symptom", ()),
+        ([{"key": "course"}, "symptom"], ("symptom",)),
+        ([["course"]], ()),
+    ],
+)
+def test_details_for_skips_values_that_are_not_detail_keys(value, expected, caplog):
+    row = SimpleNamespace(key="bug", required_details=value)
+
+    assert details_for(row) == expected
+    assert "Unknown ticket detail" in caplog.text
 
 
 def test_every_detail_gives_only_its_own_options():

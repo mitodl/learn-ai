@@ -382,6 +382,9 @@ class SupportTicketType(RoutingConfigRow):
 
     def clean(self):
         super().clean()
+        # The admin sends an emptied box as None.
+        if self.required_details is None:
+            self.required_details = []
         keys = self.required_details
         if not isinstance(keys, list) or any(
             not isinstance(key, str) or key not in DETAILS for key in keys

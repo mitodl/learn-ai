@@ -216,6 +216,15 @@ def test_required_details_rejects_an_unknown_key(value):
         row.clean()
 
 
+def test_a_cleared_required_details_box_means_none():
+    """The admin sends an emptied JSON box as None."""
+    row = SupportTicketType(key="bug", label="Bug", meaning="m", required_details=None)
+
+    row.clean()
+
+    assert row.required_details == []
+
+
 def test_required_details_rejects_duplicates():
     row = SupportTicketType(
         key="bug", label="Bug", meaning="m", required_details=["course", "course"]

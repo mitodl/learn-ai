@@ -72,13 +72,17 @@ DETAILS: dict[str, Detail] = {
 
 def details_for(row) -> tuple[str, ...]:
     """Return the details a ticket type needs, in its admin order."""
-    keys = row.required_details if isinstance(row.required_details, list) else []
+    keys = row.required_details or []
+    # Possible after a release drops a key, or from a script: .update() skips
+    # clean(). One bad row must not stop routing for every type.
+    if not isinstance(keys, list):
+        log.warning("Unknown ticket detail key=%s type=%s", keys, row.key)
+        return ()
     known = []
     for key in keys:
-        if key in DETAILS:
+        if isinstance(key, str) and key in DETAILS:
             known.append(key)
         else:
-            # Possible after a release drops a key, since .update() skips clean().
             log.warning("Unknown ticket detail key=%s type=%s", key, row.key)
     return tuple(known)
 
@@ -91,11 +95,13 @@ def given_probability(result, key: str) -> float | None:
     Sums the given options: 0.45 "quotes it" plus 0.40 "describes it" is a sure
     "given" even though neither option alone passes the cutoff.
     """
+    # Read after routing's guard on the model call, so a malformed response
+    # must not raise here: that would stop the ticket from being filed.
     try:
         probabilities = result.provider_details["probabilities"][key]
-    except (KeyError, TypeError):
+        return float(sum(probabilities.get(option, 0) for option in DETAILS[key].given))
+    except (AttributeError, KeyError, TypeError, ValueError):
         return None
-    return sum(probabilities.get(option, 0) for option in DETAILS[key].given)
 
 
 def detail_given(result, key: str) -> bool | None:

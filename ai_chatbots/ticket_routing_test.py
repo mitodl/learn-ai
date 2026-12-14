@@ -435,6 +435,30 @@ async def test_an_unsure_type_gets_no_details_tags(mocker):
     assert routed.tags == [UNCLASSIFIED_TAG]
 
 
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_a_malformed_detail_reading_still_routes(mocker):
+    """Read after the classification's guard, so it must not raise."""
+    _classifies_as(mocker, _ticket(), details={"course": None, "symptom": {"x": None}})
+
+    routed = await route_ticket("It doesn't work")
+
+    assert routed.tags == [
+        "tim_type_technical_issue",
+        "tim_details_missing_course",
+        "tim_details_missing_symptom",
+    ]
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+async def test_a_bad_admin_value_does_not_stop_routing(mocker, configured):
+    configured["refund"].required_details = [["course"]]
+    _classifies_as(mocker, _ticket())
+
+    routed = await route_ticket("My video won't play")
+
+    assert routed.tags == ["tim_type_technical_issue", "tim_group_mit_learn"]
+
+
 @pytest.mark.usefixtures("classifier_on", "configured")
 async def test_no_details_means_no_extra_questions_in_the_call(mocker):
     complete = _classifies_as(mocker, _ticket())
