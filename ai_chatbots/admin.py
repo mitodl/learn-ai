@@ -77,6 +77,7 @@ class SupportTicketTypeAdmin(RoutingOptionAdmin):
         "key",
         "group",
         "ticket_type_value",
+        "required_details",
         "active",
         "order",
     )

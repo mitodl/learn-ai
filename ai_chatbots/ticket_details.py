@@ -6,12 +6,15 @@ learner's own words. The wording learners read lives here too, so a test pins
 every word. Which details a type needs is set per type in the admin.
 """
 
+import logging
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from django.conf import settings
 
 from ai_chatbots.learner_api import COURSE_KEY_RE
+
+log = logging.getLogger(__name__)
 
 NOT_APPLICABLE = "Isn't about something broken or not working"
 
@@ -65,6 +68,19 @@ DETAILS: dict[str, Detail] = {
         ask="If there's an error message, paste it here. It can help our team.",
     ),
 }
+
+
+def details_for(row) -> tuple[str, ...]:
+    """Return the details a ticket type needs, in its admin order."""
+    keys = row.required_details if isinstance(row.required_details, list) else []
+    known = []
+    for key in keys:
+        if key in DETAILS:
+            known.append(key)
+        else:
+            # Possible after a release drops a key, since .update() skips clean().
+            log.warning("Unknown ticket detail key=%s type=%s", key, row.key)
+    return tuple(known)
 
 
 def detail_given(result, key: str) -> bool | None:

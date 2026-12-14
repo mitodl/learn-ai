@@ -10,6 +10,7 @@ from ai_chatbots.constants import (
     TICKET_ROUTING_MAX_MEANING_LENGTH,
     ChatResponseScore,
 )
+from ai_chatbots.ticket_details import DETAILS
 from main import settings
 from main.models import TimestampedModel
 
@@ -361,6 +362,15 @@ class SupportTicketType(RoutingConfigRow):
         blank=True,
         help_text="The Zendesk group these tickets go to. Blank leaves it to Zendesk.",
     )
+    required_details = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=(
+            "Details the bot asks for before sending this type, in order. Only "
+            "list details the eval has covered for this type. Empty: the bot asks "
+            'nothing. Example: ["course", "symptom"]'
+        ),
+    )
     active = models.BooleanField(default=True)
     order = models.PositiveIntegerField(default=0)
 
@@ -369,3 +379,15 @@ class SupportTicketType(RoutingConfigRow):
 
     def __str__(self):
         return self.label
+
+    def clean(self):
+        super().clean()
+        keys = self.required_details
+        if not isinstance(keys, list) or any(
+            not isinstance(key, str) or key not in DETAILS for key in keys
+        ):
+            raise ValidationError(
+                {"required_details": f"A list of these keys: {', '.join(DETAILS)}."}
+            )
+        if len(set(keys)) != len(keys):
+            raise ValidationError({"required_details": "List each detail once."})
