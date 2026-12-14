@@ -3,7 +3,11 @@
 import pytest
 
 from ai_chatbots.chatbots import CanvasSyllabusBot, SupportBot, SyllabusBot
-from ai_chatbots.checks import check_decision_model, check_default_models
+from ai_chatbots.checks import (
+    check_anonymous_id_keyring,
+    check_decision_model,
+    check_default_models,
+)
 
 RETIRED_MODEL = "gemini/gemini-3-pro-preview"
 
@@ -99,3 +103,15 @@ def test_azure_decision_model_without_an_endpoint_is_an_error(
     settings.OL_LLM_AZURE_DECISION_ENDPOINT = ""
 
     assert [error.id for error in check_decision_model(None)] == ["ai_chatbots.E003"]
+
+
+def test_anonymous_id_keyring_passes():
+    assert check_anonymous_id_keyring(None) == []
+
+
+def test_unset_anonymous_id_keyring_is_an_error(settings):
+    settings.OL_LLM_ANONYMOUS_ID_KEYRING = ""
+
+    errors = check_anonymous_id_keyring(None)
+
+    assert [error.id for error in errors] == ["ai_chatbots.E004"]

@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import re
 from base64 import b64encode
 from dataclasses import replace
 from math import ceil
@@ -196,6 +197,22 @@ def test_anonymize_ident_deterministic():
 def test_anonymize_ident_distinct_for_different_idents():
     """Different idents should hash to different values."""
     assert anonymize_ident("session_one") != anonymize_ident("session_two")
+
+
+def test_anonymize_ident_names_its_key_version():
+    """The id says which version of the platform key made it."""
+    assert re.fullmatch(r"anon-v1-[0-9a-f]{64}", anonymize_ident("abc123def456"))
+
+
+def test_anonymize_ident_needs_the_platform_keyring():
+    """Without the keyring there is no key to hash under, and no SECRET_KEY fallback."""
+    configured = ol_llm.get_settings()
+    try:
+        ol_llm.configure(replace(configured, anonymous_id_keyring=None))
+        with pytest.raises(ValueError, match="OL_LLM_ANONYMOUS_ID_KEYRING"):
+            anonymize_ident("abc123def456")
+    finally:
+        ol_llm.configure(configured)
 
 
 FIRST = ol_llm.AnonymousIdKeyring(current="1", keys={"1": "first_key"})

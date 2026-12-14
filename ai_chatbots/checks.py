@@ -44,6 +44,25 @@ def check_default_models(app_configs, **kwargs):  # noqa: ARG001
 
 
 @register()
+def check_anonymous_id_keyring(app_configs, **kwargs):  # noqa: ARG001
+    """
+    Refuse to start without the platform keyring anonymous users' ids hash under.
+
+    Without it every anonymous chat request fails with a 500 while signed-in
+    users are fine, which reads as a partial outage. migrate runs system checks,
+    so this fails the deploy instead.
+    """
+    if settings.OL_LLM_ANONYMOUS_ID_KEYRING:
+        return []
+    return [
+        Error(
+            "OL_LLM_ANONYMOUS_ID_KEYRING is unset, so anonymous users can't chat",
+            id="ai_chatbots.E004",
+        )
+    ]
+
+
+@register()
 def check_decision_model(app_configs, **kwargs):  # noqa: ARG001
     """
     Refuse a decision model setting that ol-llm won't build.

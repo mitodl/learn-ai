@@ -30,8 +30,8 @@ def anonymize_ident(ident: str) -> str:
     Anonymous users are otherwise identified by their Django session key,
     which is also the session cookie value - emitting it as-is would let
     anyone with access to those traces replay the cookie and take over the
-    session. ol-llm hashes it under the platform-wide anonymous id key
-    (OL_LLM_ANONYMOUS_ID_KEY), so the session key can't be recovered from the
+    session. ol-llm hashes it under the platform-wide anonymous id keyring
+    (OL_LLM_ANONYMOUS_ID_KEYRING), so the session key can't be recovered from the
     result. The id starts with "anon-" and has no colon, so callers can put it
     in Channels group names.
     """
