@@ -579,6 +579,11 @@ OPIK_URL_OVERRIDE = get_string(name="OPIK_URL_OVERRIDE", default=None)
 OL_LLM_AZURE_DECISION_ENDPOINT = get_string(
     name="OL_LLM_AZURE_DECISION_ENDPOINT", default=""
 )
+# The platform-wide keyring anonymous users' ids are hashed under (ol-llm's
+# anonymous_user_id), so every app derives the same id from the same identifier.
+# ol-infrastructure delivers it from Vault secret-global/llm_anonymous_id.
+# JSON, {"current": "1", "keys": {"1": "..."}}: ol-llm's AnonymousIdKeyring.
+OL_LLM_ANONYMOUS_ID_KEYRING = get_string(name="OL_LLM_ANONYMOUS_ID_KEYRING", default="")
 # Learner memory (RFC 13314) is the shared memory service, reached through ol-llm,
 # which reads the service URL and token-exchange client from OL_LLM_MEMORY_*. Empty
 # turns memory off; the CHAT_MEMORY flag then decides per learner.

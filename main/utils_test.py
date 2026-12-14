@@ -3,9 +3,11 @@
 import datetime
 import json
 from base64 import b64encode
+from dataclasses import replace
 from math import ceil
 from uuid import uuid4
 
+import ol_llm
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
@@ -196,12 +198,23 @@ def test_anonymize_ident_distinct_for_different_idents():
     assert anonymize_ident("session_one") != anonymize_ident("session_two")
 
 
-def test_anonymize_ident_keyed_by_secret(settings):
-    """The hash should depend on SECRET_KEY, not just the ident."""
+FIRST = ol_llm.AnonymousIdKeyring(current="1", keys={"1": "first_key"})
+SECOND = ol_llm.AnonymousIdKeyring(current="1", keys={"1": "second_key"})
+
+
+def test_anonymize_ident_keyed_by_platform_key():
+    """The hash should depend on the platform anonymous id key, not SECRET_KEY."""
     session_key = "abc123def456"
-    settings.SECRET_KEY = "first_secret_key"  # noqa: S105
-    first = anonymize_ident(session_key)
-    settings.SECRET_KEY = "second_secret_key"  # noqa: S105
-    second = anonymize_ident(session_key)
+    configured = ol_llm.get_settings()
+    try:
+        ol_llm.configure(replace(configured, anonymous_id_keyring=FIRST))
+        first = anonymize_ident(session_key)
+        ol_llm.configure(replace(configured, anonymous_id_keyring=SECOND))
+        second = anonymize_ident(session_key)
+    finally:
+        ol_llm.configure(configured)
 
     assert first != second
+    assert first == ol_llm.anonymous_user_id(
+        session_key, settings=replace(configured, anonymous_id_keyring=FIRST)
+    )

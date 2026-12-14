@@ -30,6 +30,11 @@ class MainConfig(AppConfig):
                 azure_ad_token_provider=get_azure_ad_token_provider()
                 if decision_endpoint
                 else None,
+                # Unset, an anonymous user's connection fails rather than hash
+                # their session key under a guessable or per-app key
+                anonymous_id_keyring=ol_llm.AnonymousIdKeyring.from_json(keyring)
+                if (keyring := settings.OL_LLM_ANONYMOUS_ID_KEYRING)
+                else None,
             )
         )
         ol_llm.configure_tracing(
