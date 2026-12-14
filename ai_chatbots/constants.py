@@ -17,6 +17,8 @@ SUPPORT_ANSWERS_FEATURE_FLAG = "support_bot_answers_enabled"
 # One switch for every ticket, not per learner: anonymous learners have no
 # stable id. Lets routing stop without a redeploy.
 TICKET_ROUTING_FEATURE_FLAG = "support_ticket_routing_enabled"
+# Asks the learner for a ticket type's missing details before the review.
+SUPPORT_TICKET_DETAILS_FEATURE_FLAG = "support_ticket_details_enabled"
 # MIT Learn search filters a client can pin for a recommendation thread,
 # e.g. a channel page's topic. The search tool always applies them.
 RECOMMENDATION_SEARCH_FILTERS = (

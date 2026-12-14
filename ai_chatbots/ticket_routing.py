@@ -14,7 +14,7 @@ import datetime
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Annotated, Literal, NamedTuple, Union
+from typing import Annotated, Any, Literal, NamedTuple, Union
 
 import ol_llm
 from channels.db import database_sync_to_async
@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, create_model
 from ai_chatbots.constants import (
     APP_NAME,
     EMAIL_IN_MESSAGE,
+    SUPPORT_TICKET_DETAILS_FEATURE_FLAG,
     TICKET_ROUTING_FEATURE_FLAG,
 )
 from ai_chatbots.models import SupportTicketType
@@ -313,12 +314,163 @@ def _runner_up(result, pick: str) -> tuple[str, float]:
     return key, others[key]
 
 
-def _types_if_enabled() -> dict[str, SupportTicketType] | None:
-    """Return the admin's types, or None while the flag is off."""
+def _types_if_enabled(*flags: str) -> dict[str, SupportTicketType] | None:
+    """Return the admin's types, or None while routing or any of flags is off."""
     # The flag can call PostHog, so it shares the read's thread and time budget.
-    if not is_enabled(TICKET_ROUTING_FEATURE_FLAG, default=False):
-        return None
+    for flag in (TICKET_ROUTING_FEATURE_FLAG, *flags):
+        if not is_enabled(flag, default=False):
+            return None
     return load_ticket_types()
+
+
+class _Classified(NamedTuple):
+    types: dict[str, SupportTicketType]
+    # Each type's required details, and the union the call asked about.
+    needs: dict[str, tuple[str, ...]]
+    details: tuple[str, ...]
+    result: Any
+
+
+async def _classify(  # noqa: PLR0913
+    description: str,
+    *,
+    name: str,
+    username: str,
+    thread_id: str,
+    use_case: str,
+    policy_reason: str,
+    flags: tuple[str, ...] = (),
+    only_with_details: bool = False,
+) -> _Classified | None:
+    """
+    Ask the decision model about a redacted description. None when routing is
+    off, or when only_with_details and no type needs any. Raises on failure.
+    """
+    today = timezone.now().date()
+    # The date lets "due on the 3rd" be judged against today. UTC, so it can
+    # be a day off for the learner; fine for 48 hours.
+    state = (
+        f"Today is {today:%A} {today.day} {today:%B %Y}.\n\n"
+        f"{redact(description, name=name, username=username)}"
+    )
+    # One budget for reading the admin's types and asking the model.
+    async with asyncio.timeout(settings.AI_TICKET_CLASSIFIER_TIMEOUT):
+        types = await database_sync_to_async(
+            _types_if_enabled, thread_sensitive=False, executor=_READS
+        )(*flags)
+        if types is None:
+            return None
+        needs = {key: details_for(row) for key, row in types.items()}
+        # The type isn't known before the call, so it asks every detail any
+        # active type needs.
+        details = tuple(
+            key for key in DETAILS if any(key in keys for keys in needs.values())
+        )
+        if only_with_details and not details:
+            return None
+        result = await ol_llm.complete(
+            ol_llm.UseCase(
+                app=APP_NAME,
+                name=use_case,
+                profile="request",
+                model=settings.AI_TICKET_CLASSIFIER,
+                timeout_seconds=settings.AI_TICKET_CLASSIFIER_TIMEOUT,
+                max_retries=0,
+                policy_reason=policy_reason,
+            ),
+            state,
+            output_type=_classification_model(
+                {key: row.meaning for key, row in types.items()}, details
+            ),
+            # A yes below this reads as no, so a guess never makes a ticket
+            # urgent. Its own setting: it is a probability of yes, not a
+            # top pick among the types like the type's cutoff.
+            model_settings={
+                "decision_boolean_threshold": (
+                    settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD
+                )
+            },
+            attribution=ol_llm.Attribution(thread_id=thread_id or None),
+        )
+    return _Classified(types, needs, details, result)
+
+
+class DetailsReading(NamedTuple):
+    """What the learner's text lacks for its type, before the review."""
+
+    type_key: str
+    missing: tuple[str, ...]
+    # The course option the model is sure of, or None.
+    course_reading: str | None
+
+
+async def read_details(
+    description: str,
+    *,
+    name: str = "",
+    username: str = "",
+    thread_id: str = "",
+) -> DetailsReading | None:
+    """
+    Read which of its type's details the request lacks, so the bot can ask.
+
+    None means ask nothing: the flag or routing is off, the call failed or
+    timed out, the type is unsure, or the type needs no details. Never raises.
+    Logs one line, with no learner text.
+    """
+    if not settings.AI_TICKET_CLASSIFIER:
+        return None
+    thread = thread_id or "-"
+    try:
+        classified = await _classify(
+            description,
+            name=name,
+            username=username,
+            thread_id=thread_id,
+            use_case="support-ticket-details",
+            policy_reason="the bot asks nothing when this call fails",
+            flags=(SUPPORT_TICKET_DETAILS_FEATURE_FLAG,),
+            only_with_details=True,
+        )
+        if classified is None:
+            return None
+        result = classified.result
+        type_key = result.output.type
+        probability = _probability(result, "type", type_key)
+    except Exception as exc:  # noqa: BLE001
+        # No exc_info: frame locals hold the learner's description.
+        log.warning(
+            "Ticket details read failed thread=%s (%s)", thread, type(exc).__name__
+        )
+        return None
+    required = classified.needs.get(type_key, ())
+    if probability < settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE or not required:
+        log.info(
+            "Ticket details read thread=%s type=%s p=%.2f missing=-",
+            thread,
+            type_key,
+            probability,
+        )
+        return None
+    missing = tuple(key for key in required if not detail_given(result, key))
+    log.info(
+        "Ticket details read thread=%s type=%s p=%.2f missing=%s",
+        thread,
+        type_key,
+        probability,
+        ",".join(missing) or "-",
+    )
+    return DetailsReading(type_key, missing, _course_reading(result))
+
+
+def _course_reading(result) -> str | None:
+    try:
+        options = result.provider_details["probabilities"]["course"]
+        pick = max(options, key=options.get)
+        sure = options[pick] >= settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return pick if sure else None
 
 
 async def route_ticket(  # noqa: PLR0913
@@ -347,50 +499,17 @@ async def route_ticket(  # noqa: PLR0913
         return Routing(tags=[])
     thread = thread_id or "-"
     try:
-        today = timezone.now().date()
-        # The date lets "due on the 3rd" be judged against today. UTC, so it can
-        # be a day off for the learner; fine for 48 hours.
-        state = (
-            f"Today is {today:%A} {today.day} {today:%B %Y}.\n\n"
-            f"{redact(description, name=name, username=username)}"
+        classified = await _classify(
+            description,
+            name=name,
+            username=username,
+            thread_id=thread_id,
+            use_case="support-ticket-routing",
+            policy_reason="the ticket files unclassified when this call fails",
         )
-        # One budget for reading the admin's types and asking the model.
-        async with asyncio.timeout(settings.AI_TICKET_CLASSIFIER_TIMEOUT):
-            types = await database_sync_to_async(
-                _types_if_enabled, thread_sensitive=False, executor=_READS
-            )()
-            if types is None:
-                return Routing(tags=[])
-            needs = {key: details_for(row) for key, row in types.items()}
-            # The type isn't known before the call, so it asks every detail any
-            # active type needs.
-            details = tuple(
-                key for key in DETAILS if any(key in keys for keys in needs.values())
-            )
-            result = await ol_llm.complete(
-                ol_llm.UseCase(
-                    app=APP_NAME,
-                    name="support-ticket-routing",
-                    profile="request",
-                    model=settings.AI_TICKET_CLASSIFIER,
-                    timeout_seconds=settings.AI_TICKET_CLASSIFIER_TIMEOUT,
-                    max_retries=0,
-                    policy_reason="the ticket files unclassified when this call fails",
-                ),
-                state,
-                output_type=_classification_model(
-                    {key: row.meaning for key, row in types.items()}, details
-                ),
-                # A yes below this reads as no, so a guess never makes a ticket
-                # urgent. Its own setting: it is a probability of yes, not a
-                # top pick among the types like the type's cutoff.
-                model_settings={
-                    "decision_boolean_threshold": (
-                        settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD
-                    )
-                },
-                attribution=ol_llm.Attribution(thread_id=thread_id or None),
-            )
+        if classified is None:
+            return Routing(tags=[])
+        types, needs, details, result = classified
         classification = result.output
         probability = _probability(result, "type", classification.type)
         runner_up, runner_up_p = _runner_up(result, classification.type)

@@ -10,13 +10,16 @@ import ol_llm
 import pytest
 from channels.db import database_sync_to_async
 
+from ai_chatbots.constants import SUPPORT_TICKET_DETAILS_FEATURE_FLAG
 from ai_chatbots.models import SupportTicketType
 from ai_chatbots.ticket_details import DETAILS
 from ai_chatbots.ticket_routing import (
     UNCLASSIFIED_TAG,
     ZENDESK_TYPES,
+    DetailsReading,
     Routing,
     load_ticket_types,
+    read_details,
     redact,
     route_ticket,
 )
@@ -481,6 +484,102 @@ async def test_details_are_logged_without_learner_text(mocker, caplog):
     ) in caplog.text
     assert "Ada" not in caplog.text
     assert "6.86x" not in caplog.text
+
+
+@pytest.fixture
+def details_on(settings):
+    settings.FEATURES = {**settings.FEATURES, SUPPORT_TICKET_DETAILS_FEATURE_FLAG: True}
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details")
+async def test_read_details_is_off_without_the_flag(mocker):
+    complete = _classifies_as(mocker, _ticket(), details=COURSE_UNNAMED)
+
+    assert await read_details("my video won't load") is None
+    complete.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("classifier_on", "configured", "details_on")
+async def test_read_details_returns_nothing_for_a_type_without_details(mocker):
+    complete = _classifies_as(mocker, _ticket(), details=COURSE_UNNAMED)
+
+    assert await read_details("my video won't load") is None
+    # No type needs details, so there is nothing to ask the model.
+    complete.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details", "details_on")
+async def test_read_details_returns_nothing_when_unsure(mocker):
+    _classifies_as(
+        mocker, _ticket(), probability=0.5, details={**COURSE_UNNAMED, **ERROR_MISSING}
+    )
+
+    assert await read_details("something is off") is None
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details", "details_on")
+async def test_read_details_returns_nothing_for_another_type(mocker):
+    _classifies_as(mocker, _ticket("refund", zendesk="task"), details=COURSE_UNNAMED)
+
+    assert await read_details("refund me") is None
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details", "details_on")
+async def test_read_details_lists_what_is_missing(mocker, caplog):
+    complete = _classifies_as(
+        mocker, _ticket(), details={**COURSE_UNNAMED, **ERROR_MISSING}
+    )
+
+    with caplog.at_level(logging.INFO, logger="ai_chatbots.ticket_routing"):
+        reading = await read_details(
+            "Ada's video won't load", name="Ada", thread_id="t-1"
+        )
+
+    assert reading == DetailsReading(
+        type_key="technical_issue",
+        missing=("course", "symptom"),
+        course_reading="about_a_course_unnamed",
+    )
+    assert complete.call_args.args[0].name == "support-ticket-details"
+    assert "Ada" not in complete.call_args.args[1]
+    assert (
+        "Ticket details read thread=t-1 type=technical_issue p=0.95 "
+        "missing=course,symptom"
+    ) in caplog.text
+    assert "Ada" not in caplog.text
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details", "details_on")
+async def test_read_details_leaves_out_what_is_given(mocker):
+    _classifies_as(mocker, _ticket(), details={**COURSE_NAMED, **ERROR_QUOTED})
+
+    reading = await read_details("6.86x says 'Error 403'")
+
+    assert reading == DetailsReading("technical_issue", (), "names_it")
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details", "details_on")
+async def test_read_details_has_no_course_reading_when_unsure_of_it(mocker):
+    _classifies_as(
+        mocker,
+        _ticket(),
+        details={
+            "course": {"about_a_course_unnamed": 0.5, "names_it": 0.5},
+            **ERROR_QUOTED,
+        },
+    )
+
+    reading = await read_details("week 3 says 'Error 403'")
+
+    assert reading == DetailsReading("technical_issue", ("course",), None)
+
+
+@pytest.mark.usefixtures("classifier_on", "needs_details", "details_on")
+async def test_read_details_fails_open_on_timeout(mocker, caplog):
+    _classifies_as(mocker, _ticket(), error=TimeoutError())
+
+    assert await read_details("my video won't load") is None
+    assert "Ticket details read failed" in caplog.text
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
