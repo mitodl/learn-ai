@@ -3,7 +3,6 @@
 import pytest
 from ol_llm import LLMUnavailable
 from ol_llm.evaluation import LLM_ERROR_FIELD, Metric, Score, Threshold
-from ol_llm.experiments.opik_backend import GEVAL_SCORE_SCALE
 from ol_llm.testing import override_models
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -87,7 +86,10 @@ def test_first_metric_scores_through_the_judge(judge, mode, output_args, expecte
     # GEval's steps are fixed, so it asks the judge once, for the verdict
     assert len(calls) == 1
     if mode == MetricMode.correctness:
-        assert GEVAL_SCORE_SCALE in str(calls[0])
+        # Opik states the 0 to 10 scale only in the step-writing prompt the fixed
+        # steps replace, so ol-llm restates it after them
+        assert "FINAL SCORE: an integer from 0 to 10" in str(calls[0])
+        assert "Read the expected answer as a rubric" in str(calls[0])
         assert "Expected answer (a rubric):" in str(calls[0])
 
 
