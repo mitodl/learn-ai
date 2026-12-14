@@ -6878,7 +6878,7 @@ COURSE_PAGE = (
 NEEDS_BOTH = DetailsReading(
     "technical_issue", ("course", "symptom"), "about_a_course_unnamed"
 )
-ERROR_ASK = "If there's an error message, paste it here. It can help our team."
+ERROR_ASK = "If there's an error message, paste it here. It can help our team diagnose it better."
 
 
 def _reads_details(mocker, *readings):

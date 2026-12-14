@@ -72,7 +72,10 @@ DETAILS: dict[str, Detail] = {
         },
         # A precise description of the screen counts as having the error.
         given=frozenset({"quotes_error_text", "describes_what_appears"}),
-        ask="If there's an error message, paste it here. It can help our team.",
+        ask=(
+            "If there's an error message, paste it here. It can help our team "
+            "diagnose it better."
+        ),
     ),
 }
 

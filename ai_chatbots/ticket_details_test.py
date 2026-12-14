@@ -147,7 +147,7 @@ def test_course_number_from_a_run_key(course_key, expected):
 PAGE_COURSE = "course-v1:MITxT+6.86x+1T2026"
 CONFIRM = "Is this about **6.86x**?"
 COURSE_ASK = "Which course is this about?"
-ERROR_ASK = "If there's an error message, paste it here. It can help our team."
+ERROR_ASK = "If there's an error message, paste it here. It can help our team diagnose it better."
 
 
 def _reading(missing, course_reading):
