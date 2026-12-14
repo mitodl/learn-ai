@@ -3,6 +3,7 @@
 import pytest
 from ol_llm import LLMUnavailable
 from ol_llm.evaluation import LLM_ERROR_FIELD, Metric, Score, Threshold
+from ol_llm.experiments.opik_backend import GEVAL_SCORE_SCALE
 from ol_llm.testing import override_models
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -11,10 +12,8 @@ from ai_chatbots.evaluation.metrics import (
     CONTEXT_RELEVANCE,
     DEFAULT_JUDGE_MODEL,
     METRICS_BY_MODE,
-    SCORE_SCALE,
     THRESHOLDS,
     AnsweredOnly,
-    GEvalMetric,
     MetricMode,
     RetrievedOnly,
     build_judge,
@@ -88,30 +87,8 @@ def test_first_metric_scores_through_the_judge(judge, mode, output_args, expecte
     # GEval's steps are fixed, so it asks the judge once, for the verdict
     assert len(calls) == 1
     if mode == MetricMode.correctness:
-        assert SCORE_SCALE in str(calls[0])
-
-
-def test_geval_shows_its_fields(judge, mocker):
-    """GEval scores one text, holding each field it is shown under its label."""
-    metric = GEvalMetric(
-        "Correctness",
-        judge,
-        task_introduction="Judge it.",
-        criteria="Be right.",
-        steps="1. Check it.",
-        fields=[("Question", "input"), ("Retrieved material", "context")],
-    )
-    score = mocker.patch.object(
-        metric.geval,
-        "score",
-        return_value=mocker.Mock(value=0.5, reason="ok", scoring_failed=False),
-    )
-
-    assert metric.score(**ANSWER).value == 0.5
-    assert score.call_args.kwargs["output"] == (
-        "Question:\nHow is this course graded?\n\n"
-        "Retrieved material:\nGrading: exams 70%, problem sets 30%."
-    )
+        assert GEVAL_SCORE_SCALE in str(calls[0])
+        assert "Expected answer (a rubric):" in str(calls[0])
 
 
 class _Raises(Metric):

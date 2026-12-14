@@ -24,21 +24,15 @@ from ol_llm.evaluation import (
     LLM_ERROR_FIELD,
     JudgeModel,
     Metric,
-    MissingMetricInputError,
     Score,
     Threshold,
+    answer_relevance,
     context_precision,
     context_recall,
+    geval,
     hallucination,
     judge_model,
 )
-
-# Opik's metric classes, run on ol-llm's adapter of the judge to Opik's model
-# interface.  ol-llm 0.0.17 exports builders for four of Opik's judge metrics but
-# not for GEval, or AnswerRelevance without a context, so these build them on the
-# same adapter its builders use.
-from ol_llm.experiments.opik_backend import OpikJudgeMetric, _OpikJudge
-from opik.evaluation.metrics import AnswerRelevance, GEval
 
 from ai_chatbots.constants import APP_NAME
 
@@ -172,89 +166,6 @@ def build_judge(model: str) -> JudgeModel:
     return judge_model(APP_NAME, model, max_tokens=JUDGE_MAX_TOKENS)
 
 
-def _text(value: Any) -> str:
-    if isinstance(value, list | tuple):
-        return "\n\n".join(str(v) for v in value) or "(none)"
-    return str(value) if value else "(none)"
-
-
-SCORE_SCALE = (
-    "FINAL SCORE: an integer from 0 to 10, where 0 fails the criteria entirely "
-    "and 10 meets them fully."
-)
-
-
-class FixedStepsGEval(GEval):
-    """
-    Opik's GEval with fixed evaluation steps.
-
-    Opik's GEval has the judge write its evaluation steps from the criteria, once
-    per process, so two runs would score on different steps.  These are written
-    out instead, as deepeval's GEval took them.
-    """
-
-    def __init__(self, *, steps: str, **kwargs: Any):
-        """Hold the steps; the rest goes to GEval."""
-        super().__init__(**kwargs)
-        self.steps = steps
-
-    def llm_chain_of_thought(self) -> str:
-        """Return the fixed steps instead of asking the judge for them."""
-        # Opik puts the 0 to 10 scale only in its prompt for writing the steps,
-        # and divides the verdict's score by 10
-        return f"*** EVALUATION STEPS:\n{self.steps}\n\n{SCORE_SCALE}"
-
-    async def allm_chain_of_thought(self) -> str:
-        """Return the fixed steps instead of asking the judge for them."""
-        return self.llm_chain_of_thought()
-
-
-class GEvalMetric(Metric):
-    """
-    Opik's GEval on the judge, shown the fields it names.
-
-    Opik's GEval scores one text, so the fields are put into it under their
-    labels.
-    """
-
-    def __init__(  # noqa: PLR0913
-        self,
-        name: str,
-        judge: JudgeModel,
-        *,
-        task_introduction: str,
-        criteria: str,
-        steps: str,
-        fields: Sequence[tuple[str, str]],
-    ):
-        """Build the GEval on the judge."""
-        super().__init__(name)
-        self.fields = fields
-        self.geval = FixedStepsGEval(
-            task_introduction=task_introduction,
-            evaluation_criteria=criteria,
-            steps=steps,
-            model=_OpikJudge(judge),
-            name=name,
-            track=False,
-        )
-
-    def score(self, **inputs: Any) -> Score:
-        """Score one answer."""
-        if missing := [key for _, key in self.fields if key not in inputs]:
-            raise MissingMetricInputError(self.name, missing, inputs)
-        shown = "\n\n".join(
-            f"{label}:\n{_text(inputs[key])}" for label, key in self.fields
-        )
-        result = self.geval.score(output=shown)
-        return Score(
-            name=self.name,
-            value=result.value,
-            reason=result.reason,
-            failed=result.scoring_failed,
-        )
-
-
 class AnsweredOnly(Metric):
     """
     A metric that fails, without calling the judge, an item with no answer.
@@ -313,9 +224,7 @@ class RetrievedOnly(Metric):
 
 def _answer_relevance(judge: JudgeModel) -> Metric:
     # An answer that asks the learner a question searched nothing, so has no context
-    return OpikJudgeMetric(
-        AnswerRelevance(model=_OpikJudge(judge), require_context=False, track=False)
-    )
+    return answer_relevance(judge, require_context=False)
 
 
 def _geval(
@@ -325,9 +234,10 @@ def _geval(
     task: str,
     fields: Sequence[tuple[str, str]],
 ) -> Callable[[JudgeModel], Metric]:
-    return lambda judge: GEvalMetric(
-        name,
+    # Fixed steps, as deepeval's GEval took them, so every run scores on the same ones
+    return lambda judge: geval(
         judge,
+        name,
         task_introduction=task,
         criteria=criteria,
         steps=steps,
