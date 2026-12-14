@@ -38,12 +38,14 @@ DETAILS: dict[str, Detail] = {
     "course": Detail(
         question="Does the learner say which course or program this is about?",
         options={
+            # The examples matter: without them Decision-1.1 read "In 6.86x
+            # the video…" as not naming the course.
             "names_it": (
-                "Names the course or program: a title, a course number or a "
-                "nickname staff could find"
+                "Names the course or program: a title, a course number such as "
+                "6.86x, 18.01 or 6.00.1x, or a nickname staff could find"
             ),
             "about_a_course_unnamed": (
-                "Is about one course or program but doesn't say which"
+                "Is about one course or program but gives no title or course number"
             ),
             "not_course_specific": (
                 "Is about their account, sign-in or the whole site, not one course "
