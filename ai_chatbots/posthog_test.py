@@ -366,7 +366,7 @@ def test_serialize_for_posthog_send_object():
     # Use actual Send object
     send_obj = [
         Send(node="tools", arg={"key": "value"}),
-        Send(node="llm", arg={"messages": HumanMessage(content="Hello")}),
+        Send(node="llm", arg={"messages": HumanMessage(content="Hello", id="human-1")}),
     ]
 
     result = serialize_for_posthog(send_obj)
@@ -380,7 +380,7 @@ def test_serialize_for_posthog_send_object():
                     "type": "human",
                     "role": "human",
                     "content": "Hello",
-                    "id": None,
+                    "id": "human-1",
                     "additional_kwargs": {},
                 }
             },
@@ -406,8 +406,10 @@ def test_token_tracking_callback_handler_pop_run(mocker):
     )
 
     # Create list of Send objects
-    send1 = Send(node="tool1", arg={"messages": HumanMessage(content="value1")})
-    send2 = Send(node="tool2", arg={"messages": AIMessage(content="value2")})
+    send1 = Send(
+        node="tool1", arg={"messages": HumanMessage(content="value1", id="human-1")}
+    )
+    send2 = Send(node="tool2", arg={"messages": AIMessage(content="value2", id="ai-1")})
 
     outputs = [send1, send2]
 
@@ -423,7 +425,7 @@ def test_token_tracking_callback_handler_pop_run(mocker):
                     "type": "human",
                     "role": "human",
                     "content": "value1",
-                    "id": None,
+                    "id": "human-1",
                     "additional_kwargs": {},
                 }
             },
@@ -435,7 +437,7 @@ def test_token_tracking_callback_handler_pop_run(mocker):
                     "type": "ai",
                     "role": "ai",
                     "content": "value2",
-                    "id": None,
+                    "id": "ai-1",
                     "tool_calls": [],
                     "additional_kwargs": {},
                 }
