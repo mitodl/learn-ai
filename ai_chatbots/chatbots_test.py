@@ -82,6 +82,8 @@ from ai_chatbots.chatbots import (
     VideoGPTAgentState,
     VideoGPTBot,
     _closes_the_answer,
+    _confirmed_course,
+    _details_asked,
     _is_cancellation,
     _support_description,
     _support_review,
@@ -113,6 +115,7 @@ from ai_chatbots.prompts import (
     SYSTEM_PROMPT_MAPPING,
 )
 from ai_chatbots.proxies import LiteLLMProxy
+from ai_chatbots.ticket_details import SUPPORT_DETAILS_OPENING
 from ai_chatbots.tools import SearchToolSchema
 from ai_chatbots.utils import get_django_cache
 from ai_chatbots.zendesk import (
@@ -6820,3 +6823,50 @@ async def test_get_completion_marks_an_answered_turn(mocker, mock_checkpointer, 
     reply = "".join([chunk async for chunk in chatbot.get_completion("hello")])
     assert chatbot.answered is not fails
     assert ("error" in reply) is fails
+
+
+DETAILS_CONFIRM = f"{SUPPORT_DETAILS_OPENING} Is this about **6.86x**?"
+
+
+def test_details_asked_resets_after_a_cancellation():
+    messages = [
+        HumanMessage(SUPPORT_PROBLEM),
+        AIMessage(DETAILS_CONFIRM),
+        HumanMessage("cancel"),
+        AIMessage(SUPPORT_TICKET_CANCELLED),
+    ]
+
+    assert _details_asked({"messages": messages}) is True
+    assert _details_asked({"messages": messages, "cancelled_after": [4]}) is False
+
+
+def test_a_bare_yes_confirms_the_course():
+    state = {"messages": [HumanMessage(SUPPORT_PROBLEM), AIMessage(DETAILS_CONFIRM)]}
+
+    assert _confirmed_course(state, "yes") == "6.86x"
+    # Read back from the thread on a later turn, too.
+    state["messages"] += [HumanMessage("Yes!"), AIMessage("> review")]
+    assert _confirmed_course(state) == "6.86x"
+
+
+@pytest.mark.parametrize("reply", ["yes, it says 403", "no", "no, it's 18.01", ""])
+def test_anything_but_a_bare_yes_does_not_confirm(reply):
+    state = {"messages": [HumanMessage(SUPPORT_PROBLEM), AIMessage(DETAILS_CONFIRM)]}
+
+    assert _confirmed_course(state, reply) == ""
+
+
+def test_a_confirmation_before_a_cancellation_does_not_count():
+    state = {
+        "messages": [
+            HumanMessage(SUPPORT_PROBLEM),
+            AIMessage(DETAILS_CONFIRM),
+            HumanMessage("yes"),
+            AIMessage("> review"),
+            HumanMessage("cancel"),
+            AIMessage(SUPPORT_TICKET_CANCELLED),
+        ],
+        "cancelled_after": [6],
+    }
+
+    assert _confirmed_course(state, "my grade is wrong") == ""

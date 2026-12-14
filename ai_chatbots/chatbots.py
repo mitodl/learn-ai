@@ -77,7 +77,11 @@ from ai_chatbots.prompts import (
     PROMPT_SEARCH_SUMMARY_QUERY,
     SYSTEM_PROMPT_MAPPING,
 )
-from ai_chatbots.ticket_details import page_course
+from ai_chatbots.ticket_details import (
+    SUPPORT_DETAILS_OPENING,
+    confirmed_course_in,
+    page_course,
+)
 from ai_chatbots.utils import (
     catalog_model_id,
     comment_safe_json,
@@ -1774,6 +1778,43 @@ def _cancelled_after(prior_state: dict) -> int:
     cancellation moves the line forward past the one before it.
     """
     return (prior_state.get("cancelled_after") or [0])[-1]
+
+
+def _is_details_question(message: BaseMessage) -> bool:
+    return isinstance(message, AIMessage) and str(message.content).startswith(
+        SUPPORT_DETAILS_OPENING
+    )
+
+
+def _details_asked(prior_state: dict) -> bool:
+    """
+    Report whether this request was already asked for its details. Read from
+    the thread, so a cancellation resets it with no state of its own.
+    """
+    messages = (prior_state.get("messages") or [])[_cancelled_after(prior_state) :]
+    return any(_is_details_question(msg) for msg in messages)
+
+
+def _confirmed_course(prior_state: dict, message: str = "") -> str:
+    """
+    Return the course this request's learner confirmed, or "". Only a bare yes
+    confirms: "no, it's 18.01" is the learner's own words, which routing reads.
+    message is this turn's, not yet in the thread.
+    """
+    messages = (prior_state.get("messages") or [])[_cancelled_after(prior_state) :]
+    if message:
+        messages = [*messages, HumanMessage(message)]
+    for position, msg in enumerate(messages):
+        if _is_details_question(msg):
+            reply = messages[position + 1 : position + 2]
+            if (
+                reply
+                and isinstance(reply[0], HumanMessage)
+                and _is_affirmative(reply[0].content)
+            ):
+                return confirmed_course_in(msg.content)
+            return ""
+    return ""
 
 
 def _accumulated(prior_state: dict, extra_state: dict, key: str) -> str:
