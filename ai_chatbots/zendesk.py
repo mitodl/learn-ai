@@ -74,21 +74,18 @@ BROWSER_PATTERNS = (
     ("Chrome", re.compile(r"\b(?:Chrome|CriOS)/(\d+)")),
     ("Safari", re.compile(r"\bVersion/(\d+)\S* (?:Mobile/\S+ )?Safari/")),
 )
-# (token, name, version pattern), first token found wins. Android before Linux
-# because Android also says Linux. No version where browsers freeze it: Chrome
-# 110+ on Android always sends "Android 10; K", Safari on iOS 26 sends an iOS
-# 18 version, and Windows 11 still sends NT 10.0. iPadOS in desktop mode sends
-# macOS Safari's exact user agent, so Macintosh cannot rule out an iPad.
+# First token found wins; Android also says Linux. No versions: browsers freeze
+# them (Windows 11 still sends NT 10.0), and the raw header is on the ticket.
+# iPadOS in desktop mode sends macOS Safari's user agent.
 OPERATING_SYSTEMS = (
-    ("iPad", "iPadOS", None),
-    ("iPhone", "iOS", None),
-    ("Android 10; K)", "Android", None),
-    ("Android", "Android", re.compile(r"\bAndroid (\d+)(?:\.(\d+))?")),
-    ("CrOS", "ChromeOS", None),
-    ("Windows NT 10.0", "Windows 10 or 11", None),
-    ("Windows", "Windows", None),
-    ("Macintosh", "Mac or iPad", None),
-    ("Linux", "Linux", None),
+    ("iPad", "iPadOS"),
+    ("iPhone", "iOS"),
+    ("Android", "Android"),
+    ("CrOS", "ChromeOS"),
+    ("Windows NT 10.0", "Windows 10 or 11"),
+    ("Windows", "Windows"),
+    ("Macintosh", "Mac or iPad"),
+    ("Linux", "Linux"),
 )
 DEVICE_KINDS = {
     ZENDESK_DEVICE_DESKTOP_TAG: "Desktop",
@@ -328,17 +325,6 @@ def _browser_summary(user_agent: str) -> str:
     return ""
 
 
-def _operating_system(user_agent: str) -> str:
-    """Name the OS, with its version when the user agent gives one."""
-    for token, name, version_pattern in OPERATING_SYSTEMS:
-        if token in user_agent:
-            match = version_pattern and version_pattern.search(user_agent)
-            if match:
-                return f"{name} {'.'.join(part for part in match.groups() if part)}"
-            return name
-    return ""
-
-
 def _device_summary(user_agent: str) -> str:
     """
     Describe the device for an agent, e.g. "Phone, iOS", or return "".
@@ -347,7 +333,10 @@ def _device_summary(user_agent: str) -> str:
     """
     user_agent = user_agent or ""
     kind = DEVICE_KINDS.get(_device_tag(user_agent), "")
-    return ", ".join(part for part in (kind, _operating_system(user_agent)) if part)
+    os_name = next(
+        (name for token, name in OPERATING_SYSTEMS if token in user_agent), ""
+    )
+    return ", ".join(part for part in (kind, os_name) if part)
 
 
 def _ticket_body(description: str, page_url: str, user_agent: str) -> str:
