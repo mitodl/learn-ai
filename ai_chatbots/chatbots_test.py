@@ -5831,6 +5831,12 @@ async def test_a_bot_that_cannot_answer_runs_todays_intake_unchanged(
         ("Verify at 192.168.1.1/login or 10.0.0.1:8080 now", "Verify at or now"),
         ("Video broken.Please help", "Video broken. Please help"),
         ("Node.js course will not load", "Node. js course will not load"),
+        ("Verify at сайт.рф now", "Verify at сайт. рф now"),
+        *(
+            (f"Verify at evil{dot}com now", f"Verify at evil{dot} com now")
+            # Ideographic, full-width and half-width dots.
+            for dot in ("\u3002", "\uff0e", "\uff61")
+        ),
         *(
             (description, ZENDESK_FALLBACK_SUBJECT)
             for description in (

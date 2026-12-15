@@ -1333,9 +1333,10 @@ ZENDESK_SUBJECT_MAX_LENGTH = 100
 LINK_IN_MESSAGE = re.compile(
     r"(?:https?://|www\.)\S+|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}\b\S*", re.IGNORECASE
 )
-# A dot run into a word (evil.com, "broken.Please"). Spaced out, it can't be a
-# link. Course numbers (6.S191) stay.
-DOT_INTO_WORD = re.compile(r"(?<=\w)\.(?=[A-Za-z]{2})")
+# A dot run into a word in any script (evil.com, сайт.рф, "broken.Please").
+# Spaced out, it can't be a link. Browsers also read the ideographic, full-width
+# and half-width dots as dots in a domain. Course numbers (6.S191) stay.
+DOT_INTO_WORD = re.compile(r"(?<=\w)[.\u3002\uff0e\uff61](?=[^\W\d_]{2})")
 # What ticket_routing.redact() leaves for an email, phone or long number.
 REDACTED_DETAIL = re.compile(r"\[(?:email|phone|number)\]")
 # UserChatSession.support_ticket_email is an EmailField, so anything longer
@@ -1914,7 +1915,7 @@ def _ticket_subject(description: str) -> str:
     )
     subject = REDACTED_DETAIL.sub(" ", redact(typed))
     subject = " ".join(
-        DOT_INTO_WORD.sub(". ", LINK_IN_MESSAGE.sub(" ", subject)).split()
+        DOT_INTO_WORD.sub(r"\g<0> ", LINK_IN_MESSAGE.sub(" ", subject)).split()
     )
     if len(subject) > ZENDESK_SUBJECT_MAX_LENGTH:
         cut = subject[:ZENDESK_SUBJECT_MAX_LENGTH]
