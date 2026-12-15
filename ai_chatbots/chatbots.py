@@ -1225,18 +1225,23 @@ class SupportAnsweringState(SummaryState):
     platform: Annotated[list[str] | None, add]
 
 
-SUPPORT_TICKET_REVIEW_HEADER = "Here's what I'll send:"
+SUPPORT_TICKET_REVIEW_HEADER = "I'll send this to our support team:"
+# Between the learner's messages on the card only; the ticket keeps blank lines.
+SUPPORT_REVIEW_DIVIDER = "\n\n---\n\n"
+# The card and the "not sure" reply as the bot sent them before learn-ai#258.
+# Threads open at deploy still hold them.
+OLD_SUPPORT_REVIEW_OPENING = "> Here's what I'll send:"
+OLD_SUPPORT_SEND_UNCLEAR_OPENING = (
+    "I'm not sure whether that was a go-ahead or something to add"
+)
 # The replies below that name a button are filled with the labels the widget
 # sent with the turn, so they name what the learner sees.
 DEFAULT_BUTTON_LABELS = {
     "send": SUPPORT_WIDGET_SEND_DEFAULT,
     "cancel": SUPPORT_WIDGET_CANCEL_DEFAULT,
 }
-# Not a question: a typed "no" cancels and a "yes" files.
-SUPPORT_TICKET_REVIEW_FOOTER = (
-    "Add anything that's missing below. When it looks right, press {send}, "
-    "or press {cancel} to drop it."
-)
+# Not a question: a typed "no" cancels.
+SUPPORT_TICKET_REVIEW_FOOTER = "Add more details below if you like, or press {send}."
 SUPPORT_TICKET_FILED = (
     "Your request has been submitted. Your reference number is {reference}. The "
     "support team will reply to {email}, usually within 2 business days."
@@ -1282,22 +1287,12 @@ SUPPORT_NOTHING_TO_SEND = (
 )
 # A thread that opens on "thanks" or "ok" has nothing to pass on yet.
 SUPPORT_FILLER_OPENER = "Hello. What can I help you with today?"
-# The description filter finds this reply by its opening, which no button
-# label changes and which the wording before learn-ai#205 shares.
-SUPPORT_SEND_UNCLEAR_OPENING = (
-    "I'm not sure whether that was a go-ahead or something to add"
-)
-SUPPORT_SEND_UNCLEAR = (
-    f"{SUPPORT_SEND_UNCLEAR_OPENING}. Press {{send}} to pass it on exactly as "
-    "shown, or {cancel} to drop it. To add something, just tell me and I'll "
-    "show you the updated version."
-)
 SUPPORT_TICKET_SENDING = (
     "Still sending that one. The reference number will show up here once it's through."
 )
-SUPPORT_ASK_EMAIL = "What email address should the team reply to?"
+SUPPORT_ASK_EMAIL = "What email should our support team reach you at?"
 SUPPORT_ASK_EMAIL_AGAIN = (
-    "I still need an email so the team can reply. What's a good one?"
+    "I still need an email so our support team can reach you. What's a good one?"
 )
 SUPPORT_ASK_PROBLEM = "What's on your mind? Type it here and I'll pass it on."
 SUPPORT_ANSWER_CLOSED = (
@@ -1408,8 +1403,6 @@ AFFIRMATIVE_PHRASES = frozenset(
         "resend",
     }
 )
-# The word an affirmative can open with. Derived so the two cannot drift.
-AFFIRMATIVE_OPENERS = frozenset(phrase.split()[0] for phrase in AFFIRMATIVE_PHRASES)
 
 # A plain no. Under the review, where the question is whether to send, these
 # mean do not send.
@@ -1432,9 +1425,8 @@ ANSWER_CLOSING_PHRASES = frozenset(
     }
 )
 
-# Answers to "anything else to add?" that add nothing. Before the review they
-# move things along; under it they are ambiguous - "that's all" may mean "go
-# ahead" or "I have nothing more" - so they are asked about, not acted on.
+# Answers to "anything else to add?" that add nothing. Under the review they
+# don't file either: "that's all" may mean "go ahead" or "I have nothing more".
 NOTHING_MORE_PHRASES = frozenset(
     {
         "nothing",
@@ -1457,8 +1449,8 @@ NOTHING_MORE_PHRASES = frozenset(
 )
 
 # Asking for a moment, which is not asking for the request to be thrown away.
-# Cancelling discards every word the learner typed, so these are asked about
-# rather than acted on - "wait, don't send it" still cancels on the "send".
+# Cancelling discards every word the learner typed, so these don't cancel -
+# "wait, don't send it" still cancels on the "send".
 PAUSE_PHRASES = frozenset({"wait", "hold on", "hang on", "one sec", "one moment"})
 
 # None of these are the problem the learner wants help with, so none of them
@@ -1542,8 +1534,8 @@ def _normalised(message: str) -> str:
     Reduce a message to lower-case words, so phrases can be matched.
 
     Digits and non-ASCII letters are kept rather than stripped: dropping them
-    leaves "yes, 18.01" as a bare "yes", which every caller here reads as
-    permission to file the draft - discarding what the learner just typed.
+    leaves "send it, 18.01" as a bare "send it", which reads as permission to
+    file the draft - discarding what the learner just typed.
 
     Phones type curly apostrophes, so those are straightened first, or "that's
     all" would match nothing.
@@ -1612,6 +1604,11 @@ def _is_affirmative(message: str) -> bool:
     return _normalised(message) in AFFIRMATIVE_PHRASES
 
 
+def _says_send(message: str) -> bool:
+    """Report whether the learner typed the Send button's action and nothing else."""
+    return _normalised(message) in {"send", "send it"}
+
+
 def _is_decline(message: str) -> bool:
     """Report whether the learner said no, plainly and nothing else."""
     return _normalised(message) in DECLINE_PHRASES
@@ -1634,26 +1631,6 @@ def _closes_the_answer(message: str) -> bool:
         return False
     padded = f" {normalised} "
     return any(f" {phrase} " in padded for phrase in ANSWER_END_PHRASES)
-
-
-def _is_unclear_go_ahead(message: str) -> bool:
-    """
-    Report whether a short reply to the review is one we cannot act on.
-
-    "yes please send it to support asap" adds nothing to the ticket while "yes,
-    and the course is 18.01" does, and nothing here can tell them apart - so
-    neither is guessed at. A bare "wait" is the same problem from the other
-    side: it may be the start of an edit or the start of a cancellation.
-    """
-    normalised = _normalised(message)
-    words = normalised.split()
-    if not words or len(words) > SHORT_REPLY_MAX_WORDS:
-        return False
-    return (
-        words[0] in AFFIRMATIVE_OPENERS
-        or normalised in NOTHING_MORE_PHRASES
-        or normalised in PAUSE_PHRASES
-    )
 
 
 # What a decision model is asked about a reply the phrase lists did not
@@ -1693,32 +1670,9 @@ class ReplyAfterAnAnswer(BaseModel):
     ) = Field(description="What does the reply do?")
 
 
-class ReplyToTheReview(BaseModel):
-    """The learner was shown the support request we are about to send and asked to
-    confirm it, and this is their reply.
-    """
-
-    reply: (
-        Annotated[
-            Literal["approves"],
-            Field(
-                description=(
-                    "Only says to go ahead, with nothing support needs to read"
-                )
-            ),
-        ]
-        | Annotated[
-            Literal["adds_details"],
-            Field(description="Adds or corrects details that support should read"),
-        ]
-        | Annotated[
-            Literal["unsure"],
-            Field(description="Hesitates, or does not say what they want"),
-        ]
-    ) = Field(description="What does the reply do?")
-
-
-def _support_description(prior_messages: list, message: str, *, since: int = 0) -> str:
+def _support_description(
+    prior_messages: list, message: str, *, since: int = 0, joiner: str = "\n\n"
+) -> str:
     """
     Join everything the learner typed about the problem. An address they gave is
     the reply-to, a bare "send" is an answer to us, and a bare "thanks" is them
@@ -1743,16 +1697,15 @@ def _support_description(prior_messages: list, message: str, *, since: int = 0) 
         msg.content
         for position, msg in enumerate(prior_messages)
         if isinstance(msg, HumanMessage)
-        # Dropped only where we came back and asked what it meant, so the
-        # chatter we could not read stays out while the same words typed
-        # anywhere else are still the learner's problem.
+        # The old "not sure" reply promised to send the request exactly as
+        # shown, so the message it asked about stays out.
         and not any(
-            getattr(reply, "content", "").startswith(SUPPORT_SEND_UNCLEAR_OPENING)
+            str(reply.content).startswith(OLD_SUPPORT_SEND_UNCLEAR_OPENING)
             for reply in prior_messages[position + 1 : position + 2]
         )
     ]
     typed.append(message)
-    return "\n\n".join(
+    return joiner.join(
         text
         for position, text in enumerate(typed)
         if text
@@ -1824,28 +1777,25 @@ def _support_email(prior_state: dict, extra_state: dict, message: str) -> str:
     )
 
 
-def _support_review(
-    description: str, page_url: str, email: str, *, labels: dict[str, str]
-) -> str:
-    """Show the learner the ticket before it exists, in their own words."""
-    lines = [SUPPORT_TICKET_REVIEW_HEADER, "", f"**Your message:** {description}"]
-    if page_url:
-        lines += ["", f"**Where you were:** {page_url}"]
-    lines += ["", f"**Reply to:** {email}"]
-    # A blockquote, which the widget draws as a box around the request.
-    boxed = "\n".join(
-        f"> {line}" if line else ">" for line in "\n".join(lines).splitlines()
-    )
-    return f"{boxed}\n\n{SUPPORT_TICKET_REVIEW_FOOTER.format(**labels)}"
-
-
-def _quotes_the_reply_to(message: BaseMessage) -> bool:
+def _support_review(description: str, *, labels: dict[str, str]) -> str:
     """
-    Report whether this is the scripted review, which quotes the reply-to.
+    Show the learner the ticket before it exists, in their own words.
+
+    Only the message: the page and the email reach the ticket without them.
+    """
+    # A blockquote, which the widget draws as a box around the request.
+    boxed = "\n".join(f"> {line}" if line else ">" for line in description.splitlines())
+    footer = SUPPORT_TICKET_REVIEW_FOOTER.format(**labels)
+    return f"{SUPPORT_TICKET_REVIEW_HEADER}\n\n{boxed}\n\n{footer}"
+
+
+def _is_the_review(message: BaseMessage) -> bool:
+    """
+    Report whether this is the scripted review.
     Defensive: no path replays one today.
     """
     return isinstance(message, AIMessage) and str(message.content).startswith(
-        f"> {SUPPORT_TICKET_REVIEW_HEADER}"
+        (SUPPORT_TICKET_REVIEW_HEADER, OLD_SUPPORT_REVIEW_OPENING)
     )
 
 
@@ -2009,7 +1959,7 @@ class SupportBot(TruncatingChatbot):
         )
 
     async def _read_the_reply(
-        self, question: type[ReplyAfterAnAnswer | ReplyToTheReview], message: str
+        self, question: type[ReplyAfterAnAnswer], message: str
     ) -> str | None:
         """
         Ask the decision model which of the question's options the reply is.
@@ -2143,7 +2093,7 @@ class SupportBot(TruncatingChatbot):
             ]
             if isinstance(msg, (HumanMessage, AIMessage))
             and msg.content
-            and not _quotes_the_reply_to(msg)
+            and not _is_the_review(msg)
         ][-self.ANSWER_HISTORY_MESSAGES :]
         # This turn's page: prior_state still holds last turn's.
         course_id, platform = self._page_course(
@@ -2173,9 +2123,10 @@ class SupportBot(TruncatingChatbot):
         user_email: str = "",
     ) -> AsyncGenerator[str, None]:
         """
-        Yield a reply the model had no part in, and leave the same trace behind
-        as a normal turn: the exchange written to the thread, and the metadata
-        comment the caller reads the thread_id out of.
+        Yield a reply the model had no part in: the exchange written to the
+        thread, then the metadata comment the widget reads. That comment leaves
+        out thread_id and checkpoint_pk, which make the widget show rating
+        buttons, and the rating endpoint only rates replies the model wrote.
 
         The write comes first because yielding hands control to the consumer,
         and a learner whose connection has gone closes this generator there.
@@ -2191,8 +2142,8 @@ class SupportBot(TruncatingChatbot):
             as_node="agent",
         )
         yield reply
-        metadata = await self.get_metadata(
-            extra={
+        metadata = comment_safe_json(
+            {
                 "awaiting_send": awaiting_send,
                 "filed": filed,
                 # Omitted when empty so ordinary turns are unchanged.
@@ -2310,7 +2261,10 @@ class SupportBot(TruncatingChatbot):
             asked = prior_messages[_cancelled_after(prior_state) :]
             return (SUPPORT_ASK_EMAIL_AGAIN if asked else SUPPORT_ASK_EMAIL), {}
         description = _support_description(
-            prior_messages, message, since=_cancelled_after(prior_state)
+            prior_messages,
+            message,
+            since=_cancelled_after(prior_state),
+            joiner=SUPPORT_REVIEW_DIVIDER,
         )
         # Nothing to review yet. A cancel or close-out ends it; anything else asks.
         # The opening message is reviewed straight away: filing still waits on a
@@ -2327,8 +2281,6 @@ class SupportBot(TruncatingChatbot):
             return SUPPORT_ASK_PROBLEM, {"user_email": [email]}
         return _support_review(
             description,
-            _accumulated(prior_state, extra_state, "page_url"),
-            email,
             labels=self.button_labels,
             # An address parsed out of this turn reaches state no other way,
             # and the turn that files has to still know it.
@@ -2360,28 +2312,18 @@ class SupportBot(TruncatingChatbot):
         page_url = _accumulated(prior_state, extra_state, "page_url")
         since = _cancelled_after(prior_state)
 
-        # confirm is the widget's Send button; the phrases are for learners who
-        # type instead. Anything else is an edit to the request, so it is shown
-        # back rather than sent - the learner has not read this version yet.
+        # Only the Send button, its label, or a typed "send" files. Anything else,
+        # "yes" included, is shown back: filing can't be undone, and a "yes, and
+        # the course is 18.01" carries details the learner has not reviewed yet.
         if not (
             button == "send"
-            or _is_affirmative(message)
+            or _says_send(message)
             or (button is None and same_label(message, self.button_labels["send"]))
         ):
-            # A go-ahead that carries details is an edit: showing it back costs
-            # a turn, where asking again leaves the details out of the review.
-            if (
-                _is_unclear_go_ahead(message)
-                and await self._read_the_reply(ReplyToTheReview, message)
-                != "adds_details"
-            ):
-                return SUPPORT_SEND_UNCLEAR.format(**self.button_labels), {
-                    "awaiting_send": [True]
-                }
             return _support_review(
-                _support_description(prior_messages, message, since=since),
-                page_url,
-                email,
+                _support_description(
+                    prior_messages, message, since=since, joiner=SUPPORT_REVIEW_DIVIDER
+                ),
                 labels=self.button_labels,
             ), {"user_email": [email], "awaiting_send": [True]}
 
