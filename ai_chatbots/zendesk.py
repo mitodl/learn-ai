@@ -62,18 +62,36 @@ HTTPX_TIMEOUT_PHASES = 4
 # Clear of the longest real user agents - an in-app webview runs past 250 - so
 # this only bounds a caller that decides to send something else.
 MAX_USER_AGENT_LENGTH = 512
-# First match wins. Edge, Opera, Samsung Internet and in-app browsers also send
-# Chrome/, and every iOS browser also sends Safari/, so those come before
-# Chrome and Safari. "; wv)" marks an Android app's built-in browser (WebView).
+# First match wins. Some browsers also send another's token (Meta Quest sends
+# SamsungBrowser/), so the narrower row comes first. "; wv)" marks an Android
+# app's built-in browser (WebView).
 BROWSER_PATTERNS = (
     ("Android in-app browser, Chrome", re.compile(r"; wv\).*?\bChrome/(\d+)")),
     ("Edge", re.compile(r"\bEdg(?:e|A|iOS)?/(\d+)")),
-    ("Opera", re.compile(r"\bOP[RT]/(\d+)")),
+    ("Opera", re.compile(r"\bOP[RTX]/(\d+)")),
+    ("Meta Quest Browser", re.compile(r"\bOculusBrowser/(\d+)")),
     ("Samsung Internet", re.compile(r"\bSamsungBrowser/(\d+)")),
     ("Firefox", re.compile(r"\b(?:Firefox|FxiOS)/(\d+)")),
-    ("Chrome", re.compile(r"\b(?:Chrome|CriOS)/(\d+)")),
-    ("Safari", re.compile(r"\bVersion/(\d+)\S* (?:Mobile/\S+ )?Safari/")),
 )
+# Every Chromium browser sends Chrome/ and every iOS browser sends Safari/, so
+# these are named only when the header has no product token beyond the ones
+# Chrome and Safari send themselves. Safari only runs on Apple hardware;
+# Android's old stock browser sends the same Version/ and Safari/.
+ENGINE_BROWSER_PATTERNS = (
+    ("Chrome", re.compile(r"\b(?:Chrome|CriOS)/(\d+)")),
+    (
+        "Safari",
+        re.compile(
+            r"\((?:iPhone|iPad|iPod|Macintosh);.*\bVersion/(\d+)\S* "
+            r"(?:Mobile/\S+ )?Safari/"
+        ),
+    ),
+)
+ENGINE_PRODUCTS = frozenset(
+    {"Mozilla", "AppleWebKit", "Chrome", "CriOS", "Version", "Mobile", "Safari"}
+)
+UA_COMMENT = re.compile(r"\([^)]*\)")
+UA_PRODUCT = re.compile(r"(?:^|\s)([^\s/]+)/")
 # First token found wins; Android also says Linux. No versions: browsers freeze
 # them (Windows 11 still sends NT 10.0), and the raw header is on the ticket.
 # iPadOS in desktop mode sends macOS Safari's user agent.
@@ -313,12 +331,21 @@ def _clean_user_agent(user_agent: str) -> str:
     return collapsed[:MAX_USER_AGENT_LENGTH]
 
 
+def _only_engine_products(user_agent: str) -> bool:
+    """Say whether every product token is one Chrome or Safari sends itself."""
+    products = UA_PRODUCT.findall(UA_COMMENT.sub(" ", user_agent))
+    return bool(products) and set(products) <= ENGINE_PRODUCTS
+
+
 def _browser_summary(user_agent: str) -> str:
     """
     Name the browser for an agent, e.g. "Chrome 131", or return "" when it is
     not one we recognise. Takes the cleaned, bounded header.
     """
-    for name, pattern in BROWSER_PATTERNS:
+    patterns = BROWSER_PATTERNS
+    if _only_engine_products(user_agent):
+        patterns += ENGINE_BROWSER_PATTERNS
+    for name, pattern in patterns:
         match = pattern.search(user_agent)
         if match:
             return f"{name} {match.group(1)}"

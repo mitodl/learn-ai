@@ -135,6 +135,24 @@ UA_IPHONE_FIREFOX = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15"
 )
+# Browsers with no row of their own, which must not come out as Chrome or Safari.
+UA_WINDOWS_VIVALDI = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Vivaldi/7.0.3495.18"
+)
+UA_IPHONE_DUCKDUCKGO = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/18.1 Mobile/15E148 DuckDuckGo/7 Safari/605.1.15"
+)
+UA_ANDROID_STOCK_BROWSER = (
+    "Mozilla/5.0 (Linux; U; Android 4.4.2; en-us; SM-G900F Build/KOT49H) "
+    "AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30"
+)
+UA_META_QUEST = (
+    "Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) OculusBrowser/35.3.0.0 SamsungBrowser/4.0 "
+    "Chrome/128.0.0.0 VR Safari/537.36"
+)
 
 # A token already in the cache, so most tests file without hitting the mint
 # endpoint - the common case once an environment has warmed up.
@@ -888,6 +906,10 @@ async def test_file_support_ticket_adds_the_browser_line_with_no_page_url(
         (UA_IPHONE_OPERA, "Opera 5"),
         (UA_IPHONE_SAFARI_26, "Safari 26"),
         (UA_ANDROID_TABLET_FIREFOX, "Firefox 152"),
+        (UA_META_QUEST, "Meta Quest Browser 35"),
+        (UA_WINDOWS_VIVALDI, ""),
+        (UA_IPHONE_DUCKDUCKGO, ""),
+        (UA_ANDROID_STOCK_BROWSER, ""),
         ("curl/8.7.1", ""),
         ("MITBot/1.0", ""),
         ("", ""),
