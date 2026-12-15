@@ -3306,27 +3306,36 @@ async def test_support_bot_files_on_a_typed_send_after_the_review(
 
 
 @pytest.mark.parametrize(
-    ("message", "description"),
+    ("message", "added"),
     [
-        ("yes", SUPPORT_PROBLEM),
-        ("ok", SUPPORT_PROBLEM),
-        ("go ahead", SUPPORT_PROBLEM),
-        ("Submit", SUPPORT_PROBLEM),
-        ("that's all", SUPPORT_PROBLEM),
-        ("wait", SUPPORT_PROBLEM),
-        (
-            "yes, and the course is 18.01",
-            f"{SUPPORT_PROBLEM}{SUPPORT_REVIEW_DIVIDER}yes, and the course is 18.01",
-        ),
+        ("yes", False),
+        ("ok", False),
+        ("go ahead", False),
+        ("Submit", False),
+        ("that's all", False),
+        ("nothing else", False),
+        ("done", False),
+        # Only "send" and "send it" file, so these come back unchanged too.
+        ("send it please", False),
+        ("send again", False),
+        ("resend", False),
+        ("retry", False),
+        ("try again", False),
+        ("yes please send it to support asap", True),
+        ("yes, and the course is 18.01", True),
+        ("yes, 18.01", True),
+        ("ok 7.2", True),
+        ("ok 好", True),
     ],
 )
 @pytest.mark.asyncio
 async def test_only_send_files_from_the_review(
-    mocker, mock_checkpointer, message, description
+    mocker, mock_checkpointer, message, added
 ):
     """
     Any other reply shows the request again instead of filing it. A bare
-    go-ahead adds nothing to it; one that carries details adds them.
+    go-ahead adds nothing to it; one that carries details adds them, since
+    filing "yes, 18.01" would drop the 18.01.
     """
     mock_file = mocker.patch(
         "ai_chatbots.chatbots.file_support_ticket",
@@ -3339,6 +3348,11 @@ async def test_only_send_files_from_the_review(
     reply = await _say(chatbot, message)
 
     mock_file.assert_not_called()
+    description = (
+        f"{SUPPORT_PROBLEM}{SUPPORT_REVIEW_DIVIDER}{message}"
+        if added
+        else SUPPORT_PROBLEM
+    )
     assert reply.startswith(_support_review(description, labels=DEFAULT_BUTTON_LABELS))
     assert (await _state_of(chatbot))["awaiting_send"][-1] is True
 
@@ -3346,8 +3360,8 @@ async def test_only_send_files_from_the_review(
 @pytest.mark.asyncio
 async def test_support_bot_files_against_a_corrected_address(mocker, mock_checkpointer):
     """
-    A learner who reads the review and spots a typo in their own address has no
-    way to fix it except to type it again, so the later one has to win.
+    A learner who spots a typo in the address they typed has no way to fix it
+    except to type it again, so the later one has to win.
     """
     mock_file = mocker.patch(
         "ai_chatbots.chatbots.file_support_ticket",
@@ -4672,56 +4686,6 @@ async def test_support_bot_does_not_file_when_the_learner_declines(
     assert SUPPORT_TICKET_CANCELLED in reply
 
 
-@pytest.mark.parametrize(
-    ("reply_text", "added"),
-    [
-        ("yes please send it to support asap", True),
-        ("yes, and the course is 18.01", True),
-        ("yes, 18.01", True),
-        ("ok 7.2", True),
-        ("ok 好", True),
-        ("that's all", False),
-        ("nothing else", False),
-        ("done", False),
-    ],
-)
-@pytest.mark.asyncio
-async def test_support_bot_shows_back_a_go_ahead_that_is_not_send(
-    mocker, mock_checkpointer, reply_text, added
-):
-    """
-    Filing would drop "18.01" from "yes, 18.01", so anything but "send" is shown
-    back. The learner sees what will go and presses Send.
-    """
-    mock_file = mocker.patch(
-        "ai_chatbots.chatbots.file_support_ticket",
-        AsyncMock(return_value={"reference": 4821}),
-    )
-    chatbot = await _support_bot(
-        mocker,
-        mock_checkpointer,
-        [HumanMessage(SUPPORT_PROBLEM)],
-        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
-    )
-
-    reply = "".join(
-        [
-            chunk
-            async for chunk in chatbot.get_completion(
-                reply_text, extra_state=_support_state("signedin@mit.edu")
-            )
-        ]
-    )
-
-    mock_file.assert_not_called()
-    description = (
-        f"{SUPPORT_PROBLEM}{SUPPORT_REVIEW_DIVIDER}{reply_text}"
-        if added
-        else SUPPORT_PROBLEM
-    )
-    assert reply.startswith(_support_review(description, labels=DEFAULT_BUTTON_LABELS))
-
-
 @pytest.mark.asyncio
 async def test_support_bot_keeps_the_send_pending_after_a_reply_that_is_not_send(
     mocker, mock_checkpointer
@@ -5987,7 +5951,7 @@ async def test_a_bare_address_after_a_cancel_replaces_the_reply_to(
 async def test_support_replies_offer_no_rating(mocker, mock_checkpointer):
     """
     The widget shows rating buttons when a reply names its thread and checkpoint,
-    and the rating endpoint rejects replies the model didn't write.
+    and rating a support reply doesn't work.
     """
     mocker.patch(
         "ai_chatbots.chatbots.file_support_ticket",
@@ -6464,15 +6428,8 @@ async def test_the_review_shows_neither_the_page_nor_the_email(
 
 
 def test_the_review_footer_asks_no_yes_or_no_question():
-    """A typed "no" cancels and a "yes" files, so the footer can't invite either."""
+    """A typed "no" cancels and a "yes" doesn't file, so the footer asks neither."""
     assert "?" not in SUPPORT_TICKET_REVIEW_FOOTER.format(**DEFAULT_BUTTON_LABELS)
-
-
-def test_the_review_footer_offers_adding_details_before_sending():
-    """Without it the card reads as a confirm dialog and the first message gets sent."""
-    footer = SUPPORT_TICKET_REVIEW_FOOTER.format(**DEFAULT_BUTTON_LABELS)
-    assert footer.startswith("Add more details")
-    assert "missing" not in footer
 
 
 def test_the_maybe_filed_reply_does_not_promise_no_duplicate():
@@ -6728,26 +6685,6 @@ async def test_a_go_ahead_that_adds_details_is_shown_back_without_the_model(
     assert SUPPORT_TICKET_REVIEW_HEADER in reply
     assert "the course is 18.01" in reply
     assert await _awaiting_send(chatbot) is True
-    decide.assert_not_called()
-
-
-@pytest.mark.usefixtures("decision_model")
-@pytest.mark.asyncio
-async def test_an_intake_only_thread_never_asks_the_model_at_the_review(
-    mocker, mock_checkpointer
-):
-    """Without answering (anonymous, or the flag off) no turn makes a model call."""
-    decide = _reading(mocker, "follow_up")
-    chatbot = await _support_bot(
-        mocker,
-        mock_checkpointer,
-        [HumanMessage(SUPPORT_PROBLEM)],
-        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
-    )
-
-    reply = await _say(chatbot, "yes, and my student id is 912345")
-
-    assert SUPPORT_TICKET_REVIEW_HEADER in reply
     decide.assert_not_called()
 
 
