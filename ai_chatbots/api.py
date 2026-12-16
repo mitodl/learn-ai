@@ -20,7 +20,11 @@ from langsmith import Client as LangsmithClient
 from typing_extensions import TypedDict
 
 from ai_chatbots import learn_api
-from ai_chatbots.constants import TRACE_METADATA_KEY, WRITES_MAPPING
+from ai_chatbots.constants import (
+    TRACE_METADATA_KEY,
+    WRITES_MAPPING,
+    LearningResourceType,
+)
 from ai_chatbots.models import DjangoCheckpoint, TutorBotOutput, UserChatSession
 from ai_chatbots.utils import get_django_cache
 from main.utils import now_in_utc
@@ -511,3 +515,49 @@ def get_resource_facts(readable_id: str, platform: str | None = None) -> str:
         return ""
     cache.set(cache_key, facts, settings.AI_RESOURCE_FACTS_CACHE_DURATION)
     return facts
+
+
+PROGRAM_COURSES_CACHE_PREFIX = "program_courses_"
+# A program's items can also be programs (PROGRAM_PROGRAMS), which have no
+# content files of their own.
+PROGRAM_COURSES_RELATION_TYPE = "PROGRAM_COURSES"
+
+
+async def _program_course_ids(readable_id: str, platform: str | None) -> list[str]:
+    """Look up the readable ids of the courses of any program matching readable_id"""
+    course_ids = []
+    for resource in await learn_api.learning_resources(readable_id, platform):
+        # Learn's resource_type is the member name; the value is a display label
+        if resource.get("resource_type") != LearningResourceType.program.name:
+            continue
+        for item in await learn_api.learning_resource_items(resource["id"]):
+            if item.get("relation_type") != PROGRAM_COURSES_RELATION_TYPE:
+                continue
+            course_id = (item.get("resource") or {}).get("readable_id")
+            if course_id and course_id not in course_ids:
+                course_ids.append(course_id)
+    return course_ids
+
+
+def get_program_courses(readable_id: str, platform: str | None = None) -> list[str]:
+    """
+    Return the readable ids of the courses in a program, in program order.
+    Empty if the resource is not a program or cannot be looked up.  Cached.
+    """
+    if not readable_id:
+        return []
+    cache = get_django_cache()
+    cache_key = f"{PROGRAM_COURSES_CACHE_PREFIX}{readable_id}:{platform or ''}"
+    cached_course_ids = cache.get(cache_key)
+    if cached_course_ids is not None:
+        return cached_course_ids
+    try:
+        course_ids = async_to_sync(_program_course_ids)(readable_id, platform)
+    except Exception:
+        log.exception("Error looking up the courses of program %s", readable_id)
+        # Cache the failure briefly, so an unreachable API is not retried in
+        # front of every message while it is down.
+        cache.set(cache_key, [], settings.AI_COURSE_PLATFORM_ERROR_CACHE_DURATION)
+        return []
+    cache.set(cache_key, course_ids, settings.AI_RESOURCE_FACTS_CACHE_DURATION)
+    return course_ids

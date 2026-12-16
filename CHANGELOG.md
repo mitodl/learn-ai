@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.15.1] - 2026-12-15
+
+### Changes
+
+- **Refresh lockfiles and raise the redis pin for kombu 5.7** (#241) by mrbertrand@gmail.com
+- **chore(deps): remove unused chromadb dev dependency** (#244) by 1447295+shaidar@users.noreply.github.com
+- **Let the decision model pick the Zendesk Type, and rename support teams to groups** (#237) by zamanafzal@gmail.com
+- **fix for related courses** (#229) by abeglova@mit.edu
+- **Sign the anonymous thread cookie and require it on Canvas** (#225) by mrbertrand@gmail.com
+- **Update dependency @typescript-eslint/utils to v8.75.0** (#183) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency ai to v5.0.296** (#185) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency astral-sh/uv to v0.13.12** (#186) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency prek to v0.6.0** (#189) by 29139614+renovate[bot]@users.noreply.github.com
+- **Pin dependencies** (#204) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update docker/dockerfile:1 Docker digest to 572cebb** (#211) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency axios to v1.22.0** (#187) by 29139614+renovate[bot]@users.noreply.github.com
+- **Read and write learner memory through ol-llm's memory interface** (#201) by tmacey@mit.edu
+
 ## [2026.12.9.1] - 2026-12-09
 
 ### Changes

@@ -13,7 +13,7 @@ The application employs a sophisticated multi-agent architecture built on Django
   - `VideoGPTBot`: Engages in Q&A over video transcripts.
   - `TutorBot`: A specialized agent for assisting with educational problem sets.
 - **State and Memory**: Conversational state is managed by `langgraph` and persisted to a PostgreSQL database via a custom `DjangoCheckpoint`, providing agents with long-term memory.
-- **Tools and RAG**: Agents use a variety of tools to fetch contextual data from vector stores (`chromadb`), APIs, and content files before generating a response.
+- **Tools and RAG**: Agents use a variety of tools to fetch contextual data from vector stores, APIs, and content files before generating a response.
 
 ---
 

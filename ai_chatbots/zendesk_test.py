@@ -1,5 +1,6 @@
 """Tests for Zendesk support ticket creation."""
 
+import asyncio
 import logging
 import re
 
@@ -37,6 +38,8 @@ from ai_chatbots.zendesk import (
     TICKET_UNSENT,
     ZENDESK_TOKEN_CACHE_KEY,
     ZENDESK_TOKEN_LIFETIME,
+    _browser_summary,
+    _device_summary,
     file_support_ticket,
     max_filing_seconds,
 )
@@ -74,8 +77,10 @@ UA_IPHONE_SAFARI = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 )
+# Chrome 110+ on Android sends "Android 10; K" whatever the real version and
+# model are.
 UA_ANDROID_PHONE_CHROME = (
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 )
 UA_IPAD_SAFARI = (
@@ -83,8 +88,23 @@ UA_IPAD_SAFARI = (
     "(KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 )
 UA_ANDROID_TABLET_CHROME = (
-    "Mozilla/5.0 (Linux; Android 14; SM-X810) AppleWebKit/537.36 "
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+# An Android app's built-in browser, marked by "; wv)".
+UA_ANDROID_WEBVIEW = (
+    "Mozilla/5.0 (Linux; Android 14; SM-S921B Build/UP1A.231005.007; wv) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.81 "
+    "Mobile Safari/537.36"
+)
+# Safari on iOS 26 reports an iOS 18 version.
+UA_IPHONE_SAFARI_26 = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+)
+UA_IPHONE_OPERA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 OPT/5.0.0"
 )
 UA_ANDROID_TABLET_FIREFOX = (
     "Mozilla/5.0 (Android 10; Tablet; rv:152.0) Gecko/152.0 Firefox/152.0"
@@ -93,6 +113,46 @@ UA_ANDROID_TABLET_FIREFOX = (
 UA_ANDROID_TABLET_DESKTOP_MODE = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+# Chromium-based browsers that carry a Chrome/ token besides their own.
+UA_WINDOWS_EDGE = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+)
+UA_WINDOWS_OPERA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 OPR/116.0.0.0"
+)
+UA_ANDROID_SAMSUNG = (
+    "Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36"
+)
+# iOS browsers all run on WebKit and also send Version/ and Safari/.
+UA_IPHONE_CHROME = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1"
+)
+UA_IPHONE_FIREFOX = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15"
+)
+# Browsers with no row of their own, which must not come out as Chrome or Safari.
+UA_WINDOWS_VIVALDI = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Vivaldi/7.0.3495.18"
+)
+UA_IPHONE_DUCKDUCKGO = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/18.1 Mobile/15E148 DuckDuckGo/7 Safari/605.1.15"
+)
+UA_ANDROID_STOCK_BROWSER = (
+    "Mozilla/5.0 (Linux; U; Android 4.4.2; en-us; SM-G900F Build/KOT49H) "
+    "AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30"
+)
+UA_META_QUEST = (
+    "Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) OculusBrowser/35.3.0.0 SamsungBrowser/4.0 "
+    "Chrome/128.0.0.0 VR Safari/537.36"
 )
 
 # A token already in the cache, so most tests file without hitting the mint
@@ -190,9 +250,13 @@ def _mock_zendesk_client(mocker, *, ticket_responses, expires_in=1799):
     return client
 
 
+async def _video_will_not_play():
+    return "Video will not play"
+
+
 def _ticket_args(**overrides):
     args = {
-        "subject": "Video will not play",
+        "make_subject": _video_will_not_play,
         "description": "The week 3 video just spins.",
         "email": "learner@example.com",
         "page_url": "https://learn.mit.edu/week-3",
@@ -783,7 +847,9 @@ async def test_file_support_ticket_puts_the_browser_in_the_body(
     assert body == (
         "The week 3 video just spins."
         "\n\nPage: https://learn.mit.edu/week-3"
-        f"\nBrowser: {UA_WINDOWS_CHROME}"
+        "\nBrowser: Chrome 131"
+        "\nDevice: Desktop, Windows 10 or 11"
+        f"\nUser agent: {UA_WINDOWS_CHROME}"
     )
 
 
@@ -802,6 +868,8 @@ async def test_file_support_ticket_without_a_user_agent(
     _, kwargs = mock_patch.return_value.post.call_args
     ticket = kwargs["json"]["ticket"]
     assert "Browser:" not in ticket["comment"]["body"]
+    assert "Device:" not in ticket["comment"]["body"]
+    assert "User agent:" not in ticket["comment"]["body"]
     assert not [tag for tag in ticket["tags"] if tag.startswith("tim_device_")]
 
 
@@ -819,9 +887,65 @@ async def test_file_support_ticket_adds_the_browser_line_with_no_page_url(
     )
 
     _, kwargs = mock_patch.return_value.post.call_args
-    assert kwargs["json"]["ticket"]["comment"]["body"] == (
-        f"The week 3 video just spins.\n\nBrowser: {UA_WINDOWS_CHROME}"
+    assert kwargs["json"]["ticket"]["comment"]["body"].startswith(
+        "The week 3 video just spins.\n\nBrowser: Chrome 131\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("user_agent", "expected"),
+    [
+        (UA_WINDOWS_CHROME, "Chrome 131"),
+        (UA_WINDOWS_EDGE, "Edge 131"),
+        (UA_WINDOWS_OPERA, "Opera 116"),
+        (UA_CHROMEOS, "Chrome 131"),
+        (UA_LINUX_FIREFOX, "Firefox 133"),
+        (UA_MAC_SAFARI, "Safari 18"),
+        (UA_IPHONE_SAFARI, "Safari 18"),
+        (UA_IPHONE_CHROME, "Chrome 131"),
+        (UA_IPHONE_FIREFOX, "Firefox 133"),
+        (UA_IPAD_SAFARI, "Safari 18"),
+        (UA_ANDROID_PHONE_CHROME, "Chrome 131"),
+        (UA_ANDROID_SAMSUNG, "Samsung Internet 27"),
+        (UA_ANDROID_WEBVIEW, "Android in-app browser, Chrome 131"),
+        (UA_IPHONE_OPERA, "Opera 5"),
+        (UA_IPHONE_SAFARI_26, "Safari 26"),
+        (UA_ANDROID_TABLET_FIREFOX, "Firefox 152"),
+        (UA_META_QUEST, "Meta Quest Browser 35"),
+        (UA_WINDOWS_VIVALDI, ""),
+        (UA_IPHONE_DUCKDUCKGO, ""),
+        (UA_ANDROID_STOCK_BROWSER, ""),
+        ("curl/8.7.1", ""),
+        ("MITBot/1.0", ""),
+        ("", ""),
+    ],
+)
+def test_browser_summary(user_agent, expected):
+    """Agents read "Chrome 131", not the Mozilla/5.0 header."""
+    assert _browser_summary(user_agent) == expected
+
+
+@pytest.mark.parametrize(
+    ("user_agent", "expected"),
+    [
+        (UA_WINDOWS_CHROME, "Desktop, Windows 10 or 11"),
+        (UA_CHROMEOS, "Desktop, ChromeOS"),
+        (UA_IPHONE_SAFARI, "Phone, iOS"),
+        (UA_IPAD_SAFARI, "Tablet, iPadOS"),
+        (UA_ANDROID_PHONE_CHROME, "Phone, Android"),
+        (UA_ANDROID_TABLET_CHROME, "Tablet, Android"),
+        # Also what an iPad sends in desktop mode, so no Desktop and no macOS.
+        (UA_MAC_SAFARI, "Mac or iPad"),
+        # Also what a large Android tablet sends in desktop mode.
+        (UA_LINUX_FIREFOX, "Linux"),
+        (UA_ANDROID_TABLET_DESKTOP_MODE, "Linux"),
+        ("curl/8.7.1", ""),
+        ("", ""),
+    ],
+)
+def test_device_summary(user_agent, expected):
+    """The device kind matches the tim_device_ tag, plus the OS."""
+    assert _device_summary(user_agent) == expected
 
 
 @pytest.mark.parametrize(
@@ -876,12 +1000,12 @@ async def test_file_support_ticket_classifies_the_device_before_truncating(
     _, kwargs = mock_patch.return_value.post.call_args
     ticket = kwargs["json"]["ticket"]
     assert ZENDESK_DEVICE_MOBILE_TAG in ticket["tags"]
-    browser_line = next(
+    user_agent_line = next(
         line
         for line in ticket["comment"]["body"].splitlines()
-        if line.startswith("Browser: ")
+        if line.startswith("User agent: ")
     )
-    assert len(browser_line) <= len("Browser: ") + MAX_USER_AGENT_LENGTH
+    assert len(user_agent_line) <= len("User agent: ") + MAX_USER_AGENT_LENGTH
 
 
 @pytest.mark.parametrize(
@@ -916,15 +1040,15 @@ async def test_file_support_ticket_leaves_an_ambiguous_device_untagged(
     _, kwargs = mock_patch.return_value.post.call_args
     ticket = kwargs["json"]["ticket"]
     assert not [tag for tag in ticket["tags"] if tag.startswith("tim_device_")]
-    assert f"Browser: {user_agent}" in ticket["comment"]["body"]
+    assert f"User agent: {user_agent}" in ticket["comment"]["body"]
 
 
 async def test_file_support_ticket_sanitises_the_user_agent(
     zendesk_ticket_settings, mock_httpx_async_client
 ):
     """
-    A header carrying newlines must still come out as one Browser: line, and
-    a long one must not run away with the body.
+    A header carrying newlines must still come out as one User agent: line,
+    and a long one must not run away with the body.
     """
     mock_patch = mock_httpx_async_client(
         {"ticket": {"id": 4821}},
@@ -938,15 +1062,15 @@ async def test_file_support_ticket_sanitises_the_user_agent(
 
     _, kwargs = mock_patch.return_value.post.call_args
     body = kwargs["json"]["ticket"]["comment"]["body"]
-    browser_line = next(
-        line for line in body.splitlines() if line.startswith("Browser: ")
+    user_agent_line = next(
+        line for line in body.splitlines() if line.startswith("User agent: ")
     )
-    assert "evil.invalid" in browser_line
-    # Folded onto the browser line rather than becoming a Page line of its own.
+    assert "evil.invalid" in user_agent_line
+    # Folded onto the user agent line rather than becoming a Page line of its own.
     assert [line for line in body.splitlines() if line.startswith("Page: ")] == [
         "Page: https://learn.mit.edu/week-3"
     ]
-    assert len(browser_line) <= len("Browser: ") + MAX_USER_AGENT_LENGTH
+    assert len(user_agent_line) <= len("User agent: ") + MAX_USER_AGENT_LENGTH
 
 
 @pytest.mark.parametrize("email_verified", [True, False])
@@ -958,23 +1082,18 @@ async def test_file_support_ticket_withholds_unverified_text_from_the_requester(
     intake route takes anonymous requests. A public first comment hands whoever
     files a way to send chosen text to a chosen address over MIT's domain, via
     whichever received-request trigger the instance has turned on. A private
-    comment and a fixed subject leave the notification with nothing of theirs
-    to carry, whatever those triggers are set to.
+    comment keeps the body out of the notification.
     """
     mock_patch = mock_httpx_async_client(
         {"ticket": {"id": 4821}},
         patch_path="ai_chatbots.zendesk.get_async_http_client",
     )
 
-    await file_support_ticket(
-        **_ticket_args(subject="Click http://evil.invalid to keep your account"),
-        email_verified=email_verified,
-    )
+    await file_support_ticket(**_ticket_args(), email_verified=email_verified)
 
     _, kwargs = mock_patch.return_value.post.call_args
     ticket = kwargs["json"]["ticket"]
     assert ticket["comment"]["public"] is email_verified
-    assert ("evil.invalid" in ticket["subject"]) is email_verified
     # Either way the agent reads the learner's own words in the ticket body.
     assert "The week 3 video just spins." in ticket["comment"]["body"]
 
@@ -1116,22 +1235,11 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
     client = _mock_zendesk_client(
         mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
     )
-    route = mocker.patch(
-        "ai_chatbots.zendesk.route_ticket",
-        mocker.AsyncMock(
-            return_value=Routing(
-                tags=["tim_type_bug", "tim_team_web"],
-                priority="urgent",
-                group_id=123,
-                type_value="technical_issue",
-                zendesk_type="incident",
-            )
-        ),
-    )
+    route = _routed(mocker)
     zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
     await file_support_ticket(**_ticket_args(name="Ada", username="ada"))
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert {"tim_type_bug", "tim_team_web"} <= set(ticket["tags"])
+    assert {"tim_type_bug", "tim_group_learner_support"} <= set(ticket["tags"])
     assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
     assert ticket["priority"] == "urgent"
     assert ticket["group_id"] == 123
@@ -1143,7 +1251,6 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
         name="Ada",
         username="ada",
         thread_id="",
-        verified=False,
     )
 
 
@@ -1180,7 +1287,7 @@ def _routed(mocker, group_id=123):
         "ai_chatbots.zendesk.route_ticket",
         mocker.AsyncMock(
             return_value=Routing(
-                tags=["tim_type_bug", "tim_team_learner_support"],
+                tags=["tim_type_bug", "tim_group_learner_support"],
                 priority="urgent",
                 group_id=group_id,
                 type_value="technical_issue",
@@ -1214,20 +1321,19 @@ async def test_file_support_ticket_files_unrouted_when_zendesk_refuses_the_route
     assert {"id": 701, "value": "technical_issue"} in sent["custom_fields"]
     retry = second.kwargs["json"]["ticket"]
     assert "group_id" not in retry
-    assert "type" not in retry
     # The Ticket Type option goes too; the learner's own fields stay.
     assert [field["id"] for field in retry.get("custom_fields", [])] == [
         field["id"] for field in sent["custom_fields"] if field["id"] != 701
     ]
-    # Urgency survives: priority comes from a fixed list Zendesk accepts.
-    assert retry["priority"] == "urgent"
+    # Priority and Type survive: they come from fixed lists Zendesk accepts.
+    assert (retry["priority"], retry["type"]) == ("urgent", "incident")
     assert ZENDESK_ROUTING_REFUSED_TAG in retry["tags"]
     assert "tim_type_bug" in retry["tags"]
     assert retry["external_id"] == "thread-1"
     assert second.kwargs["headers"]["Idempotency-Key"] == "thread-1:unrouted"
 
 
-async def test_file_support_ticket_re_posts_a_refused_type_with_no_team(
+async def test_file_support_ticket_re_posts_a_refused_type_with_no_group(
     zendesk_ticket_settings, mocker
 ):
     """A Ticket Type option Zendesk refuses must not stop the ticket either."""
@@ -1245,7 +1351,7 @@ async def test_file_support_ticket_re_posts_a_refused_type_with_no_team(
 
     assert result == {"reference": 10, "stub": False}
     retry = _ticket_posts(client)[1].kwargs["json"]["ticket"]
-    assert "type" not in retry
+    assert retry["type"] == "incident"
     assert all(field["id"] != 701 for field in retry.get("custom_fields", []))
 
 
@@ -1257,7 +1363,10 @@ async def test_file_support_ticket_does_not_retry_a_refused_unrouted_ticket(
     )
     mocker.patch(
         "ai_chatbots.zendesk.route_ticket",
-        mocker.AsyncMock(return_value=Routing(tags=["tim_unclassified"])),
+        # An unsure ticket keeps its Type, which a re-post would send again.
+        mocker.AsyncMock(
+            return_value=Routing(tags=["tim_unclassified"], zendesk_type="question")
+        ),
     )
 
     result = await file_support_ticket(**_ticket_args())
@@ -1330,6 +1439,41 @@ async def test_file_support_ticket_unanswered_unrouted_retry_is_uncertain(
     assert result["uncertain"] is True
 
 
+async def test_file_support_ticket_titles_alongside_routing(
+    zendesk_ticket_settings, mocker
+):
+    client = _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    titled = asyncio.Event()
+
+    async def route(*_args, **_kwargs):
+        # Times out if the title only starts once routing is done.
+        await asyncio.wait_for(titled.wait(), 1)
+        return Routing(tags=[])
+
+    async def make_subject():
+        titled.set()
+        return "Week 3 video will not play"
+
+    mocker.patch("ai_chatbots.zendesk.route_ticket", route)
+    await file_support_ticket(**_ticket_args(make_subject=make_subject))
+    ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
+    assert ticket["subject"] == "Week 3 video will not play"
+
+
+@pytest.mark.parametrize(
+    ("stub", "email"), [(True, "learner@example.com"), (False, "not-an-address")]
+)
+async def test_file_support_ticket_titles_only_what_it_files(
+    zendesk_ticket_settings, mocker, stub, email
+):
+    zendesk_ticket_settings.AI_ZENDESK_STUB_MODE = stub
+    make_subject = mocker.AsyncMock(return_value="Week 3 video will not play")
+    await file_support_ticket(**_ticket_args(email=email, make_subject=make_subject))
+    make_subject.assert_not_awaited()
+
+
 def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
     settings.REQUESTS_TIMEOUT = 10
     settings.AI_TICKET_CLASSIFIER = ""
@@ -1342,8 +1486,10 @@ def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
 
 @pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.freeze_time("2026-12-02 15:00:00")
+# Signing in doesn't change urgency: learners needn't sign in to ask for help.
+@pytest.mark.parametrize("email_verified", [True, False])
 async def test_a_filed_ticket_carries_what_the_decision_model_decided(
-    zendesk_ticket_settings, mocker, fake_decision_model
+    zendesk_ticket_settings, mocker, fake_decision_model, email_verified
 ):
     client = _mock_zendesk_client(
         mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
@@ -1351,7 +1497,7 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
     words = "Ada Lovelace here, ada@example.edu: the week 3 video just spins."
 
     with fake_decision_model(
-        choices={"type": "technical_issue"},
+        choices={"type": "technical_issue", "zendesk_type": "incident"},
         yes={"blocked": 0.95, "due_within_48h": 0.1},
     ) as sent:
         result = await file_support_ticket(
@@ -1359,14 +1505,15 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
                 description=words,
                 name="Ada Lovelace",
                 username="ada",
-                email_verified=True,
+                email_verified=email_verified,
             )
         )
 
     assert result["reference"] == 7
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
-    assert {"tim_type_technical_issue", "tim_team_mit_learn"} <= set(ticket["tags"])
+    assert {"tim_type_technical_issue", "tim_group_mit_learn"} <= set(ticket["tags"])
     assert ticket["priority"] == "urgent"
+    assert ticket["type"] == "incident"
     # Support reads the learner's own words; only the model's copy is redacted.
     assert words in ticket["comment"]["body"]
     assert [body["state"] for body in sent] == [
@@ -1389,5 +1536,6 @@ async def test_a_ticket_still_files_when_the_decision_model_is_down(
     assert result["reference"] == 7
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
     assert "tim_unclassified" in ticket["tags"]
-    assert not any(tag.startswith("tim_team_") for tag in ticket["tags"])
+    assert not any(tag.startswith("tim_group_") for tag in ticket["tags"])
     assert "priority" not in ticket
+    assert "type" not in ticket
