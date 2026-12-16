@@ -116,8 +116,10 @@ from ai_chatbots.prompts import (
     SYSTEM_PROMPT_MAPPING,
 )
 from ai_chatbots.proxies import LiteLLMProxy
+from ai_chatbots.serializers import ChatMessageSerializer
 from ai_chatbots.tools import SearchToolSchema
 from ai_chatbots.utils import get_django_cache
+from ai_chatbots.views import ChatMessageViewSet
 from ai_chatbots.zendesk import (
     HTTPX_TIMEOUT_PHASES,
     TICKET_BAD_EMAIL,
@@ -4941,6 +4943,84 @@ async def test_support_bot_cancel_flag_wins_over_confirm(mocker, mock_checkpoint
 
 
 @pytest.mark.asyncio
+async def test_support_bot_keeps_a_cancel_press_out_of_the_chat_history(
+    mocker, mock_checkpointer
+):
+    """A Cancel press carries the button's label, like Send, not the learner's words."""
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(SUPPORT_PROBLEM)],
+        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
+    )
+
+    async for _ in chatbot.get_completion(
+        "Cancel",
+        extra_state={**_support_state("signedin@mit.edu"), "cancel": [True]},
+    ):
+        pass
+
+    view = ChatMessageViewSet(kwargs={"thread_id": chatbot.thread_id})
+    history = await database_sync_to_async(
+        lambda: ChatMessageSerializer(view.get_queryset(), many=True).data
+    )()
+    assert [m["role"] for m in history] == ["human", "agent"]
+    assert history[0]["content"] == SUPPORT_PROBLEM
+    assert SUPPORT_TICKET_CANCELLED in history[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_support_bot_files_the_next_request_after_a_cancel_cut_off_mid_write(
+    mocker, mock_checkpointer
+):
+    """
+    A cancel turn that saved the learner's message but not the reply must not
+    move the next request's start past words the learner types afterwards.
+    """
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(SUPPORT_PROBLEM)],
+        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
+    )
+    write = chatbot.agent.aupdate_state
+    calls = 0
+
+    async def fail_the_reply_write(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError
+        return await write(*args, **kwargs)
+
+    mocker.patch.object(chatbot.agent, "aupdate_state", fail_the_reply_write)
+    with pytest.raises(RuntimeError):
+        async for _ in chatbot.get_completion(
+            "Cancel",
+            extra_state={**_support_state("signedin@mit.edu"), "cancel": [True]},
+        ):
+            pass
+
+    async for _ in chatbot.get_completion(
+        "my certificate is missing", extra_state=_support_state("signedin@mit.edu")
+    ):
+        pass
+    async for _ in chatbot.get_completion(
+        "Send request",
+        extra_state={**_support_state("signedin@mit.edu"), "confirm": [True]},
+    ):
+        pass
+
+    mock_file.assert_called_once()
+    assert "my certificate is missing" in mock_file.call_args.kwargs["description"]
+    assert SUPPORT_PROBLEM not in mock_file.call_args.kwargs["description"]
+
+
+@pytest.mark.asyncio
 async def test_support_bot_keeps_the_send_buttons_words_out_of_a_retried_ticket(
     mocker, mock_checkpointer
 ):
@@ -5548,6 +5628,40 @@ async def test_support_bot_keeps_confirm_out_of_the_thread_state(
 
     state = await chatbot.agent.aget_state(chatbot.config)
     assert "confirm" not in state.values
+
+
+@pytest.mark.asyncio
+async def test_support_bot_turns_reach_the_chat_history(mocker, mock_checkpointer):
+    """
+    Support turns are written with aupdate_state, not by the agent node. The
+    learner's words and the reply with the ticket number must still be in what
+    the chat history API returns, and the blanked Send press must not.
+    """
+    mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(SUPPORT_PROBLEM)],
+        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
+    )
+
+    async for _ in chatbot.get_completion(
+        "looks right to me",
+        extra_state={**_support_state("signedin@mit.edu"), "confirm": [True]},
+    ):
+        pass
+
+    view = ChatMessageViewSet(kwargs={"thread_id": chatbot.thread_id})
+    history = await database_sync_to_async(
+        lambda: ChatMessageSerializer(view.get_queryset(), many=True).data
+    )()
+
+    assert [m["role"] for m in history] == ["human", "agent"]
+    assert history[0]["content"] == SUPPORT_PROBLEM
+    assert "4821" in history[1]["content"]
 
 
 def test_max_filing_seconds_covers_every_phase_of_every_request(settings):
