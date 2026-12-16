@@ -5969,6 +5969,34 @@ async def test_a_filler_opener_does_not_start_a_request(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("greeting", ["hi", "hello", "hey", "Hi!", "hello there"])
+async def test_a_greeting_opener_gets_the_filler_reply(
+    mocker, mock_checkpointer, greeting
+):
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+
+    reply = await _say(chatbot, greeting)
+
+    assert reply.startswith(chatbots_module.SUPPORT_FILLER_OPENER)
+    assert _metadata_of(reply)["awaiting_send"] is False
+
+
+@pytest.mark.asyncio
+async def test_hi_then_hello_then_a_problem_reviews_only_the_problem(
+    mocker, mock_checkpointer
+):
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+
+    await _say(chatbot, "hi")
+    second = await _say(chatbot, "hello")
+    review = await _say(chatbot, SUPPORT_PROBLEM)
+
+    assert second.startswith(SUPPORT_ASK_PROBLEM)
+    assert review.startswith(f"> {SUPPORT_TICKET_REVIEW_HEADER}")
+    assert f"**Your message:** {SUPPORT_PROBLEM}\n" in review.replace("> ", "")
+
+
+@pytest.mark.asyncio
 async def test_after_a_filler_opener_the_first_email_ask_is_not_again(
     mocker, mock_checkpointer
 ):
