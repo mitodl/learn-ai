@@ -5,9 +5,11 @@ files deterministically from get_completion rather than waiting for the model to
 emit a tool call, so this returns a dict rather than tools.py's JSON string.
 """
 
+import asyncio
 import logging
 import math
 import re
+from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from uuid import uuid4
 
@@ -26,7 +28,6 @@ from ai_chatbots.constants import (
     ZENDESK_TICKET_PATH,
     ZENDESK_UNVERIFIED_REQUESTER_NOTE,
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
-    ZENDESK_UNVERIFIED_SUBJECT,
 )
 from ai_chatbots.ticket_routing import Routing, route_ticket
 from ai_chatbots.utils import get_async_http_client, get_django_cache
@@ -413,7 +414,7 @@ def _device_tag(user_agent: str) -> str:
 
 async def file_support_ticket(  # noqa: PLR0913
     *,
-    subject: str,
+    make_subject: Callable[[], Awaitable[str]],
     description: str,
     email: str,
     page_url: str = "",
@@ -425,6 +426,9 @@ async def file_support_ticket(  # noqa: PLR0913
 ) -> dict:
     """
     Create a Zendesk ticket.
+
+    make_subject supplies the subject alongside routing, only for a ticket that
+    is posted. It must not raise.
 
     Returns {"reference": ...} on success. On failure, {"error": ...,
     "uncertain": ..., "reason": ...}, where uncertain means Zendesk may have
@@ -463,11 +467,14 @@ async def file_support_ticket(  # noqa: PLR0913
     if device_tag:
         tags.append(device_tag)
 
-    routing = await route_ticket(
-        description,
-        name=name,
-        username=username,
-        thread_id=thread_id,
+    routing, subject = await asyncio.gather(
+        route_ticket(
+            description,
+            name=name,
+            username=username,
+            thread_id=thread_id,
+        ),
+        make_subject(),
     )
     tags.extend(routing.tags)
     custom_fields = _custom_fields(page_url, name, username, routing)
@@ -475,10 +482,9 @@ async def file_support_ticket(  # noqa: PLR0913
     try:
         client = get_async_http_client()
         ticket_data = {
-            # Neither the subject nor the body is the requester's to put in a
-            # notification email until something has proved the address is
-            # theirs. Agents still read both on the ticket.
-            "subject": subject if email_verified else ZENDESK_UNVERIFIED_SUBJECT,
+            # The body is private for unverified requesters, but the subject goes
+            # to everyone, so make_subject keeps their own words out of it.
+            "subject": subject,
             "comment": {"body": body, "public": email_verified},
             "requester": {"email": email.strip(), "name": name or email.strip()},
             "tags": tags,
