@@ -346,6 +346,61 @@ export interface SearchSummaryAgentV0Request {
   thread_id?: string
 }
 /**
+ * Only the filled-in strings, so the widget keeps its default for the rest.
+ * @export
+ * @interface SupportWidgetText
+ */
+export interface SupportWidgetText {
+  /**
+   * Blank shows \"Contact us\".
+   * @type {string}
+   * @memberof SupportWidgetText
+   */
+  launcher_label?: string
+  /**
+   * Blank shows \"Contact the support team\".
+   * @type {string}
+   * @memberof SupportWidgetText
+   */
+  escalate_label?: string
+  /**
+   * Blank shows \"Send request\". The bot\'s replies use this name too.
+   * @type {string}
+   * @memberof SupportWidgetText
+   */
+  send_label?: string
+  /**
+   * Blank shows \"Cancel\". The bot\'s replies use this name too.
+   * @type {string}
+   * @memberof SupportWidgetText
+   */
+  cancel_label?: string
+  /**
+   * Blank shows \"Describe what you need\".
+   * @type {string}
+   * @memberof SupportWidgetText
+   */
+  placeholder?: string
+  /**
+   * Blank shows \"AI ASSISTANT\".
+   * @type {string}
+   * @memberof SupportWidgetText
+   */
+  badge?: string
+  /**
+   * Markdown, no images. Blank shows the built-in greeting.
+   * @type {string}
+   * @memberof SupportWidgetText
+   */
+  greeting?: string
+  /**
+   * Hides the \"Contact the support team\" button. Learners can still ask for a person by typing it.
+   * @type {boolean}
+   * @memberof SupportWidgetText
+   */
+  hide_escalate_button?: boolean
+}
+/**
  *
  * @export
  * @interface SyllabusAgentV0Request
@@ -2552,6 +2607,140 @@ export class PromptsApi extends BaseAPI {
   ) {
     return PromptsApiFp(this.configuration)
       .promptsRetrieve(requestParameters.prompt_name, options)
+      .then((request) => request(this.axios, this.basePath))
+  }
+}
+
+/**
+ * SupportWidgetTextApi - axios parameter creator
+ * @export
+ */
+export const SupportWidgetTextApiAxiosParamCreator = function (
+  configuration?: Configuration,
+) {
+  return {
+    /**
+     * The Contact us widget\'s text as edited in the admin.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    supportWidgetTextRetrieve: async (
+      options: RawAxiosRequestConfig = {},
+    ): Promise<RequestArgs> => {
+      const localVarPath = `/api/v0/support_widget_text/`
+      // use dummy base URL string because the URL constructor only accepts absolute URLs.
+      const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL)
+      let baseOptions
+      if (configuration) {
+        baseOptions = configuration.baseOptions
+      }
+
+      const localVarRequestOptions = {
+        method: "GET",
+        ...baseOptions,
+        ...options,
+      }
+      const localVarHeaderParameter = {} as any
+      const localVarQueryParameter = {} as any
+
+      setSearchParams(localVarUrlObj, localVarQueryParameter)
+      let headersFromBaseOptions =
+        baseOptions && baseOptions.headers ? baseOptions.headers : {}
+      localVarRequestOptions.headers = {
+        ...localVarHeaderParameter,
+        ...headersFromBaseOptions,
+        ...options.headers,
+      }
+
+      return {
+        url: toPathString(localVarUrlObj),
+        options: localVarRequestOptions,
+      }
+    },
+  }
+}
+
+/**
+ * SupportWidgetTextApi - functional programming interface
+ * @export
+ */
+export const SupportWidgetTextApiFp = function (configuration?: Configuration) {
+  const localVarAxiosParamCreator =
+    SupportWidgetTextApiAxiosParamCreator(configuration)
+  return {
+    /**
+     * The Contact us widget\'s text as edited in the admin.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    async supportWidgetTextRetrieve(
+      options?: RawAxiosRequestConfig,
+    ): Promise<
+      (
+        axios?: AxiosInstance,
+        basePath?: string,
+      ) => AxiosPromise<SupportWidgetText>
+    > {
+      const localVarAxiosArgs =
+        await localVarAxiosParamCreator.supportWidgetTextRetrieve(options)
+      const index = configuration?.serverIndex ?? 0
+      const operationBasePath =
+        operationServerMap["SupportWidgetTextApi.supportWidgetTextRetrieve"]?.[
+          index
+        ]?.url
+      return (axios, basePath) =>
+        createRequestFunction(
+          localVarAxiosArgs,
+          globalAxios,
+          BASE_PATH,
+          configuration,
+        )(axios, operationBasePath || basePath)
+    },
+  }
+}
+
+/**
+ * SupportWidgetTextApi - factory interface
+ * @export
+ */
+export const SupportWidgetTextApiFactory = function (
+  configuration?: Configuration,
+  basePath?: string,
+  axios?: AxiosInstance,
+) {
+  const localVarFp = SupportWidgetTextApiFp(configuration)
+  return {
+    /**
+     * The Contact us widget\'s text as edited in the admin.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    supportWidgetTextRetrieve(
+      options?: RawAxiosRequestConfig,
+    ): AxiosPromise<SupportWidgetText> {
+      return localVarFp
+        .supportWidgetTextRetrieve(options)
+        .then((request) => request(axios, basePath))
+    },
+  }
+}
+
+/**
+ * SupportWidgetTextApi - object-oriented interface
+ * @export
+ * @class SupportWidgetTextApi
+ * @extends {BaseAPI}
+ */
+export class SupportWidgetTextApi extends BaseAPI {
+  /**
+   * The Contact us widget\'s text as edited in the admin.
+   * @param {*} [options] Override http request option.
+   * @throws {RequiredError}
+   * @memberof SupportWidgetTextApi
+   */
+  public supportWidgetTextRetrieve(options?: RawAxiosRequestConfig) {
+    return SupportWidgetTextApiFp(this.configuration)
+      .supportWidgetTextRetrieve(options)
       .then((request) => request(this.axios, this.basePath))
   }
 }

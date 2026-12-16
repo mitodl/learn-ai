@@ -322,6 +322,7 @@ class SupportWidgetTextSerializer(serializers.ModelSerializer):
             "placeholder",
             "badge",
             "greeting",
+            "hide_escalate_button",
         ]
 
     def to_representation(self, instance):

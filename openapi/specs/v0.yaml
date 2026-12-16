@@ -601,6 +601,10 @@ components:
           type: string
           description: Markdown, no images. Blank shows the built-in greeting.
           maxLength: 1000
+        hide_escalate_button:
+          type: boolean
+          description: Hides the "Contact the support team" button. Learners can still
+            ask for a person by typing it.
     SystemPrompt:
       type: object
       description: Serializer for system prompts
