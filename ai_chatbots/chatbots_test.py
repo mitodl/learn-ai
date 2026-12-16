@@ -61,7 +61,6 @@ from ai_chatbots.chatbots import (
     SUPPORT_ASK_PROBLEM,
     SUPPORT_FILING_LOCK_PREFIX,
     SUPPORT_NOTHING_TO_SEND,
-    SUPPORT_REVIEW_DIVIDER,
     SUPPORT_TICKET_BAD_EMAIL,
     SUPPORT_TICKET_CANCELLED,
     SUPPORT_TICKET_FAILED,
@@ -3350,11 +3349,7 @@ async def test_only_send_files_from_the_review(
     reply = await _say(chatbot, message)
 
     mock_file.assert_not_called()
-    description = (
-        f"{SUPPORT_PROBLEM}{SUPPORT_REVIEW_DIVIDER}{message}"
-        if added
-        else SUPPORT_PROBLEM
-    )
+    description = f"{SUPPORT_PROBLEM}\n\n{message}" if added else SUPPORT_PROBLEM
     assert reply.startswith(_support_review(description))
     assert (await _state_of(chatbot))["awaiting_send"][-1] is True
 
@@ -4600,7 +4595,7 @@ async def test_support_bot_shows_an_edit_back_before_filing(mocker, mock_checkpo
     )
 
     mock_file.assert_not_called()
-    assert f"> {SUPPORT_PROBLEM}\n>\n> ---\n>\n> It happens on my phone too." in reply
+    assert f"> {SUPPORT_PROBLEM}\n>\n> It happens on my phone too." in reply
 
     async for _ in chatbot.get_completion(
         "send", extra_state=_support_state("signedin@mit.edu")

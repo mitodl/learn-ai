@@ -1226,8 +1226,6 @@ class SupportAnsweringState(SummaryState):
 
 
 SUPPORT_TICKET_REVIEW_HEADER = "I'll send this to our support team:"
-# Between the learner's messages on the card only; the ticket keeps blank lines.
-SUPPORT_REVIEW_DIVIDER = "\n\n---\n\n"
 # The card and the "not sure" reply as the bot sent them before learn-ai#258.
 # Threads open at deploy still hold them.
 OLD_SUPPORT_REVIEW_OPENING = "> Here's what I'll send:"
@@ -1673,9 +1671,7 @@ class ReplyAfterAnAnswer(BaseModel):
     ) = Field(description="What does the reply do?")
 
 
-def _support_description(
-    prior_messages: list, message: str, *, since: int = 0, joiner: str = "\n\n"
-) -> str:
+def _support_description(prior_messages: list, message: str, *, since: int = 0) -> str:
     """
     Join everything the learner typed about the problem. An address they gave is
     the reply-to, a bare "send" is an answer to us, and a bare "thanks" is them
@@ -1708,7 +1704,7 @@ def _support_description(
         )
     ]
     typed.append(message)
-    return joiner.join(
+    return "\n\n".join(
         text
         for position, text in enumerate(typed)
         if text
@@ -2267,7 +2263,6 @@ class SupportBot(TruncatingChatbot):
             prior_messages,
             message,
             since=_cancelled_after(prior_state),
-            joiner=SUPPORT_REVIEW_DIVIDER,
         )
         # Nothing to review yet. A cancel or close-out ends it; anything else asks.
         # The opening message is reviewed straight away: filing still waits on a
@@ -2323,9 +2318,7 @@ class SupportBot(TruncatingChatbot):
             or (button is None and same_label(message, self.button_labels["send"]))
         ):
             return _support_review(
-                _support_description(
-                    prior_messages, message, since=since, joiner=SUPPORT_REVIEW_DIVIDER
-                ),
+                _support_description(prior_messages, message, since=since),
             ), {"user_email": [email], "awaiting_send": [True]}
 
         reply, filing_updates = await self._file_the_ticket(
