@@ -2711,7 +2711,7 @@ async def test_try_to_answer_leaves_withdrawn_messages_out_of_the_attempt(
 @pytest.mark.parametrize(
     "review",
     [
-        _support_review("I can't log in", labels=DEFAULT_BUTTON_LABELS),
+        _support_review("I can't log in"),
         # The card before learn-ai#258, still in threads open at deploy. It
         # quotes the reply-to, which must not reach the model or its trace.
         "> Here's what I'll send:\n>\n> **Your message:** I can't log in\n>\n"
@@ -3355,7 +3355,7 @@ async def test_only_send_files_from_the_review(
         if added
         else SUPPORT_PROBLEM
     )
-    assert reply.startswith(_support_review(description, labels=DEFAULT_BUTTON_LABELS))
+    assert reply.startswith(_support_review(description))
     assert (await _state_of(chatbot))["awaiting_send"][-1] is True
 
 
@@ -6042,58 +6042,33 @@ def admin_renamed_buttons(transactional_db, support_widget_text):
     support_widget_text.save()
 
 
-@pytest.mark.parametrize(
-    ("prior", "state", "message", "zendesk", "expected"),
-    [
-        pytest.param(
-            [],
-            {"user_email": ["signedin@mit.edu"]},
-            SUPPORT_PROBLEM,
-            {"reference": 4821},
-            "Add more details below if you like, or press Submit it.",
-            id="review",
-        ),
-        pytest.param(
-            [HumanMessage(SUPPORT_PROBLEM)],
-            PENDING_SEND,
-            "send",
-            {"error": "Could not file the support request."},
-            "Press Submit it to try again",
-            id="failed",
-        ),
-    ],
-)
 @pytest.mark.asyncio
-async def test_support_bot_names_the_buttons_the_widget_sent(  # noqa: PLR0913
-    mocker,
-    mock_checkpointer,
-    admin_renamed_buttons,
-    prior,
-    state,
-    message,
-    zendesk,
-    expected,
+async def test_support_bot_names_the_buttons_the_widget_sent(
+    mocker, mock_checkpointer, admin_renamed_buttons
 ):
     """
     A reply that names a button uses the label the widget sent with the turn,
     not the admin's, which a tab loaded before an edit may not be showing.
     """
     mocker.patch(
-        "ai_chatbots.chatbots.file_support_ticket", AsyncMock(return_value=zendesk)
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"error": "Could not file the support request."}),
     )
-    chatbot = await _support_bot(mocker, mock_checkpointer, prior, state=state)
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
+    )
 
     reply = "".join(
         [
             chunk
             async for chunk in chatbot.get_completion(
-                message,
+                "send",
                 extra_state={**_support_state("signedin@mit.edu"), **WIDGET_LABELS},
             )
         ]
     )
 
-    assert expected in reply
+    assert "Press Submit it to try again" in reply
     assert "Send request" not in reply
     assert "File it" not in reply
 
@@ -6117,21 +6092,24 @@ async def test_support_bot_names_the_default_buttons_without_usable_labels(
     A widget from before the labels were sent shows the defaults, so the bot
     names those even when the admin renamed the buttons.
     """
+    mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"error": "Could not file the support request."}),
+    )
     chatbot = await _support_bot(
-        mocker, mock_checkpointer, [], state={"user_email": ["signedin@mit.edu"]}
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
     )
 
     reply = "".join(
         [
             chunk
             async for chunk in chatbot.get_completion(
-                SUPPORT_PROBLEM,
-                extra_state={**_support_state("signedin@mit.edu"), **labels},
+                "send", extra_state={**_support_state("signedin@mit.edu"), **labels}
             )
         ]
     )
 
-    assert "or press Send request." in reply
+    assert "Press Send request to try again" in reply
 
 
 @pytest.mark.asyncio
@@ -6267,18 +6245,18 @@ def test_the_review_boxes_only_the_message():
     blockquote as a box holding only the learner's words, with no label. The
     footer sits under it.
     """
-    review = _support_review("line one\n\nline two", labels=DEFAULT_BUTTON_LABELS)
+    review = _support_review("line one\n\nline two")
 
     assert review.split("\n\n") == [
         SUPPORT_TICKET_REVIEW_HEADER,
         "> line one\n>\n> line two",
-        SUPPORT_TICKET_REVIEW_FOOTER.format(**DEFAULT_BUTTON_LABELS),
+        SUPPORT_TICKET_REVIEW_FOOTER,
     ]
 
 
 def test_the_review_footer_asks_no_yes_or_no_question():
     """A typed "no" cancels and a "yes" doesn't file, so the footer asks neither."""
-    assert "?" not in SUPPORT_TICKET_REVIEW_FOOTER.format(**DEFAULT_BUTTON_LABELS)
+    assert "?" not in SUPPORT_TICKET_REVIEW_FOOTER
 
 
 def test_the_maybe_filed_reply_does_not_promise_no_duplicate():

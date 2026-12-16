@@ -1241,7 +1241,10 @@ DEFAULT_BUTTON_LABELS = {
     "cancel": SUPPORT_WIDGET_CANCEL_DEFAULT,
 }
 # Not a question: a typed "no" cancels.
-SUPPORT_TICKET_REVIEW_FOOTER = "Add more details below if you like, or press {send}."
+SUPPORT_TICKET_REVIEW_FOOTER = (
+    "The more details you provide, the better our support team can help. Add "
+    "details below or send your request as is."
+)
 SUPPORT_TICKET_FILED = (
     "Your request has been submitted. Your reference number is {reference}. The "
     "support team will reply to {email}, usually within 2 business days."
@@ -1777,7 +1780,7 @@ def _support_email(prior_state: dict, extra_state: dict, message: str) -> str:
     )
 
 
-def _support_review(description: str, *, labels: dict[str, str]) -> str:
+def _support_review(description: str) -> str:
     """
     Show the learner the ticket before it exists, in their own words.
 
@@ -1785,8 +1788,9 @@ def _support_review(description: str, *, labels: dict[str, str]) -> str:
     """
     # A blockquote, which the widget draws as a box around the request.
     boxed = "\n".join(f"> {line}" if line else ">" for line in description.splitlines())
-    footer = SUPPORT_TICKET_REVIEW_FOOTER.format(**labels)
-    return f"{SUPPORT_TICKET_REVIEW_HEADER}\n\n{boxed}\n\n{footer}"
+    return (
+        f"{SUPPORT_TICKET_REVIEW_HEADER}\n\n{boxed}\n\n{SUPPORT_TICKET_REVIEW_FOOTER}"
+    )
 
 
 def _is_the_review(message: BaseMessage) -> bool:
@@ -2280,7 +2284,6 @@ class SupportBot(TruncatingChatbot):
             return SUPPORT_ASK_PROBLEM, {"user_email": [email]}
         return _support_review(
             description,
-            labels=self.button_labels,
             # An address parsed out of this turn reaches state no other way,
             # and the turn that files has to still know it.
         ), {"user_email": [email], "awaiting_send": [True]}
@@ -2323,7 +2326,6 @@ class SupportBot(TruncatingChatbot):
                 _support_description(
                     prior_messages, message, since=since, joiner=SUPPORT_REVIEW_DIVIDER
                 ),
-                labels=self.button_labels,
             ), {"user_email": [email], "awaiting_send": [True]}
 
         reply, filing_updates = await self._file_the_ticket(
