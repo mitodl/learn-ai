@@ -3624,24 +3624,33 @@ async def test_support_bot_keeps_an_opening_message_that_quotes_an_address(
 
     assert mock_file.call_args.kwargs["description"] == opening
     assert mock_file.call_args.kwargs["email_verified"] is False
-    assert await mock_file.call_args.kwargs["make_subject"]() == "I cannot log in as"
+    assert (
+        await mock_file.call_args.kwargs["make_subject"]() == ZENDESK_FALLBACK_SUBJECT
+    )
 
 
-async def _subject_filed(mocker, mock_checkpointer, ask, opening=SUPPORT_PROBLEM):
+async def _subject_filed(
+    mocker, mock_checkpointer, ask, opening=SUPPORT_PROBLEM, *, verified=True
+):
     """File through the bot with the title model stubbed; return the subject."""
     mock_file = mocker.patch(
         "ai_chatbots.chatbots.file_support_ticket",
         AsyncMock(return_value={"reference": 4821}),
     )
     mocker.patch.object(TicketTitleBot, "ask", ask)
+    email = "learner@example.com"
+    state = {"user_email": [email], "verified_email": [email] if verified else []}
     chatbot = await _support_bot(
         mocker,
         mock_checkpointer,
         [HumanMessage(opening), AIMessage("Here's what I'll send...")],
-        state={"user_email": ["learner@example.com"], "awaiting_send": [True]},
+        state={**state, "awaiting_send": [True]},
     )
-    async for _ in chatbot.get_completion("send", extra_state=_support_state()):
+    async for _ in chatbot.get_completion(
+        "send", extra_state={**_support_state(), **state}
+    ):
         pass
+    assert mock_file.call_args.kwargs["email_verified"] is verified
     # file_support_ticket runs this alongside routing; the mock doesn't.
     return await mock_file.call_args.kwargs["make_subject"]()
 
@@ -3718,6 +3727,34 @@ async def test_a_failed_or_slow_title_files_the_learners_words(  # noqa: PLR0913
     assert re.search(r"Ticket title thread=\S+ source=fallback ms=\d+", caplog.text)
     assert "spins" not in caplog.text
     assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("titles", "ask", "subject"),
+    [
+        (
+            True,
+            AsyncMock(return_value=TicketTitle(title="Video will not play")),
+            "Video will not play",
+        ),
+        (True, AsyncMock(side_effect=RuntimeError), ZENDESK_FALLBACK_SUBJECT),
+        (
+            True,
+            AsyncMock(return_value=TicketTitle(title="yes")),
+            ZENDESK_FALLBACK_SUBJECT,
+        ),
+        (False, AsyncMock(), ZENDESK_FALLBACK_SUBJECT),
+    ],
+)
+async def test_an_unverified_ticket_never_falls_back_to_the_learners_words(  # noqa: PLR0913
+    mocker, mock_checkpointer, settings, titles, ask, subject
+):
+    """Zendesk emails the subject to an address nobody has proved."""
+    settings.AI_SUPPORT_TICKET_TITLES = titles
+    settings.AI_SUPPORT_TICKET_TITLE_TIMEOUT = 3.0
+    filed = await _subject_filed(mocker, mock_checkpointer, ask, verified=False)
+    assert filed == subject
 
 
 def test_the_filing_lock_covers_the_title_call(settings):

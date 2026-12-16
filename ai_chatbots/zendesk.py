@@ -393,8 +393,8 @@ async def file_support_ticket(  # noqa: PLR0913
     try:
         client = get_async_http_client()
         ticket_data = {
-            # The body is private for unverified requesters; the subject goes to
-            # everyone.
+            # The body is private for unverified requesters, but the subject goes
+            # to everyone, so make_subject keeps their own words out of it.
             "subject": subject,
             "comment": {"body": body, "public": email_verified},
             "requester": {"email": email.strip(), "name": name or email.strip()},

@@ -2240,8 +2240,16 @@ class SupportBot(TruncatingChatbot):
         yield f"\n\n<!-- {metadata} -->\n\n"
 
     async def _ticket_title(self, ticket: dict) -> str:
-        """Return the model's title, or the learner's words if off or failed."""
-        fallback = _ticket_subject(ticket["description"])
+        """
+        Return the model's title. If it's off or failed, the learner's words,
+        or the fixed subject for an unverified address: Zendesk emails the
+        subject there, and nobody has proved who owns it.
+        """
+        fallback = (
+            _ticket_subject(ticket["description"])
+            if ticket["email_verified"]
+            else ZENDESK_FALLBACK_SUBJECT
+        )
         if not settings.AI_SUPPORT_TICKET_TITLES:
             return fallback
         prompt = redact(
