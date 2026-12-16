@@ -3037,7 +3037,7 @@ wheels = [
 
 [[package]]
 name = "mitol-django-apigateway"
-version = "2026.12.10"
+version = "2026.12.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "channels" },
@@ -3045,9 +3045,9 @@ dependencies = [
     { name = "django-stubs" },
     { name = "mitol-django-common" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/67/20/0722ffde06b73ad06442c00a897fa73350e930ad9a0c9587e7082df75592/mitol_django_apigateway-2026.12.10.tar.gz", hash = "sha256:9a2d36870885f751bd7901205b78220a7f3a71b99ffb04b42b2c365ce24047bb", size = 23382, upload-time = "2026-12-10T18:23:35.543Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/af/6c/769341835676cc1e8184efdfaa774d12f5366869d542fb122c167192cfe6/mitol_django_apigateway-2026.12.16.tar.gz", hash = "sha256:fea03962e03c8865c4f277a71aa4d44bc2cfa63c3f148425d34dcf634a6e47b2", size = 29732, upload-time = "2026-12-16T19:15:49.744Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8b/0f/91c37ffb81561b40138507053c37e8d2ccd5c554dd07f5942d5642e3e179/mitol_django_apigateway-2026.12.10-py3-none-any.whl", hash = "sha256:3b41d3fe66d7c57dd3b1e3b41ecd9d4aa81deef0ba77173518379800e6b04350", size = 36078, upload-time = "2026-12-10T18:23:34.596Z" },
+    { url = "https://files.pythonhosted.org/packages/32/20/be16f5cccc0948e6206056b44bb0f053eb4e4859657ae3bc434cef8b2758/mitol_django_apigateway-2026.12.16-py3-none-any.whl", hash = "sha256:7b5f04bbe3eb950829c483527926ba97885fdc384f1e2ac0cf04d3da80467833", size = 43996, upload-time = "2026-12-16T19:15:48.593Z" },
 ]
 
 [[package]]
