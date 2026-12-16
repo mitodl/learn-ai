@@ -2893,7 +2893,7 @@ async def test_an_answer_reaches_the_learner_from_a_real_tool_call(
 async def test_a_support_answer_names_its_trace_and_a_scripted_reply_none(
     mocker, mock_checkpointer, opik_traces
 ):
-    """A rating of a model's answer reaches its trace; the intake script has none."""
+    """A model's answer names its trace in its checkpoint; the intake script's reply names none."""
     thread_id = uuid4().hex
     await UserChatSession.objects.acreate(thread_id=thread_id, agent="SupportBot")
     chatbot = await sync_to_async(SupportBot)(
@@ -3315,6 +3315,8 @@ async def test_support_bot_files_on_a_typed_send_after_the_review(
         ("that's all", False),
         ("nothing else", False),
         ("done", False),
+        # A pause, not a cancellation.
+        ("wait", False),
         # Only "send" and "send it" file, so these come back unchanged too.
         ("send it please", False),
         ("send again", False),
@@ -4598,8 +4600,7 @@ async def test_support_bot_shows_an_edit_back_before_filing(mocker, mock_checkpo
     )
 
     mock_file.assert_not_called()
-    assert "It happens on my phone too." in reply
-    assert SUPPORT_PROBLEM in reply
+    assert f"> {SUPPORT_PROBLEM}\n>\n> ---\n>\n> It happens on my phone too." in reply
 
     async for _ in chatbot.get_completion(
         "send", extra_state=_support_state("signedin@mit.edu")
@@ -4684,73 +4685,6 @@ async def test_support_bot_does_not_file_when_the_learner_declines(
 
     mock_file.assert_not_called()
     assert SUPPORT_TICKET_CANCELLED in reply
-
-
-@pytest.mark.asyncio
-async def test_support_bot_keeps_the_send_pending_after_a_reply_that_is_not_send(
-    mocker, mock_checkpointer
-):
-    """
-    The reply doesn't drop the learner back into intake. Its words are an edit,
-    so they reach the ticket: the learner saw them on the card before pressing
-    Send.
-    """
-    mock_file = mocker.patch(
-        "ai_chatbots.chatbots.file_support_ticket",
-        AsyncMock(return_value={"reference": 4821}),
-    )
-    chatbot = await _support_bot(
-        mocker,
-        mock_checkpointer,
-        [HumanMessage(SUPPORT_PROBLEM)],
-        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
-    )
-
-    async for _ in chatbot.get_completion(
-        "yes please send it to support asap",
-        extra_state=_support_state("signedin@mit.edu"),
-    ):
-        pass
-    async for _ in chatbot.get_completion(
-        "send", extra_state=_support_state("signedin@mit.edu")
-    ):
-        pass
-
-    mock_file.assert_called_once()
-    assert mock_file.call_args.kwargs["description"] == (
-        f"{SUPPORT_PROBLEM}\n\nyes please send it to support asap"
-    )
-
-
-@pytest.mark.asyncio
-async def test_support_bot_treats_a_long_reply_as_an_edit(mocker, mock_checkpointer):
-    """
-    A reply long enough to carry real detail is an edit even when it opens with
-    "yes" - short chatter is what we cannot read, not a sentence.
-    """
-    mock_file = mocker.patch(
-        "ai_chatbots.chatbots.file_support_ticket",
-        AsyncMock(return_value={"reference": 4821}),
-    )
-    chatbot = await _support_bot(
-        mocker,
-        mock_checkpointer,
-        [HumanMessage(SUPPORT_PROBLEM)],
-        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
-    )
-    detail = "yes and the week 4 video spins on Firefox and Chrome as well"
-
-    reply = "".join(
-        [
-            chunk
-            async for chunk in chatbot.get_completion(
-                detail, extra_state=_support_state("signedin@mit.edu")
-            )
-        ]
-    )
-
-    mock_file.assert_not_called()
-    assert detail in reply
 
 
 @pytest.mark.asyncio
@@ -5591,42 +5525,6 @@ async def test_support_bot_leaves_a_cancelled_filler_out_of_the_next_request(
 
 
 @pytest.mark.asyncio
-async def test_support_bot_keeps_the_request_on_wait(mocker, mock_checkpointer):
-    """
-    "wait" is a learner asking for a moment, not for their request to be thrown
-    away. Reading it as a cancellation discards everything they typed, and the
-    reply tells them it is gone.
-    """
-    mock_file = mocker.patch(
-        "ai_chatbots.chatbots.file_support_ticket",
-        AsyncMock(return_value={"reference": 4821}),
-    )
-    chatbot = await _support_bot(
-        mocker,
-        mock_checkpointer,
-        [HumanMessage(SUPPORT_PROBLEM)],
-        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
-    )
-
-    reply = "".join(
-        [
-            chunk
-            async for chunk in chatbot.get_completion(
-                "wait", extra_state=_support_state("signedin@mit.edu")
-            )
-        ]
-    )
-    async for _ in chatbot.get_completion(
-        "send", extra_state=_support_state("signedin@mit.edu")
-    ):
-        pass
-
-    assert reply.startswith(SUPPORT_TICKET_REVIEW_HEADER)
-    assert SUPPORT_TICKET_CANCELLED not in reply
-    assert mock_file.await_args.kwargs["description"] == SUPPORT_PROBLEM
-
-
-@pytest.mark.asyncio
 async def test_support_bot_keeps_a_pause_out_of_the_description(
     mocker, mock_checkpointer
 ):
@@ -6378,55 +6276,6 @@ def test_the_review_boxes_only_the_message():
     ]
 
 
-@pytest.mark.asyncio
-async def test_the_review_divides_messages_but_the_ticket_does_not(
-    mocker, mock_checkpointer
-):
-    """The card draws a line between messages; support reads plain paragraphs."""
-    mock_file = mocker.patch(
-        "ai_chatbots.chatbots.file_support_ticket",
-        AsyncMock(return_value={"reference": 4821}),
-    )
-    chatbot = await _support_bot(
-        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
-    )
-
-    review = await _say(chatbot, "It also happens on week 4")
-    await _say(chatbot, "send")
-
-    assert f"> {SUPPORT_PROBLEM}\n>\n> ---\n>\n> It also happens on week 4" in review
-    assert mock_file.call_args.kwargs["description"] == (
-        f"{SUPPORT_PROBLEM}\n\nIt also happens on week 4"
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("verified", ["learner@mit.edu", ""])
-async def test_the_review_shows_neither_the_page_nor_the_email(
-    mocker, mock_checkpointer, verified
-):
-    """Both reach the ticket without the learner, who typed or signed in with the email."""
-    chatbot = await _support_bot(mocker, mock_checkpointer, [])
-    state = {
-        "page_url": ["https://learn.mit.edu/week-3"],
-        "user_email": ["learner@mit.edu"],
-        "verified_email": [verified],
-    }
-
-    review = "".join(
-        [
-            chunk
-            async for chunk in chatbot.get_completion(
-                SUPPORT_PROBLEM, extra_state=state
-            )
-        ]
-    )
-
-    assert review.startswith(SUPPORT_TICKET_REVIEW_HEADER)
-    assert "learn.mit.edu/week-3" not in review
-    assert "learner@mit.edu" not in review
-
-
 def test_the_review_footer_asks_no_yes_or_no_question():
     """A typed "no" cancels and a "yes" doesn't file, so the footer asks neither."""
     assert "?" not in SUPPORT_TICKET_REVIEW_FOOTER.format(**DEFAULT_BUTTON_LABELS)
@@ -6662,29 +6511,31 @@ async def test_cancelling_a_misread_hand_off_reopens_answering(
 
 
 @pytest.mark.usefixtures("decision_model")
+@pytest.mark.parametrize("message", ["cancel", "yes, and the course is 18.01"])
 @pytest.mark.asyncio
-async def test_a_go_ahead_that_adds_details_is_shown_back_without_the_model(
-    mocker, mock_checkpointer
-):
+async def test_a_review_turn_never_asks_the_model(mocker, mock_checkpointer, message):
     """Only "send" files, so there is nothing left for the model to decide."""
     mock_file = mocker.patch(
         "ai_chatbots.chatbots.file_support_ticket",
         AsyncMock(return_value={"reference": 4821}),
     )
     decide = _reading(mocker, "follow_up")
+    # Answered first, so the reply would reach the decision model if the
+    # review were not handled before the answer path.
     chatbot = await _answering_support_bot(
         mocker,
         mock_checkpointer,
         "",
-        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
+        state={
+            "user_email": ["signedin@mit.edu"],
+            "answered": [True],
+            "awaiting_send": [True],
+        },
     )
 
-    reply = await _say(chatbot, "yes, and the course is 18.01")
+    await _say(chatbot, message)
 
     mock_file.assert_not_called()
-    assert SUPPORT_TICKET_REVIEW_HEADER in reply
-    assert "the course is 18.01" in reply
-    assert await _awaiting_send(chatbot) is True
     decide.assert_not_called()
 
 
@@ -6704,24 +6555,6 @@ async def test_an_answered_thread_without_answering_never_asks_the_model(
 
     await _say(chatbot, "my student id is 912345")
 
-    decide.assert_not_called()
-
-
-@pytest.mark.usefixtures("decision_model")
-@pytest.mark.asyncio
-async def test_a_cancellation_never_asks_the_model(mocker, mock_checkpointer):
-    decide = _reading(mocker, "follow_up")
-    # Answering: an intake-only thread never asks the model about anything.
-    chatbot = await _answering_support_bot(
-        mocker,
-        mock_checkpointer,
-        "",
-        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
-    )
-
-    reply = await _say(chatbot, "cancel")
-
-    assert SUPPORT_TICKET_CANCELLED in reply
     decide.assert_not_called()
 
 

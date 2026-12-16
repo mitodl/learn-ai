@@ -2125,8 +2125,7 @@ class SupportBot(TruncatingChatbot):
         """
         Yield a reply the model had no part in: the exchange written to the
         thread, then the metadata comment the widget reads. That comment leaves
-        out thread_id and checkpoint_pk, which make the widget show rating
-        buttons, and the rating endpoint only rates replies the model wrote.
+        out thread_id and checkpoint_pk, so the widget shows no rating buttons.
 
         The write comes first because yielding hands control to the consumer,
         and a learner whose connection has gone closes this generator there.
@@ -2184,8 +2183,8 @@ class SupportBot(TruncatingChatbot):
                     "awaiting_send": [False],
                     "filing_blocked": [True],
                 }
-            # awaiting_send stays set, so the learner's next message retries
-            # rather than starting the review over.
+            # awaiting_send stays set, so Send retries; anything else shows the
+            # review again.
             return SUPPORT_TICKET_FAILED.format(
                 **self.button_labels, at_support_email=support_email_phrase()
             ), {}
