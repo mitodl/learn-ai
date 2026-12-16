@@ -11,19 +11,15 @@ from main.exceptions import DoNotUseRequestException
 
 
 @pytest.fixture(autouse=True)
-def mock_apisix_auth(mocker):
+def disable_apisix_middleware(settings):
     """
-    Neutralize the APISIX middleware login/logout in tests.
+    Turn off the APISIX user middleware in tests.
 
-    The middleware treats APISIX as the source of truth and logs out any Django
-    session lacking the gateway's user header, which would otherwise drop the
-    sessions established by ``client.force_login``. Tests that exercise the
-    middleware itself patch these targets again locally.
+    The middleware logs out any session that arrives without the gateway's
+    userinfo header, which would drop the sessions ``client.force_login``
+    establishes. Tests that exercise gateway authentication turn it back on.
     """
-    return SimpleNamespace(
-        login=mocker.patch("main.middleware.apisix_user.login"),
-        logout=mocker.patch("main.middleware.apisix_user.logout"),
-    )
+    settings.MITOL_APIGATEWAY_DISABLE_MIDDLEWARE = True
 
 
 @pytest.fixture(autouse=True)

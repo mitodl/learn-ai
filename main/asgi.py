@@ -13,7 +13,6 @@ from opentelemetry.instrumentation.asgi import OpenTelemetryMiddleware
 from opentelemetry.util.http import sanitize_method
 from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
 
-from main.middleware.configs import HTTP_MIDDLEWARE
 from main.middleware.util import apply_middleware
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "main.settings")
@@ -21,6 +20,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "main.settings")
 django.setup()
 
 import ai_chatbots.routing  # noqa: E402
+from main.middleware.configs import HTTP_MIDDLEWARE  # noqa: E402
 
 django_asgi_app = get_asgi_application()
 

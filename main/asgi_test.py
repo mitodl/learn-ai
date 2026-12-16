@@ -1,10 +1,28 @@
 """Tests for the ASGI entrypoint."""
 
+import subprocess
+import sys
+
 import pytest
 from asgiref.testing import ApplicationCommunicator
 from opentelemetry.instrumentation.asgi import OpenTelemetryMiddleware
 
 from main.asgi import _otel_span_details, application
+
+
+def test_asgi_imports_cold():
+    """Import main.asgi cold, as granian does; pytest-django has set Django up here.
+
+    A module-level get_user_model() pulled in ahead of django.setup() raises
+    AppRegistryNotReady only in that cold import.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", "import main.asgi"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_application_is_otel_wrapped():
