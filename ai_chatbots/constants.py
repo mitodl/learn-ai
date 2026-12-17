@@ -126,10 +126,8 @@ ZENDESK_DEVICE_MOBILE_TAG = "tim_device_mobile"
 ZENDESK_DEVICE_TABLET_TAG = "tim_device_tablet"
 ZENDESK_DEVICE_DESKTOP_TAG = "tim_device_desktop"
 
-# Stands in for the learner's own words on an unverified ticket: a
-# received-request trigger puts the subject straight into an email to an address
-# nobody has proved belongs to whoever typed it.
-ZENDESK_UNVERIFIED_SUBJECT = "Support request from MIT Open Learning"
+# The subject when the learner's words leave nothing to use.
+ZENDESK_FALLBACK_SUBJECT = "Support request from MIT Open Learning"
 
 # An email address anywhere in a message, apostrophes in the name included.
 EMAIL_IN_MESSAGE = re.compile(r"[^@\s,;<>()\[\]]+@[^@\s,;<>()\[\]]+\.[A-Za-z]{2,}")

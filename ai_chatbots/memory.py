@@ -266,7 +266,6 @@ def memory_enabled(user, *, cached: bool = True) -> bool:
     return is_enabled(
         CHAT_MEMORY_FLAG,
         default=False,
-        strict_default=True,
         opt_unique_id=user.global_id,
         cached=cached,
     )
