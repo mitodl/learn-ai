@@ -221,6 +221,18 @@ async def get_profile() -> dict:
     return await _get("get_profile", LEARN, "api/v0/profiles/me/")
 
 
+async def get_current_user() -> dict:
+    """
+    Get the learner's MITx Online account and B2B organizations.
+
+    A dead session comes back 200 with an anonymous user, not an error, so
+    check ``is_authenticated`` and ``id`` before trusting it.
+    """
+    return await _get(
+        "get_current_user", LEARN, "mitxonline/api/v0/users/current_user/"
+    )
+
+
 async def _get_certificate(operation: str, kind: str, certificate_uuid) -> dict:
     """GET one MITx Online certificate by its uuid, with its digital credential."""
     try:

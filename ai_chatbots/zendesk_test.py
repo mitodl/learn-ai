@@ -18,6 +18,7 @@ from httpx import (
     WriteTimeout,
 )
 
+from ai_chatbots import zendesk
 from ai_chatbots.constants import (
     ZENDESK_DEVICE_DESKTOP_TAG,
     ZENDESK_DEVICE_MOBILE_TAG,
@@ -40,6 +41,7 @@ from ai_chatbots.zendesk import (
     ZENDESK_TOKEN_LIFETIME,
     _browser_summary,
     _device_summary,
+    _language,
     file_support_ticket,
     max_filing_seconds,
 )
@@ -829,6 +831,146 @@ async def test_file_support_ticket_tags_an_unverified_requester(
     assert ZENDESK_SUPPORT_INTAKE_TAG in tags
 
 
+LEARNER_DETAILS = "MITx Online user id: 12345\nCourses: none"
+
+
+@pytest.fixture
+def learner_note(mocker, zendesk_ticket_settings, mock_httpx_async_client):
+    """Set up a signed-in learner with details to note, and a client that takes a PUT."""
+    mocker.patch.object(zendesk.learner_api, "has_learner_session", return_value=True)
+    details = mocker.patch.object(
+        zendesk, "learner_context", mocker.AsyncMock(return_value=LEARNER_DETAILS)
+    )
+    client = mock_httpx_async_client(
+        {"ticket": {"id": 4821}},
+        patch_path="ai_chatbots.zendesk.get_async_http_client",
+    ).return_value
+    client.put = mocker.AsyncMock(return_value=_response(mocker, {}))
+    return mocker.Mock(details=details, client=client)
+
+
+async def _notes_done():
+    await asyncio.gather(*zendesk._note_tasks)  # noqa: SLF001
+
+
+async def test_file_support_ticket_adds_learner_details_as_an_internal_note(
+    learner_note,
+):
+    """The learner's records go in a private comment, never the emailed body."""
+    result = await file_support_ticket(**_ticket_args(email_verified=True))
+    await _notes_done()
+
+    assert result["reference"] == 4821
+    args, kwargs = learner_note.client.put.call_args
+    assert args[0] == "https://mitlearn.zendesk.com/api/v2/tickets/4821.json"
+    assert kwargs["json"] == {
+        "ticket": {
+            "comment": {
+                "body": f"Learner details (MITx Online):\n{LEARNER_DETAILS}",
+                "public": False,
+            }
+        }
+    }
+    assert kwargs["headers"] == {"Authorization": f"Bearer {CACHED_TOKEN}"}
+    _, post_kwargs = learner_note.client.post.call_args
+    assert "12345" not in str(post_kwargs["json"])
+
+
+async def test_file_support_ticket_does_not_wait_for_the_learner_note(
+    learner_note,
+):
+    """The learner hears back once the ticket exists, before the lookups finish."""
+    lookups_done = asyncio.Event()
+
+    async def slow_details():
+        await lookups_done.wait()
+        return LEARNER_DETAILS
+
+    learner_note.details.side_effect = slow_details
+
+    result = await file_support_ticket(**_ticket_args())
+
+    assert result["reference"] == 4821
+    learner_note.client.put.assert_not_called()
+    lookups_done.set()
+    await _notes_done()
+    learner_note.client.put.assert_awaited_once()
+
+
+async def test_file_support_ticket_adds_no_note_without_a_learner_session(
+    learner_note,
+):
+    """An anonymous learner has no records to look up."""
+    zendesk.learner_api.has_learner_session.return_value = False
+
+    await file_support_ticket(**_ticket_args())
+    await _notes_done()
+
+    learner_note.details.assert_not_called()
+    learner_note.client.put.assert_not_called()
+
+
+async def test_file_support_ticket_adds_no_note_when_there_is_nothing_to_say(
+    learner_note,
+):
+    """No details, no empty note."""
+    learner_note.details.return_value = ""
+
+    await file_support_ticket(**_ticket_args())
+    await _notes_done()
+
+    learner_note.client.put.assert_not_called()
+
+
+async def test_file_support_ticket_adds_no_note_when_filing_fails(mocker, learner_note):
+    """No ticket, nothing to note on."""
+    learner_note.client.post.return_value = _response(mocker, {}, status_code=500)
+    learner_note.client.post.return_value.raise_for_status.side_effect = (
+        HTTPStatusError(
+            "boom",
+            request=mocker.Mock(),
+            response=learner_note.client.post.return_value,
+        )
+    )
+
+    await file_support_ticket(**_ticket_args())
+    await _notes_done()
+
+    learner_note.details.assert_not_called()
+
+
+async def test_learner_note_retries_once_with_a_fresh_token(mocker, learner_note):
+    """A revoked cached token is re-minted, as for the ticket POST."""
+    learner_note.client.put.side_effect = [
+        _response(mocker, {}, status_code=401),
+        _response(mocker, {}),
+    ]
+    minted = mocker.patch.object(
+        zendesk, "_get_access_token", mocker.AsyncMock(return_value="token")
+    )
+
+    await file_support_ticket(**_ticket_args())
+    await _notes_done()
+
+    assert learner_note.client.put.await_count == 2
+    assert minted.call_args_list[-1].kwargs == {"force_refresh": True}
+
+
+async def test_learner_note_failure_is_logged_without_details(
+    mocker, caplog, learner_note
+):
+    """A failed note leaves the ticket as filed, and logs no learner records."""
+    learner_note.client.put.side_effect = ConnectError("down")
+
+    with caplog.at_level(logging.WARNING):
+        result = await file_support_ticket(**_ticket_args())
+        await _notes_done()
+
+    assert result["reference"] == 4821
+    assert "4821" in caplog.text
+    assert "12345" not in caplog.text
+
+
 async def test_file_support_ticket_puts_the_browser_in_the_body(
     zendesk_ticket_settings, mock_httpx_async_client
 ):
@@ -851,6 +993,45 @@ async def test_file_support_ticket_puts_the_browser_in_the_body(
         "\nDevice: Desktop, Windows 10 or 11"
         f"\nUser agent: {UA_WINDOWS_CHROME}"
     )
+
+
+async def test_file_support_ticket_puts_the_language_in_the_body(
+    zendesk_ticket_settings, mock_httpx_async_client
+):
+    """The browser's language sits with the other browser details."""
+    mock_patch = mock_httpx_async_client(
+        {"ticket": {"id": 4821}},
+        patch_path="ai_chatbots.zendesk.get_async_http_client",
+    )
+
+    await file_support_ticket(
+        **_ticket_args(email_verified=True),
+        user_agent=UA_WINDOWS_CHROME,
+        accept_language="fr-CA,fr;q=0.9,en;q=0.8",
+    )
+
+    _, kwargs = mock_patch.return_value.post.call_args
+    body = kwargs["json"]["ticket"]["comment"]["body"]
+    assert "\nDevice: Desktop, Windows 10 or 11\nBrowser language: fr-CA\n" in body
+
+
+@pytest.mark.parametrize(
+    ("accept_language", "expected"),
+    [
+        ("en-US,en;q=0.9", "en-US"),
+        ("fr", "fr"),
+        ("de;q=0.8", "de"),
+        ("", ""),
+        (None, ""),
+        (" , ", ""),
+        ("*", ""),
+        ("x" * 200, "x" * 35),
+        ("en-US\nPage: https://evil.example", ""),
+    ],
+)
+def test_language(accept_language, expected):
+    """The first language tag only, bounded, and nothing that isn't a tag."""
+    assert _language(accept_language) == expected
 
 
 @pytest.mark.parametrize("user_agent", ["", None])
