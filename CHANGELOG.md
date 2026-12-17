@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.17.1] - 2026-12-17
+
+### Changes
+
+- **Let the admin hide the Contact us escalate button** (#261) by zamanafzal@gmail.com
+- **Update dependency astral-sh/uv to v0.13.13** (#251) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update mitodl/ol-python-base:3.14 Docker digest to 0d35057** (#247) by 29139614+renovate[bot]@users.noreply.github.com
+- **Authenticate through mitol-apigateway and make global_id unique** (#238) by tmacey@mit.edu
+
 ## [2026.12.16.1] - 2026-12-16
 
 ### Changes
