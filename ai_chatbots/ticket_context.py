@@ -14,7 +14,7 @@ from ai_chatbots import learner_api, tools
 
 log = logging.getLogger(__name__)
 
-# Runs after filing; this bounds how long the learner's session is kept in memory
+# Per lookup. Filing doesn't wait on these; they run after the ticket exists.
 LEARNER_CONTEXT_TIMEOUT_SECONDS = 3
 MAX_COURSES = 10
 
@@ -26,10 +26,21 @@ def _date(value) -> str:
 
 def _date_range(start, end) -> str:
     start, end = _date(start), _date(end)
-    return f"{start} to {end}" if start and end else ""
+    if start and end:
+        return f"{start} to {end}"
+    if start:
+        return f"from {start}"
+    return f"until {end}" if end else ""
 
 
-def _account(user: dict) -> list[str]:
+def _account(user) -> list[str] | None:
+    # A dead session gets 200 with an anonymous user, not an error
+    if not (
+        isinstance(user, dict)
+        and user.get("is_authenticated") is True
+        and user.get("id") is not None
+    ):
+        return None
     lines = [f"MITx Online user id: {user['id']}"]
     if created := _date(user.get("created_on")):
         lines.append(f"MITx Online account created: {created}")
@@ -101,6 +112,17 @@ def _failed(result) -> bool:
     return True
 
 
+def _part(build, result) -> list[str] | None:
+    """Build one part's lines, or None if its call failed or its answer is malformed."""
+    if _failed(result):
+        return None
+    try:
+        return build(result)
+    except Exception as error:  # noqa: BLE001
+        log.warning("Learner context %s: %s", build.__name__, type(error).__name__)
+        return None
+
+
 async def learner_context() -> str:
     """
     Describe the signed-in learner's MITx Online account, organizations and
@@ -122,21 +144,12 @@ async def learner_context() -> str:
             ),
             return_exceptions=True,
         )
-        lines, unchecked = [], []
-        # A dead session gets 200 with an anonymous user, not an error
-        if (
-            not _failed(user)
-            and isinstance(user, dict)
-            and user.get("is_authenticated") is True
-            and user.get("id") is not None
-        ):
-            lines += _account(user)
-        else:
-            unchecked.append("account")
-        if _failed(summaries):
-            unchecked.append("courses")
-        else:
-            lines += _courses(summaries)
+        parts = {
+            "account": _part(_account, user),
+            "courses": _part(_courses, summaries),
+        }
+        lines = [line for part in parts.values() for line in part or []]
+        unchecked = [name for name, part in parts.items() if part is None]
         if unchecked:
             lines.append(f"Couldn't check: {', '.join(unchecked)}")
         return "\n".join(lines)

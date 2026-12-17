@@ -267,7 +267,37 @@ async def test_learner_context_never_prints_grades(records):
     ],
 )
 async def test_learner_context_swallows_unexpected_errors(records, answer):
-    """A malformed answer never stops a ticket from filing."""
+    """A malformed account answer is reported as unchecked; the courses still show."""
     records.user.return_value = answer
 
-    assert isinstance(await learner_context(), str)
+    text = await learner_context()
+
+    assert "Current courses (active enrollments):" in text
+    assert text.endswith("Couldn't check: account")
+
+
+async def test_learner_context_reports_malformed_courses_as_unchecked(records):
+    """A malformed enrollment summary is reported as unchecked; the account still shows."""
+    records.summaries.return_value = [{"status": "ended"}]
+
+    text = await learner_context()
+
+    assert text.startswith("MITx Online user id: 12345")
+    assert text.endswith("Couldn't check: courses")
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        ("2026-09-01T00:00:00Z", None, "from 2026-09-01, in progress"),
+        (None, "2026-12-15T00:00:00Z", "until 2026-12-15, in progress"),
+        (None, None, "(course-v1:MITxT+6.00.1x+3T2026) in progress"),
+    ],
+)
+async def test_learner_context_keeps_a_date_when_the_other_is_missing(
+    records, start, end, expected
+):
+    """A self-paced run with no end date still shows when it started."""
+    records.summaries.return_value = [{**PYTHON, "start_date": start, "end_date": end}]
+
+    assert expected in await learner_context()
