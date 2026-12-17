@@ -2786,7 +2786,7 @@ requires-dist = [
     { name = "mitol-django-apigateway", specifier = ">=2026.12.10" },
     { name = "mitol-django-observability", specifier = ">=2026.8.19" },
     { name = "named-enum", specifier = ">=1.4.0,<2" },
-    { name = "ol-llm", extras = ["langchain", "memory", "pydantic-ai"], specifier = ">=0.0.22,<0.1" },
+    { name = "ol-llm", extras = ["langchain", "memory", "pydantic-ai"], specifier = ">=0.0.24,<0.1" },
     { name = "open-learning-ai-tutor", specifier = "==0.2.18" },
     { name = "opentelemetry-instrumentation-asgi", specifier = ">=0.52b0" },
     { name = "opentelemetry-instrumentation-celery", specifier = ">=0.52b0" },
@@ -2825,7 +2825,7 @@ dev = [
     { name = "locust", specifier = ">=2.31.2,<3" },
     { name = "mitol-drf-lint", specifier = "==2026.8.28" },
     { name = "nplusone", specifier = ">=1.0.0,<2" },
-    { name = "ol-llm", extras = ["bedrock"], specifier = ">=0.0.22,<0.1" },
+    { name = "ol-llm", extras = ["bedrock"], specifier = ">=0.0.24,<0.1" },
     { name = "ollama" },
     { name = "pandas", specifier = ">=3.0.1,<4" },
     { name = "pdbpp", specifier = ">=0.12.1,<0.13" },
@@ -3372,7 +3372,7 @@ wheels = [
 
 [[package]]
 name = "ol-llm"
-version = "0.0.22"
+version = "0.0.24"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -3386,9 +3386,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/00/d5/1ef430979651c15d755fcdebef33dede7bae9e4d5c6a42f138afb2c5e8e4/ol_llm-0.0.22.tar.gz", hash = "sha256:5effa6fcdc68e5c5a0c53b553f48735be8ea2c7c4a8362c45367daa4cfc3eb6f", size = 462057, upload-time = "2026-12-04T20:02:24.281Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4f/ce/2bc18c9951871accda4317aa8824a5bc56eb68a4822dcdb365271971e2f0/ol_llm-0.0.24.tar.gz", hash = "sha256:7bea1a6170990d972ee8954ba652c97e50d9d001e8d40bddaf6f5763f0733912", size = 467106, upload-time = "2026-12-14T15:03:38.617Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fc/9d/7d3b3e1641a48efb6ee0e0d8fcf0068bf39239ced39ee16a3584bda20f0a/ol_llm-0.0.22-py3-none-any.whl", hash = "sha256:1fbc7d5cd6cf279f8a9bbb30d7ff06bc73d7cb32926e33db95ea875132a55a75", size = 259075, upload-time = "2026-12-04T20:02:22.714Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/36/f8e772edd8c34f5d252aa7b2ed39b65435a83a4861f0f1737df6e2fde0b5/ol_llm-0.0.24-py3-none-any.whl", hash = "sha256:18d75e8d982b1c04726820b9ba4536d8dade9fe5581524319f6a03f53de1f217", size = 261216, upload-time = "2026-12-14T15:03:37.293Z" },
 ]
 
 [package.optional-dependencies]
