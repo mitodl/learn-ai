@@ -645,6 +645,9 @@ AI_DEFAULT_SUPPORT_MODEL = get_string("AI_DEFAULT_SUPPORT_MODEL", AI_DEFAULT_MOD
 AI_SUPPORT_ANSWER_TIMEOUT = get_int("AI_SUPPORT_ANSWER_TIMEOUT", 20)
 # Off, a ticket's subject is the learner's own words.
 AI_SUPPORT_TICKET_TITLES = get_bool("AI_SUPPORT_TICKET_TITLES", True)  # noqa: FBT003
+# On, a signed-in learner's MITx Online details go on the ticket as an internal
+# note. Off until the Zendesk triggers are checked not to email private comments.
+AI_SUPPORT_LEARNER_NOTE = get_bool("AI_SUPPORT_LEARNER_NOTE", False)  # noqa: FBT003
 # Filing waits for this, so keep it short.
 AI_SUPPORT_TICKET_TITLE_TIMEOUT = get_float("AI_SUPPORT_TICKET_TITLE_TIMEOUT", 5.0)
 # The ol-llm decision model that reads support replies the phrase lists don't

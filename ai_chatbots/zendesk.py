@@ -66,9 +66,8 @@ HTTPX_TIMEOUT_PHASES = 4
 # Clear of the longest real user agents - an in-app webview runs past 250 - so
 # this only bounds a caller that decides to send something else.
 MAX_USER_AGENT_LENGTH = 512
-# RFC 5646 tags rarely pass 35 characters; anything else in the header is dropped
-MAX_LANGUAGE_LENGTH = 35
-LANGUAGE_TAG = re.compile(r"[A-Za-z0-9-]+")
+# RFC 5646 tags rarely pass 35 characters; anything longer or else is dropped
+LANGUAGE_TAG = re.compile(r"[A-Za-z0-9-]{1,35}")
 # First match wins. Some browsers also send another's token (Meta Quest sends
 # SamsungBrowser/), so the narrower row comes first. "; wv)" marks an Android
 # app's built-in browser (WebView).
@@ -289,7 +288,7 @@ def _add_learner_note_later(ticket_id) -> None:
     Look up the learner and note it on the ticket after the learner has their
     answer. The task copies this request's context, learner session included.
     """
-    if not learner_api.has_learner_session():
+    if not (settings.AI_SUPPORT_LEARNER_NOTE and learner_api.has_learner_session()):
         return
     task = asyncio.create_task(_add_learner_note(ticket_id))
     _note_tasks.add(task)
@@ -431,7 +430,7 @@ def _language(accept_language: str) -> str:
     "en-US", or "" when it isn't a plain language tag.
     """
     first = re.split(r"[,;]", accept_language or "", maxsplit=1)[0].strip()
-    return first[:MAX_LANGUAGE_LENGTH] if LANGUAGE_TAG.fullmatch(first) else ""
+    return first if LANGUAGE_TAG.fullmatch(first) else ""
 
 
 def _ticket_body(

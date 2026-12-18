@@ -14,8 +14,6 @@ from ai_chatbots import learner_api, tools
 
 log = logging.getLogger(__name__)
 
-# Per lookup. Filing doesn't wait on these; they run after the ticket exists.
-LEARNER_CONTEXT_TIMEOUT_SECONDS = 3
 MAX_COURSES = 10
 
 
@@ -63,20 +61,22 @@ def _account(user) -> list[str] | None:
     return lines
 
 
-def _newest_first(summaries: list[dict]) -> list[dict]:
+def _in_order(summaries: list[dict]) -> list[dict]:
+    """In-progress runs first, so the cap cuts upcoming ones; newest start first."""
     oldest = datetime.min.replace(tzinfo=UTC)
-    return sorted(
+    newest_first = sorted(
         summaries,
         key=lambda summary: tools._parse_date(summary["start_date"]) or oldest,  # noqa: SLF001
         reverse=True,
     )
+    return sorted(newest_first, key=lambda summary: summary["status"] != "in progress")
 
 
 def _course_lines(heading: str, summaries: list[dict]) -> list[str]:
     if not summaries:
         return []
     lines = [heading]
-    for summary in _newest_first(summaries)[:MAX_COURSES]:
+    for summary in _in_order(summaries)[:MAX_COURSES]:
         details = [
             _date_range(summary["start_date"], summary["end_date"]),
             summary["status"],
@@ -134,14 +134,10 @@ async def learner_context() -> str:
     if not learner_api.has_learner_session():
         return ""
     try:
+        # Nobody waits on this, so no deadline beyond each request's own timeout
         user, summaries = await asyncio.gather(
-            asyncio.wait_for(
-                learner_api.get_current_user(), LEARNER_CONTEXT_TIMEOUT_SECONDS
-            ),
-            asyncio.wait_for(
-                tools._summaries(),  # noqa: SLF001
-                LEARNER_CONTEXT_TIMEOUT_SECONDS,
-            ),
+            learner_api.get_current_user(),
+            tools._summaries(),  # noqa: SLF001
             return_exceptions=True,
         )
         parts = {

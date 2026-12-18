@@ -18,7 +18,7 @@ from httpx import (
     WriteTimeout,
 )
 
-from ai_chatbots import zendesk
+from ai_chatbots import learner_api, zendesk
 from ai_chatbots.constants import (
     ZENDESK_DEVICE_DESKTOP_TAG,
     ZENDESK_DEVICE_MOBILE_TAG,
@@ -837,6 +837,7 @@ LEARNER_DETAILS = "MITx Online user id: 12345\nCourses: none"
 @pytest.fixture
 def learner_note(mocker, zendesk_ticket_settings, mock_httpx_async_client):
     """Set up a signed-in learner with details to note, and a client that takes a PUT."""
+    zendesk_ticket_settings.AI_SUPPORT_LEARNER_NOTE = True
     mocker.patch.object(zendesk.learner_api, "has_learner_session", return_value=True)
     details = mocker.patch.object(
         zendesk, "learner_context", mocker.AsyncMock(return_value=LEARNER_DETAILS)
@@ -888,7 +889,9 @@ async def test_file_support_ticket_does_not_wait_for_the_learner_note(
 
     learner_note.details.side_effect = slow_details
 
-    result = await file_support_ticket(**_ticket_args())
+    # Fails instead of hanging if filing ever waits on the note
+    async with asyncio.timeout(1):
+        result = await file_support_ticket(**_ticket_args())
 
     assert result["reference"] == 4821
     learner_note.client.put.assert_not_called()
@@ -908,6 +911,51 @@ async def test_file_support_ticket_adds_no_note_without_a_learner_session(
 
     learner_note.details.assert_not_called()
     learner_note.client.put.assert_not_called()
+
+
+async def test_file_support_ticket_adds_no_note_when_switched_off(
+    settings, learner_note
+):
+    """AI_SUPPORT_LEARNER_NOTE off skips the lookups as well as the note."""
+    settings.AI_SUPPORT_LEARNER_NOTE = False
+
+    await file_support_ticket(**_ticket_args())
+    await _notes_done()
+
+    learner_note.details.assert_not_called()
+    learner_note.client.put.assert_not_called()
+
+
+async def test_learner_note_keeps_the_session_after_the_request_ends(
+    mocker, settings, zendesk_ticket_settings, mock_httpx_async_client
+):
+    """The note task runs after the request resets its session, with its own copy."""
+    settings.AI_SUPPORT_LEARNER_NOTE = True
+    settings.LEARNER_API_LEARN_COOKIE_NAME = "learn_session"
+    seen = []
+
+    async def details():
+        seen.append(learner_api.has_learner_session())
+        return LEARNER_DETAILS
+
+    mocker.patch.object(zendesk, "learner_context", details)
+    client = mock_httpx_async_client(
+        {"ticket": {"id": 4821}},
+        patch_path="ai_chatbots.zendesk.get_async_http_client",
+    ).return_value
+    client.put = mocker.AsyncMock(return_value=_response(mocker, {}))
+    scope = {
+        "user": mocker.Mock(is_authenticated=True),
+        "cookies": {"learn_session": "learn-1"},
+    }
+
+    with learner_api.forwarded_learner_session(scope):
+        await file_support_ticket(**_ticket_args())
+    assert not learner_api.has_learner_session()
+    await _notes_done()
+
+    assert seen == [True]
+    client.put.assert_awaited_once()
 
 
 async def test_file_support_ticket_adds_no_note_when_there_is_nothing_to_say(
@@ -1025,12 +1073,13 @@ async def test_file_support_ticket_puts_the_language_in_the_body(
         (None, ""),
         (" , ", ""),
         ("*", ""),
-        ("x" * 200, "x" * 35),
+        ("x" * 35, "x" * 35),
+        ("x" * 36, ""),
         ("en-US\nPage: https://evil.example", ""),
     ],
 )
 def test_language(accept_language, expected):
-    """The first language tag only, bounded, and nothing that isn't a tag."""
+    """The first language tag only; an over-long tag or anything else is dropped."""
     assert _language(accept_language) == expected
 
 

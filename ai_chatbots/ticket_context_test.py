@@ -1,10 +1,8 @@
 """Tests for the learner context put on support tickets"""
 
-import asyncio
-
 import pytest
 
-from ai_chatbots import learner_api, ticket_context, tools
+from ai_chatbots import learner_api, tools
 from ai_chatbots.ticket_context import learner_context
 
 ACME = {
@@ -143,23 +141,6 @@ async def test_learner_context_reports_both_parts_failing(records):
     assert await learner_context() == "Couldn't check: account, courses"
 
 
-async def test_learner_context_keeps_what_loaded_when_one_call_times_out(
-    mocker, records
-):
-    """A slow call times out on its own, without cancelling the other."""
-    mocker.patch.object(ticket_context, "LEARNER_CONTEXT_TIMEOUT_SECONDS", 0.01)
-
-    async def slow():
-        await asyncio.sleep(1)
-
-    records.summaries.side_effect = slow
-
-    text = await learner_context()
-
-    assert text.startswith("MITx Online user id: 12345")
-    assert text.endswith("Couldn't check: courses")
-
-
 @pytest.mark.parametrize(
     ("organizations", "expected"),
     [
@@ -213,9 +194,18 @@ async def test_learner_context_lists_every_run_of_a_retaken_course(records):
     assert text.index("+1T2025") < text.index("+1T2024")
 
 
-async def test_learner_context_caps_newest_first(records):
-    """Long lists keep the newest runs, then say how many were left out."""
+async def test_learner_context_caps_in_progress_first(records):
+    """The cap cuts upcoming runs before in-progress ones; newest start first."""
     records.summaries.return_value = [
+        summary(
+            f"Upcoming {year}",
+            f"course-v1:MITxT+U+{year}",
+            f"{year}-01-01T00:00:00Z",
+            None,
+            "upcoming",
+        )
+        for year in (2027, 2028, 2029)
+    ] + [
         summary(
             f"Course {month}",
             f"course-v1:MITxT+C{month}+2026",
@@ -223,24 +213,17 @@ async def test_learner_context_caps_newest_first(records):
             None,
             "in progress",
         )
-        for month in range(1, 13)
-    ] + [
-        summary(
-            f"Old {year}",
-            f"course-v1:MITxT+O+{year}",
-            f"{year}-01-01T00:00:00Z",
-            None,
-            "upcoming",
-        )
-        for year in (2027, 2028, 2029)
+        for month in range(1, 9)
     ]
 
     lines = (await learner_context()).split("\n")
     start = lines.index("Current courses (active enrollments):") + 1
 
-    assert lines[start].startswith("- Old 2029")
-    assert lines[start + 9].startswith("- Course 6 ")
-    assert lines[start + 10] == "… and 5 more"
+    assert lines[start].startswith("- Course 8 ")
+    assert lines[start + 7].startswith("- Course 1 ")
+    assert lines[start + 8].startswith("- Upcoming 2029 ")
+    assert lines[start + 9].startswith("- Upcoming 2028 ")
+    assert lines[start + 10] == "… and 1 more"
 
 
 async def test_learner_context_never_prints_grades(records):
