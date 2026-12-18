@@ -24,6 +24,7 @@ def current_user(**overrides):
     """Build a signed-in MITx Online current_user answer."""
     return {
         "id": 12345,
+        "global_id": "680dd2ba-a8ec-4452-9944-ea1d396925a5",
         "is_authenticated": True,
         "created_on": "2024-03-01T14:22:05.123456Z",
         "b2b_organizations": [ACME, BETA],
@@ -82,6 +83,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
     """The field shows the account, organizations and courses, in order."""
     assert await learner_context() == (
         "MITx Online user id: 12345\n"
+        "Keycloak id: 680dd2ba-a8ec-4452-9944-ea1d396925a5\n"
         "MITx Online account created: 2024-03-01\n"
         "Organizations:\n"
         "- Acme Corp: Acme 2026 cohort (2026-01-01 to 2026-12-31)\n"
@@ -93,6 +95,16 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "- Calculus 1A (course-v1:MITxT+18.01.1x+1T2025) "
         "2025-01-10 to 2025-04-30, ended, audit, certificate earned"
     )
+
+
+async def test_learner_context_leaves_out_a_missing_keycloak_id(records):
+    """No global_id, no Keycloak line; the rest of the account still shows."""
+    records.user.return_value = current_user(global_id=None)
+
+    text = await learner_context()
+
+    assert "Keycloak id" not in text
+    assert text.startswith("MITx Online user id: 12345\nMITx Online account created:")
 
 
 async def test_learner_context_without_a_session_makes_no_calls(records):
@@ -194,8 +206,8 @@ async def test_learner_context_lists_every_run_of_a_retaken_course(records):
     assert text.index("+1T2025") < text.index("+1T2024")
 
 
-async def test_learner_context_caps_in_progress_first(records):
-    """The cap cuts upcoming runs before in-progress ones; newest start first."""
+async def test_learner_context_lists_every_run_in_progress_first(records):
+    """Every run shows, in-progress before upcoming, newest start first."""
     records.summaries.return_value = [
         summary(
             f"Upcoming {year}",
@@ -219,11 +231,12 @@ async def test_learner_context_caps_in_progress_first(records):
     lines = (await learner_context()).split("\n")
     start = lines.index("Current courses (active enrollments):") + 1
 
-    assert lines[start].startswith("- Course 8 ")
-    assert lines[start + 7].startswith("- Course 1 ")
-    assert lines[start + 8].startswith("- Upcoming 2029 ")
-    assert lines[start + 9].startswith("- Upcoming 2028 ")
-    assert lines[start + 10] == "… and 1 more"
+    assert [line.split(" (")[0] for line in lines[start:]] == [
+        *(f"- Course {month}" for month in range(8, 0, -1)),
+        "- Upcoming 2029",
+        "- Upcoming 2028",
+        "- Upcoming 2027",
+    ]
 
 
 async def test_learner_context_never_prints_grades(records):

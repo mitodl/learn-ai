@@ -14,8 +14,6 @@ from ai_chatbots import learner_api, tools
 
 log = logging.getLogger(__name__)
 
-MAX_COURSES = 10
-
 
 def _date(value) -> str:
     parsed = tools._parse_date(value)  # noqa: SLF001
@@ -40,6 +38,9 @@ def _account(user) -> list[str] | None:
     ):
         return None
     lines = [f"MITx Online user id: {user['id']}"]
+    # MITx Online's global_id is the learner's Keycloak user id (sub)
+    if global_id := user.get("global_id"):
+        lines.append(f"Keycloak id: {global_id}")
     if created := _date(user.get("created_on")):
         lines.append(f"MITx Online account created: {created}")
     organizations = user.get("b2b_organizations") or []
@@ -62,7 +63,7 @@ def _account(user) -> list[str] | None:
 
 
 def _in_order(summaries: list[dict]) -> list[dict]:
-    """In-progress runs first, so the cap cuts upcoming ones; newest start first."""
+    """In-progress runs first, then upcoming; newest start first within each."""
     oldest = datetime.min.replace(tzinfo=UTC)
     newest_first = sorted(
         summaries,
@@ -76,7 +77,7 @@ def _course_lines(heading: str, summaries: list[dict]) -> list[str]:
     if not summaries:
         return []
     lines = [heading]
-    for summary in _in_order(summaries)[:MAX_COURSES]:
+    for summary in _in_order(summaries):
         details = [
             _date_range(summary["start_date"], summary["end_date"]),
             summary["status"],
@@ -87,8 +88,6 @@ def _course_lines(heading: str, summaries: list[dict]) -> list[str]:
             f"- {summary['course_title']} ({summary['run_id']}) "
             + ", ".join(detail for detail in details if detail)
         )
-    if len(summaries) > MAX_COURSES:
-        lines.append(f"… and {len(summaries) - MAX_COURSES} more")
     return lines
 
 
