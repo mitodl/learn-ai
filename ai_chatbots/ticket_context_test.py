@@ -24,7 +24,7 @@ def current_user(**overrides):
     """Build a signed-in MITx Online current_user answer."""
     return {
         "id": 12345,
-        "global_id": "680dd2ba-a8ec-4452-9944-ea1d396925a5",
+        "global_id": "11111111-2222-3333-4444-555555555555",
         "is_authenticated": True,
         "created_on": "2024-03-01T14:22:05.123456Z",
         "b2b_organizations": [ACME, BETA],
@@ -83,7 +83,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
     """The field shows the account, organizations and courses, in order."""
     assert await learner_context() == (
         "MITx Online user id: 12345\n"
-        "Keycloak id: 680dd2ba-a8ec-4452-9944-ea1d396925a5\n"
+        "Keycloak id: 11111111-2222-3333-4444-555555555555\n"
         "MITx Online account created: 2024-03-01\n"
         "Organizations:\n"
         "- Acme Corp: Acme 2026 cohort (2026-01-01 to 2026-12-31)\n"
