@@ -82,23 +82,27 @@ def records(mocker):
 
 
 async def test_learner_context_lists_account_organizations_and_courses(records):
-    """The note shows the account, organizations and courses, in order."""
+    """The note shows the account, organizations and courses, a blank line apart."""
     assert await learner_context() == (
         "Name: Jane Learner\n"
         "Email: jane@example.com\n"
         "Username: jane-learner\n"
         "MITx Online user id: 12345\n"
         "Keycloak id: 11111111-2222-3333-4444-555555555555\n"
-        "MITx Online account created: 2024-03-01\n"
+        "Account created: 2024-03-01 14:22:05 UTC\n"
+        "\n"
         "Organizations:\n"
         "- Acme Corp: Acme 2026 cohort (2026-01-01 to 2026-12-31)\n"
         "- Beta Inc: no active contract\n"
+        "\n"
         "Current and upcoming courses:\n"
         "- Intro to Python (course-v1:MITxT+6.00.1x+3T2026) "
         "2026-09-01 to 2026-12-15, in progress, verified\n"
+        "\n"
         "Past courses:\n"
         "- Calculus 1A (course-v1:MITxT+18.01.1x+1T2025) "
         "2025-01-10 to 2025-04-30, ended, audit, certificate earned\n"
+        "\n"
         "Only active enrollments; unenrolled and refunded ones aren't shown."
     )
 
@@ -194,13 +198,13 @@ async def test_learner_context_says_when_there_are_no_courses(records):
     records.summaries.return_value = []
 
     assert (await learner_context()).endswith(
-        "Courses: none\n"
+        "Courses: none\n\n"
         "Only active enrollments; unenrolled and refunded ones aren't shown."
     )
 
 
 async def test_learner_context_lists_every_run_of_a_retaken_course(records):
-    """A retaken course shows each run, the newer first."""
+    """A retaken course shows each run, the older first."""
     first = summary(
         "Calculus 1A",
         "course-v1:MITxT+18.01.1x+1T2024",
@@ -208,43 +212,48 @@ async def test_learner_context_lists_every_run_of_a_retaken_course(records):
         "2024-04-30T00:00:00Z",
         "ended",
     )
-    records.summaries.return_value = [first, CALCULUS]
+    records.summaries.return_value = [CALCULUS, first]
 
     text = await learner_context()
 
-    assert text.index("+1T2025") < text.index("+1T2024")
+    assert text.index("+1T2024") < text.index("+1T2025")
 
 
-async def test_learner_context_lists_every_run_in_progress_first(records):
-    """Every run shows, in-progress before upcoming, newest start first."""
+async def test_learner_context_lists_every_run_by_course_id(records):
+    """Every run shows, sorted by course id whatever its status or start."""
     records.summaries.return_value = [
         summary(
-            f"Upcoming {year}",
-            f"course-v1:MITxT+U+{year}",
-            f"{year}-01-01T00:00:00Z",
+            f"Course {letter}",
+            f"course-v1:MITxT+{letter}+2026",
+            f"2026-{month:02}-01T00:00:00Z",
             None,
-            "upcoming",
+            status,
         )
-        for year in (2027, 2028, 2029)
+        for letter, month, status in (
+            ("C", 1, "in progress"),
+            ("A", 9, "upcoming"),
+            ("D", 3, "upcoming"),
+            ("B", 5, "in progress"),
+        )
     ] + [
         summary(
-            f"Course {month}",
-            f"course-v1:MITxT+C{month}+2026",
-            f"2026-{month:02}-01T00:00:00Z",
+            f"Course E{number}",
+            f"course-v1:MITxT+E{number}+2026",
+            "2026-02-01T00:00:00Z",
             None,
             "in progress",
         )
-        for month in range(1, 9)
+        for number in range(1, 9)
     ]
 
-    lines = (await learner_context()).split("\n")
-    start = lines.index("Current and upcoming courses:") + 1
+    current = (await learner_context()).split("\n\n")[2].split("\n")
 
-    assert [line.split(" (")[0] for line in lines[start:-1]] == [
-        *(f"- Course {month}" for month in range(8, 0, -1)),
-        "- Upcoming 2029",
-        "- Upcoming 2028",
-        "- Upcoming 2027",
+    assert [line.split(" (")[0] for line in current[1:]] == [
+        "- Course A",
+        "- Course B",
+        "- Course C",
+        "- Course D",
+        *(f"- Course E{number}" for number in range(1, 9)),
     ]
 
 

@@ -867,7 +867,7 @@ async def test_file_support_ticket_adds_learner_details_as_an_internal_note(
     assert kwargs["json"] == {
         "ticket": {
             "comment": {
-                "body": f"Learner details (MITx Online):\n{LEARNER_DETAILS}",
+                "body": f"Learner details:\n{LEARNER_DETAILS}",
                 "public": False,
             }
         }

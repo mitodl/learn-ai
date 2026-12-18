@@ -23,6 +23,11 @@ def _date(value) -> str:
     return parsed.astimezone(UTC).date().isoformat() if parsed else ""
 
 
+def _timestamp(value) -> str:
+    parsed = tools._parse_date(value)  # noqa: SLF001
+    return parsed.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC") if parsed else ""
+
+
 def _date_range(start, end) -> str:
     start, end = _date(start), _date(end)
     if start and end:
@@ -54,12 +59,10 @@ def _account(user) -> list[str] | None:
     # MITx Online's global_id is the learner's Keycloak user id (sub)
     if global_id := user.get("global_id"):
         lines.append(f"Keycloak id: {global_id}")
-    if created := _date(user.get("created_on")):
-        lines.append(f"MITx Online account created: {created}")
+    if created := _timestamp(user.get("created_on")):
+        lines.append(f"Account created: {created}")
     organizations = user.get("b2b_organizations") or []
-    if not organizations:
-        return [*lines, "Organizations: none"]
-    lines.append("Organizations:")
+    org_lines = ["Organizations:" if organizations else "Organizations: none"]
     for organization in organizations:
         contracts = []
         for contract in organization.get("contracts") or []:
@@ -69,26 +72,25 @@ def _account(user) -> list[str] | None:
             contracts.append(
                 f"{contract['name']} ({dates})" if dates else contract["name"]
             )
-        lines.append(
+        org_lines.append(
             f"- {organization['name']}: {'; '.join(contracts) or 'no active contract'}"
         )
-    return lines
+    return ["\n".join(lines), "\n".join(org_lines)]
 
 
 def _in_order(summaries: list[dict]) -> list[dict]:
-    """In-progress runs first, then upcoming; newest start first within each."""
+    """By course id, then each course's runs oldest first."""
     oldest = datetime.min.replace(tzinfo=UTC)
-    newest_first = sorted(
+    return sorted(
         summaries,
-        key=lambda summary: tools._parse_date(summary["start_date"]) or oldest,  # noqa: SLF001
-        reverse=True,
+        key=lambda summary: (
+            summary["course_id"] or summary["run_id"],
+            tools._parse_date(summary["start_date"]) or oldest,  # noqa: SLF001
+        ),
     )
-    return sorted(newest_first, key=lambda summary: summary["status"] != "in progress")
 
 
-def _course_lines(heading: str, summaries: list[dict]) -> list[str]:
-    if not summaries:
-        return []
+def _course_block(heading: str, summaries: list[dict]) -> str:
     lines = [heading]
     for summary in _in_order(summaries):
         details = [
@@ -101,7 +103,7 @@ def _course_lines(heading: str, summaries: list[dict]) -> list[str]:
             f"- {summary['course_title']} ({summary['run_id']}) "
             + ", ".join(detail for detail in details if detail)
         )
-    return lines
+    return "\n".join(lines)
 
 
 def _courses(summaries: list[dict]) -> list[str]:
@@ -109,15 +111,19 @@ def _courses(summaries: list[dict]) -> list[str]:
         return ["Courses: none", ONLY_ACTIVE]
     current = [s for s in summaries if s["status"] in ("in progress", "upcoming")]
     past = [s for s in summaries if s["status"] == "ended"]
-    return [
-        *_course_lines("Current and upcoming courses:", current),
-        *_course_lines("Past courses:", past),
-        ONLY_ACTIVE,
+    blocks = [
+        _course_block(heading, runs)
+        for heading, runs in (
+            ("Current and upcoming courses:", current),
+            ("Past courses:", past),
+        )
+        if runs
     ]
+    return [*blocks, ONLY_ACTIVE]
 
 
 def _part(build, result) -> list[str] | None:
-    """Build one part's lines, or None if its call failed or its answer is malformed."""
+    """Build one part's sections, or None if its call failed or is malformed."""
     if isinstance(result, BaseException):
         # learner_api already logs its own failures
         if not isinstance(result, learner_api.LearnerAPIError):
@@ -148,8 +154,9 @@ async def learner_context() -> str:
         "account": _part(_account, user),
         "courses": _part(_courses, summaries),
     }
-    lines = [line for part in parts.values() for line in part or []]
+    sections = [section for part in parts.values() for section in part or []]
     unchecked = [name for name, part in parts.items() if part is None]
     if unchecked:
-        lines.append(f"Couldn't check: {', '.join(unchecked)}")
-    return "\n".join(lines)
+        sections.append(f"Couldn't check: {', '.join(unchecked)}")
+    # A blank line between sections, so the note is easier to scan
+    return "\n\n".join(sections)
