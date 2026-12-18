@@ -55,7 +55,6 @@ def _account(user) -> list[str] | None:
         )
         if user.get(field)
     ]
-    lines.append(f"MITx Online user id: {user['id']}")
     # MITx Online's global_id is the learner's Keycloak user id (sub)
     if global_id := user.get("global_id"):
         lines.append(f"Keycloak id: {global_id}")
@@ -154,7 +153,7 @@ async def learner_context() -> str:
         "account": _part(_account, user),
         "courses": _part(_courses, summaries),
     }
-    sections = [section for part in parts.values() for section in part or []]
+    sections = [section for part in parts.values() for section in part or [] if section]
     unchecked = [name for name, part in parts.items() if part is None]
     if unchecked:
         sections.append(f"Couldn't check: {', '.join(unchecked)}")

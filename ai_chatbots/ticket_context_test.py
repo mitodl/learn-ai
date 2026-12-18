@@ -87,7 +87,6 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "Name: Jane Learner\n"
         "Email: jane@example.com\n"
         "Username: jane-learner\n"
-        "MITx Online user id: 12345\n"
         "Keycloak id: 11111111-2222-3333-4444-555555555555\n"
         "Account created: 2024-03-01 14:22:05 UTC\n"
         "\n"
@@ -123,7 +122,16 @@ async def test_learner_context_leaves_out_a_missing_field(records, field, label)
     text = await learner_context()
 
     assert f"{label}:" not in text
-    assert "MITx Online user id: 12345\n" in text
+    assert "Account created: " in text
+
+
+async def test_learner_context_skips_an_empty_account_section(records):
+    """An account with none of the listed fields starts with its organizations."""
+    records.user.return_value = current_user(
+        name="", email="", username="", global_id="", created_on=None
+    )
+
+    assert (await learner_context()).startswith("Organizations:")
 
 
 @pytest.mark.parametrize(
@@ -141,7 +149,7 @@ async def test_learner_context_treats_an_anonymous_answer_as_unchecked(records, 
     text = await learner_context()
 
     assert "Organizations" not in text
-    assert "user id" not in text
+    assert "Keycloak id" not in text
     assert text.endswith("Couldn't check: account")
 
 

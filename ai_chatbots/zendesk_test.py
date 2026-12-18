@@ -831,7 +831,7 @@ async def test_file_support_ticket_tags_an_unverified_requester(
     assert ZENDESK_SUPPORT_INTAKE_TAG in tags
 
 
-LEARNER_DETAILS = "MITx Online user id: 12345\nCourses: none"
+LEARNER_DETAILS = "Username: jane-learner\nCourses: none"
 
 
 @pytest.fixture
@@ -874,7 +874,7 @@ async def test_file_support_ticket_adds_learner_details_as_an_internal_note(
     }
     assert kwargs["headers"] == {"Authorization": f"Bearer {CACHED_TOKEN}"}
     _, post_kwargs = learner_note.client.post.call_args
-    assert "12345" not in str(post_kwargs["json"])
+    assert "jane-learner" not in str(post_kwargs["json"])
 
 
 async def test_file_support_ticket_does_not_wait_for_the_learner_note(
@@ -1004,7 +1004,7 @@ async def test_learner_note_failure_is_logged_without_details(
 
     assert result["reference"] == 4821
     assert "4821" in caplog.text
-    assert "12345" not in caplog.text
+    assert "jane-learner" not in caplog.text
 
 
 async def test_file_support_ticket_puts_the_browser_in_the_body(
