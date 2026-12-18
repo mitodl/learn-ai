@@ -436,6 +436,15 @@ def test_support_widget_text_returns_only_filled_fields(client, support_widget_t
     }
 
 
+@pytest.mark.parametrize("hide", [True, False])
+def test_support_widget_text_hide_escalate_button(client, support_widget_text, hide):
+    """Only True is sent; a missing key means show the button."""
+    support_widget_text.hide_escalate_button = hide
+    support_widget_text.save()
+    response = client.get(SUPPORT_WIDGET_TEXT_URL)
+    assert response.json() == ({"hide_escalate_button": True} if hide else {})
+
+
 def test_support_widget_text_missing_row(client):
     """A deleted row reads as nothing set, not an error."""
     SupportWidgetText.objects.all().delete()

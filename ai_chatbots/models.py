@@ -234,6 +234,13 @@ class SupportWidgetText(TimestampedModel):
         blank=True,
         help_text="Markdown, no images. Blank shows the built-in greeting.",
     )
+    hide_escalate_button = models.BooleanField(
+        default=False,
+        help_text=(
+            'Hides the "Contact the support team" button. Learners can still ask '
+            "for a person by typing it."
+        ),
+    )
 
     class Meta:
         verbose_name_plural = "support widget text"

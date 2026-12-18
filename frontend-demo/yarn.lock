@@ -1642,9 +1642,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@mitodl/smoot-design@npm:6.44.1":
-  version: 6.44.1
-  resolution: "@mitodl/smoot-design@npm:6.44.1"
+"@mitodl/smoot-design@npm:6.46.0":
+  version: 6.46.0
+  resolution: "@mitodl/smoot-design@npm:6.46.0"
   dependencies:
     "@ai-sdk/react": "npm:1.2.12"
     "@emotion/cache": "npm:^11.14.0"
@@ -1669,7 +1669,7 @@ __metadata:
     "@remixicon/react": ^4.2.0
     react: ^18 || ^19
     react-dom: ^18 || ^19
-  checksum: 10c0/07cc7ca34eb780332871d830f7713f4172e9e61108b1a2803f5cc599fe03d4567d34b9a369350f9746d8de46d4dadd3dec3ea1dc24efa16015e03cb11f2fd0a1
+  checksum: 10c0/4607fba4b5351a018c22c4aefaa0c4e3b5fddc506124a6209db6e1d8322605dd56c93ffcfdd57d8bd21915805304316622528416b7f8811bd8068897077bca81
   languageName: node
   linkType: hard
 
@@ -10668,7 +10668,7 @@ __metadata:
     "@eslint/js": "npm:10.0.1"
     "@faker-js/faker": "npm:10.6.0"
     "@mitodl/mit-learn-api-axios": "npm:^2025.6.3"
-    "@mitodl/smoot-design": "npm:6.44.1"
+    "@mitodl/smoot-design": "npm:6.46.0"
     "@mui/lab": "npm:^6.0.1-beta.34"
     "@mui/material": "npm:^7.0.0"
     "@mui/material-nextjs": "npm:^7.0.0"

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.16.1] - 2026-12-16
+
+### Changes
+
+- **Generate support ticket subjects with the support bot's model, falling back to the learner's message** (#243) by zamanafzal@gmail.com
+- **Honor default=False in is_enabled for feature flags** (#256) by mrbertrand@gmail.com
+- **Trim the support review card to what the learner can act on** (#258) by zamanafzal@gmail.com
+- **Show a readable browser and device on Zendesk tickets** (#242) by zamanafzal@gmail.com
+
 ## [2026.12.15.1] - 2026-12-15
 
 ### Changes
