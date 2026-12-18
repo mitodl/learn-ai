@@ -14,6 +14,9 @@ from ai_chatbots import learner_api, tools
 
 log = logging.getLogger(__name__)
 
+# MITx Online's v3 enrollments endpoint returns active enrollments only
+ONLY_ACTIVE = "Only active enrollments; unenrolled and refunded ones aren't shown."
+
 
 def _date(value) -> str:
     parsed = tools._parse_date(value)  # noqa: SLF001
@@ -37,7 +40,17 @@ def _account(user) -> list[str] | None:
         and user.get("id") is not None
     ):
         return None
-    lines = [f"MITx Online user id: {user['id']}"]
+    # Names the signed-in account, which may differ from the ticket's requester
+    lines = [
+        f"{label}: {user[field]}"
+        for label, field in (
+            ("Name", "name"),
+            ("Email", "email"),
+            ("Username", "username"),
+        )
+        if user.get(field)
+    ]
+    lines.append(f"MITx Online user id: {user['id']}")
     # MITx Online's global_id is the learner's Keycloak user id (sub)
     if global_id := user.get("global_id"):
         lines.append(f"Keycloak id: {global_id}")
@@ -93,12 +106,13 @@ def _course_lines(heading: str, summaries: list[dict]) -> list[str]:
 
 def _courses(summaries: list[dict]) -> list[str]:
     if not summaries:
-        return ["Courses: none"]
+        return ["Courses: none", ONLY_ACTIVE]
     current = [s for s in summaries if s["status"] in ("in progress", "upcoming")]
     past = [s for s in summaries if s["status"] == "ended"]
     return [
-        *_course_lines("Current courses (active enrollments):", current),
-        *_course_lines("Past courses (active enrollments):", past),
+        *_course_lines("Current and upcoming courses:", current),
+        *_course_lines("Past courses:", past),
+        ONLY_ACTIVE,
     ]
 
 

@@ -25,6 +25,9 @@ def current_user(**overrides):
     return {
         "id": 12345,
         "global_id": "11111111-2222-3333-4444-555555555555",
+        "name": "Jane Learner",
+        "email": "jane@example.com",
+        "username": "jane-learner",
         "is_authenticated": True,
         "created_on": "2024-03-01T14:22:05.123456Z",
         "b2b_organizations": [ACME, BETA],
@@ -82,29 +85,42 @@ def records(mocker):
 async def test_learner_context_lists_account_organizations_and_courses(records):
     """The field shows the account, organizations and courses, in order."""
     assert await learner_context() == (
+        "Name: Jane Learner\n"
+        "Email: jane@example.com\n"
+        "Username: jane-learner\n"
         "MITx Online user id: 12345\n"
         "Keycloak id: 11111111-2222-3333-4444-555555555555\n"
         "MITx Online account created: 2024-03-01\n"
         "Organizations:\n"
         "- Acme Corp: Acme 2026 cohort (2026-01-01 to 2026-12-31)\n"
         "- Beta Inc: no active contract\n"
-        "Current courses (active enrollments):\n"
+        "Current and upcoming courses:\n"
         "- Intro to Python (course-v1:MITxT+6.00.1x+3T2026) "
         "2026-09-01 to 2026-12-15, in progress, verified\n"
-        "Past courses (active enrollments):\n"
+        "Past courses:\n"
         "- Calculus 1A (course-v1:MITxT+18.01.1x+1T2025) "
-        "2025-01-10 to 2025-04-30, ended, audit, certificate earned"
+        "2025-01-10 to 2025-04-30, ended, audit, certificate earned\n"
+        "Only active enrollments; unenrolled and refunded ones aren't shown."
     )
 
 
-async def test_learner_context_leaves_out_a_missing_keycloak_id(records):
-    """No global_id, no Keycloak line; the rest of the account still shows."""
-    records.user.return_value = current_user(global_id=None)
+@pytest.mark.parametrize(
+    ("field", "label"),
+    [
+        ("name", "Name"),
+        ("email", "Email"),
+        ("username", "Username"),
+        ("global_id", "Keycloak id"),
+    ],
+)
+async def test_learner_context_leaves_out_a_missing_field(records, field, label):
+    """An empty field drops its line; the rest of the account still shows."""
+    records.user.return_value = current_user(**{field: ""})
 
     text = await learner_context()
 
-    assert "Keycloak id" not in text
-    assert text.startswith("MITx Online user id: 12345\nMITx Online account created:")
+    assert f"{label}:" not in text
+    assert "MITx Online user id: 12345\n" in text
 
 
 async def test_learner_context_without_a_session_makes_no_calls(records):
@@ -141,7 +157,7 @@ async def test_learner_context_reports_a_part_it_could_not_read(records):
 
     text = await learner_context()
 
-    assert text.startswith("Current courses (active enrollments):")
+    assert text.startswith("Current and upcoming courses:")
     assert text.endswith("Couldn't check: account")
 
 
@@ -187,7 +203,10 @@ async def test_learner_context_says_when_there_are_no_courses(records):
     """No active enrollments is shown, so it isn't mistaken for a failed check."""
     records.summaries.return_value = []
 
-    assert (await learner_context()).endswith("Courses: none")
+    assert (await learner_context()).endswith(
+        "Courses: none\n"
+        "Only active enrollments; unenrolled and refunded ones aren't shown."
+    )
 
 
 async def test_learner_context_lists_every_run_of_a_retaken_course(records):
@@ -229,9 +248,9 @@ async def test_learner_context_lists_every_run_in_progress_first(records):
     ]
 
     lines = (await learner_context()).split("\n")
-    start = lines.index("Current courses (active enrollments):") + 1
+    start = lines.index("Current and upcoming courses:") + 1
 
-    assert [line.split(" (")[0] for line in lines[start:]] == [
+    assert [line.split(" (")[0] for line in lines[start:-1]] == [
         *(f"- Course {month}" for month in range(8, 0, -1)),
         "- Upcoming 2029",
         "- Upcoming 2028",
@@ -268,7 +287,7 @@ async def test_learner_context_swallows_unexpected_errors(records, answer):
 
     text = await learner_context()
 
-    assert "Current courses (active enrollments):" in text
+    assert "Current and upcoming courses:" in text
     assert text.endswith("Couldn't check: account")
 
 
@@ -278,7 +297,7 @@ async def test_learner_context_reports_malformed_courses_as_unchecked(records):
 
     text = await learner_context()
 
-    assert text.startswith("MITx Online user id: 12345")
+    assert text.startswith("Name: Jane Learner")
     assert text.endswith("Couldn't check: courses")
 
 
