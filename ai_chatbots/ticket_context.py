@@ -116,18 +116,12 @@ def _courses(summaries: list[dict]) -> list[str]:
     ]
 
 
-def _failed(result) -> bool:
-    if not isinstance(result, BaseException):
-        return False
-    # learner_api already logs its own failures
-    if not isinstance(result, learner_api.LearnerAPIError):
-        log.warning("Learner context call failed: %s", type(result).__name__)
-    return True
-
-
 def _part(build, result) -> list[str] | None:
     """Build one part's lines, or None if its call failed or its answer is malformed."""
-    if _failed(result):
+    if isinstance(result, BaseException):
+        # learner_api already logs its own failures
+        if not isinstance(result, learner_api.LearnerAPIError):
+            log.warning("Learner context call failed: %s", type(result).__name__)
         return None
     try:
         return build(result)
@@ -141,27 +135,21 @@ async def learner_context() -> str:
     Describe the signed-in learner's MITx Online account, organizations and
     active enrollments for a support agent. No grades.
 
-    Returns "" without a learner session. Never raises: a part that can't be
-    read becomes a "Couldn't check" line.
+    Call it with the learner's session (see _add_learner_note_later). Never
+    raises: a part that can't be read becomes a "Couldn't check" line.
     """
-    if not learner_api.has_learner_session():
-        return ""
-    try:
-        # Nobody waits on this, so no deadline beyond each request's own timeout
-        user, summaries = await asyncio.gather(
-            learner_api.get_current_user(),
-            tools._summaries(),  # noqa: SLF001
-            return_exceptions=True,
-        )
-        parts = {
-            "account": _part(_account, user),
-            "courses": _part(_courses, summaries),
-        }
-        lines = [line for part in parts.values() for line in part or []]
-        unchecked = [name for name, part in parts.items() if part is None]
-        if unchecked:
-            lines.append(f"Couldn't check: {', '.join(unchecked)}")
-        return "\n".join(lines)
-    except Exception as error:  # noqa: BLE001
-        log.warning("Learner context failed: %s", type(error).__name__)
-        return "Couldn't check: account, courses"
+    # Nobody waits on this, so no deadline beyond each request's own timeout
+    user, summaries = await asyncio.gather(
+        learner_api.get_current_user(),
+        tools._summaries(),  # noqa: SLF001
+        return_exceptions=True,
+    )
+    parts = {
+        "account": _part(_account, user),
+        "courses": _part(_courses, summaries),
+    }
+    lines = [line for part in parts.values() for line in part or []]
+    unchecked = [name for name, part in parts.items() if part is None]
+    if unchecked:
+        lines.append(f"Couldn't check: {', '.join(unchecked)}")
+    return "\n".join(lines)

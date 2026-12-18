@@ -958,18 +958,6 @@ async def test_learner_note_keeps_the_session_after_the_request_ends(
     client.put.assert_awaited_once()
 
 
-async def test_file_support_ticket_adds_no_note_when_there_is_nothing_to_say(
-    learner_note,
-):
-    """No details, no empty note."""
-    learner_note.details.return_value = ""
-
-    await file_support_ticket(**_ticket_args())
-    await _notes_done()
-
-    learner_note.client.put.assert_not_called()
-
-
 async def test_file_support_ticket_adds_no_note_when_filing_fails(mocker, learner_note):
     """No ticket, nothing to note on."""
     learner_note.client.post.return_value = _response(mocker, {}, status_code=500)

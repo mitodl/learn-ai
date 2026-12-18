@@ -254,8 +254,6 @@ async def _put_ticket(client, ticket_id, ticket_data: dict, *, force_refresh=Fal
 async def _add_learner_note(ticket_id) -> None:
     """Add what MITx Online knows about the learner as an internal note."""
     details = await learner_context()
-    if not details:
-        return
     # Explicit: a comment takes the first comment's visibility unless told
     # otherwise, and a public one would email the learner their records.
     update = {

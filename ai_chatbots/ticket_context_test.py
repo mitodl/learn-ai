@@ -72,7 +72,6 @@ CALCULUS = summary(
 @pytest.fixture
 def records(mocker):
     """Patch the learner's records; set .user / .summaries to change them."""
-    mocker.patch.object(learner_api, "has_learner_session", return_value=True)
     user = mocker.patch.object(
         learner_api, "get_current_user", return_value=current_user()
     )
@@ -83,7 +82,7 @@ def records(mocker):
 
 
 async def test_learner_context_lists_account_organizations_and_courses(records):
-    """The field shows the account, organizations and courses, in order."""
+    """The note shows the account, organizations and courses, in order."""
     assert await learner_context() == (
         "Name: Jane Learner\n"
         "Email: jane@example.com\n"
@@ -121,15 +120,6 @@ async def test_learner_context_leaves_out_a_missing_field(records, field, label)
 
     assert f"{label}:" not in text
     assert "MITx Online user id: 12345\n" in text
-
-
-async def test_learner_context_without_a_session_makes_no_calls(records):
-    """No learner session, nothing to add and nothing called."""
-    learner_api.has_learner_session.return_value = False
-
-    assert await learner_context() == ""
-    records.user.assert_not_called()
-    records.summaries.assert_not_called()
 
 
 @pytest.mark.parametrize(
