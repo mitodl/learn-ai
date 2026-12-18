@@ -1134,6 +1134,7 @@ class SupportBotHttpConsumer(BaseBotHttpConsumer):
             # body has no say in it. The header is still whatever the caller
             # sent, so the device is claimed, not proven.
             user_agent=request_header(self.scope, b"user-agent"),
+            accept_language=request_header(self.scope, b"accept-language"),
         )
 
     def process_extra_state(self, data: dict) -> dict:

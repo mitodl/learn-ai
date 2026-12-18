@@ -93,6 +93,7 @@ ZENDESK_ARTICLE_SEARCH_PATH = "/api/v2/help_center/articles/search.json"
 
 # Zendesk ticket creation endpoint, appended to the API base url
 ZENDESK_TICKET_PATH = "/api/v2/tickets.json"
+ZENDESK_TICKET_UPDATE_PATH = "/api/v2/tickets/{ticket_id}.json"
 
 # Zendesk OAuth token endpoint, appended to the API base url. Used to mint a
 # client_credentials access token for ticket creation.

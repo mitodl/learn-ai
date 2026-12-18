@@ -15,6 +15,7 @@ from ai_chatbots.learner_api import (
     forwarded_learner_session,
     get_course_certificate,
     get_course_dates,
+    get_current_user,
     get_enrollments,
     get_profile,
     get_program_certificate,
@@ -84,7 +85,13 @@ def signed_in_scope(mocker):
 
 @pytest.mark.parametrize(
     "operation",
-    [get_enrollments, get_program_enrollments, get_program_certificates, get_profile],
+    [
+        get_enrollments,
+        get_program_enrollments,
+        get_program_certificates,
+        get_profile,
+        get_current_user,
+    ],
 )
 async def test_learn_calls_send_only_the_learn_session(
     requests_sent, signed_in_scope, operation
@@ -107,6 +114,15 @@ async def test_profile_reads_the_learners_own(requests_sent, signed_in_scope):
 
     (request,) = requests_sent
     assert request.url.path == "/api/v0/profiles/me/"
+
+
+async def test_current_user_reads_the_learners_own(requests_sent, signed_in_scope):
+    """The MITx Online account comes from its "current_user" route, never a named user."""
+    with forwarded_learner_session(signed_in_scope):
+        await get_current_user()
+
+    (request,) = requests_sent
+    assert request.url.path == "/mitxonline/api/v0/users/current_user/"
 
 
 async def test_course_dates_send_only_the_edx_session(requests_sent, signed_in_scope):
