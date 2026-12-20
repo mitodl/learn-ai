@@ -135,40 +135,45 @@ async def test_learner_context_skips_an_empty_account_section(records):
 
 
 @pytest.mark.parametrize(
-    "answer",
+    ("user", "summaries", "start", "unchecked"),
     [
-        {"is_authenticated": False, "id": None, "b2b_organizations": []},
-        current_user(id=None),
-        current_user(is_authenticated="true"),
+        *(
+            (user, [PYTHON], "Current and upcoming courses:", "account")
+            for user in (
+                # First three: a dead session gets 200 with an anonymous user
+                {"is_authenticated": False, "id": None, "b2b_organizations": []},
+                current_user(id=None),
+                current_user(is_authenticated="true"),
+                learner_api.LearnerAPIError("get_current_user", 500),
+                current_user(b2b_organizations=["not a dict"]),
+                current_user(
+                    b2b_organizations=[{"name": None, "contracts": [{"name": None}]}]
+                ),
+                current_user(created_on=12),
+                ["not", "a", "dict"],
+            )
+        ),
+        (current_user(), [{"status": "ended"}], "Name: Jane Learner", "courses"),
+        (
+            learner_api.LearnerAPIError("get_current_user"),
+            learner_api.LearnerAPIError("get_enrollments"),
+            "Couldn't check: account, courses",
+            "account, courses",
+        ),
     ],
 )
-async def test_learner_context_treats_an_anonymous_answer_as_unchecked(records, answer):
-    """A dead session gets 200 with an anonymous user, which isn't "no organizations"."""
-    records.user.return_value = answer
+async def test_learner_context_reports_a_part_it_could_not_read(
+    records, user, summaries, start, unchecked
+):
+    """A failed, anonymous or malformed part is named as unchecked; the rest shows."""
+    # A list side_effect raises an exception item and returns anything else
+    records.user.side_effect = [user]
+    records.summaries.side_effect = [summaries]
 
     text = await learner_context()
 
-    assert "Organizations" not in text
-    assert "Keycloak id" not in text
-    assert text.endswith("Couldn't check: account")
-
-
-async def test_learner_context_reports_a_part_it_could_not_read(records):
-    """A failed call leaves out that part and says so; the rest still shows."""
-    records.user.side_effect = learner_api.LearnerAPIError("get_current_user", 500)
-
-    text = await learner_context()
-
-    assert text.startswith("Current and upcoming courses:")
-    assert text.endswith("Couldn't check: account")
-
-
-async def test_learner_context_reports_both_parts_failing(records):
-    """Both calls failing gives one line naming both."""
-    records.user.side_effect = learner_api.LearnerAPIError("get_current_user")
-    records.summaries.side_effect = learner_api.LearnerAPIError("get_enrollments")
-
-    assert await learner_context() == "Couldn't check: account, courses"
+    assert text.startswith(start)
+    assert text.endswith(f"Couldn't check: {unchecked}")
 
 
 @pytest.mark.parametrize(
@@ -229,39 +234,23 @@ async def test_learner_context_lists_every_run_of_a_retaken_course(records):
 
 async def test_learner_context_lists_every_run_by_course_id(records):
     """Every run shows, sorted by course id whatever its status or start."""
+    # 12 runs: more than the old cap of 10
+    letters = "CADBHEJGLFKI"
     records.summaries.return_value = [
         summary(
             f"Course {letter}",
             f"course-v1:MITxT+{letter}+2026",
-            f"2026-{month:02}-01T00:00:00Z",
+            f"2026-{12 - index:02}-01T00:00:00Z",
             None,
-            status,
+            ("in progress", "upcoming")[index % 2],
         )
-        for letter, month, status in (
-            ("C", 1, "in progress"),
-            ("A", 9, "upcoming"),
-            ("D", 3, "upcoming"),
-            ("B", 5, "in progress"),
-        )
-    ] + [
-        summary(
-            f"Course E{number}",
-            f"course-v1:MITxT+E{number}+2026",
-            "2026-02-01T00:00:00Z",
-            None,
-            "in progress",
-        )
-        for number in range(1, 9)
+        for index, letter in enumerate(letters)
     ]
 
     current = (await learner_context()).split("\n\n")[2].split("\n")
 
     assert [line.split(" (")[0] for line in current[1:]] == [
-        "- Course A",
-        "- Course B",
-        "- Course C",
-        "- Course D",
-        *(f"- Course E{number}" for number in range(1, 9)),
+        f"- Course {letter}" for letter in sorted(letters)
     ]
 
 
@@ -277,35 +266,6 @@ async def test_learner_context_never_prints_grades(records):
     assert "0.87" not in text
     assert ", B" not in text
     assert "grade" not in text.lower()
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        current_user(b2b_organizations=["not a dict"]),
-        current_user(b2b_organizations=[{"name": None, "contracts": [{"name": None}]}]),
-        current_user(created_on=12),
-        ["not", "a", "dict"],
-    ],
-)
-async def test_learner_context_swallows_unexpected_errors(records, answer):
-    """A malformed account answer is reported as unchecked; the courses still show."""
-    records.user.return_value = answer
-
-    text = await learner_context()
-
-    assert "Current and upcoming courses:" in text
-    assert text.endswith("Couldn't check: account")
-
-
-async def test_learner_context_reports_malformed_courses_as_unchecked(records):
-    """A malformed enrollment summary is reported as unchecked; the account still shows."""
-    records.summaries.return_value = [{"status": "ended"}]
-
-    text = await learner_context()
-
-    assert text.startswith("Name: Jane Learner")
-    assert text.endswith("Couldn't check: courses")
 
 
 @pytest.mark.parametrize(

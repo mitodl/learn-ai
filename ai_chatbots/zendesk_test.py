@@ -900,24 +900,13 @@ async def test_file_support_ticket_does_not_wait_for_the_learner_note(
     learner_note.client.put.assert_awaited_once()
 
 
-async def test_file_support_ticket_adds_no_note_without_a_learner_session(
-    learner_note,
+@pytest.mark.parametrize(("enabled", "signed_in"), [(True, False), (False, True)])
+async def test_file_support_ticket_adds_no_note_without_a_session_or_the_setting(
+    settings, learner_note, enabled, signed_in
 ):
-    """An anonymous learner has no records to look up."""
-    zendesk.learner_api.has_learner_session.return_value = False
-
-    await file_support_ticket(**_ticket_args())
-    await _notes_done()
-
-    learner_note.details.assert_not_called()
-    learner_note.client.put.assert_not_called()
-
-
-async def test_file_support_ticket_adds_no_note_when_switched_off(
-    settings, learner_note
-):
-    """AI_SUPPORT_LEARNER_NOTE off skips the lookups as well as the note."""
-    settings.AI_SUPPORT_LEARNER_NOTE = False
+    """No session or AI_SUPPORT_LEARNER_NOTE off skips the lookups and the note."""
+    settings.AI_SUPPORT_LEARNER_NOTE = enabled
+    zendesk.learner_api.has_learner_session.return_value = signed_in
 
     await file_support_ticket(**_ticket_args())
     await _notes_done()
