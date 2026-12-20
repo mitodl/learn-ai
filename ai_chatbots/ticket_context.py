@@ -51,7 +51,8 @@ def _account(user) -> list[str] | None:
         for label, field in (
             ("Name", "name"),
             ("Email", "email"),
-            ("Username", "username"),
+            # MITx Online fills username from edx_username, not the Learn username
+            ("edX username", "username"),
         )
         if user.get(field)
     ]

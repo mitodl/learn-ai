@@ -86,7 +86,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
     assert await learner_context() == (
         "Name: Jane Learner\n"
         "Email: jane@example.com\n"
-        "Username: jane-learner\n"
+        "edX username: jane-learner\n"
         "Keycloak id: 11111111-2222-3333-4444-555555555555\n"
         "Account created: 2024-03-01 14:22:05 UTC\n"
         "\n"
@@ -111,7 +111,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
     [
         ("name", "Name"),
         ("email", "Email"),
-        ("username", "Username"),
+        ("username", "edX username"),
         ("global_id", "Keycloak id"),
     ],
 )
