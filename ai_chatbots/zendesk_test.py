@@ -838,6 +838,7 @@ LEARNER_DETAILS = "Username: jane-learner\nCourses: none"
 def learner_note(mocker, zendesk_ticket_settings, mock_httpx_async_client):
     """Set up a signed-in learner with details to note, and a client that takes a PUT."""
     zendesk_ticket_settings.AI_SUPPORT_LEARNER_NOTE = True
+    zendesk_ticket_settings.LEARNER_API_LEARN_COOKIE_NAME = "learn_session"
     mocker.patch.object(zendesk.learner_api, "has_learner_session", return_value=True)
     details = mocker.patch.object(
         zendesk, "learner_context", mocker.AsyncMock(return_value=LEARNER_DETAILS)
@@ -911,6 +912,21 @@ async def test_file_support_ticket_adds_no_note_without_a_session_or_the_setting
     await file_support_ticket(**_ticket_args())
     await _notes_done()
 
+    learner_note.details.assert_not_called()
+    learner_note.client.put.assert_not_called()
+
+
+async def test_file_support_ticket_warns_when_the_learn_cookie_name_is_empty(
+    settings, learner_note, caplog
+):
+    """With no cookie name no ticket can get a note, so each filing says why."""
+    settings.LEARNER_API_LEARN_COOKIE_NAME = ""
+
+    with caplog.at_level(logging.WARNING, logger="ai_chatbots.zendesk"):
+        await file_support_ticket(**_ticket_args())
+    await _notes_done()
+
+    assert "LEARNER_API_LEARN_COOKIE_NAME is empty, so ticket 4821" in caplog.text
     learner_note.details.assert_not_called()
     learner_note.client.put.assert_not_called()
 

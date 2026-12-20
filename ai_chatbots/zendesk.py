@@ -286,7 +286,16 @@ def _add_learner_note_later(ticket_id) -> None:
     Look up the learner and note it on the ticket after the learner has their
     answer. The task copies this request's context, learner session included.
     """
-    if not (settings.AI_SUPPORT_LEARNER_NOTE and learner_api.has_learner_session()):
+    if not settings.AI_SUPPORT_LEARNER_NOTE:
+        return
+    if not settings.LEARNER_API_LEARN_COOKIE_NAME:
+        log.warning(
+            "AI_SUPPORT_LEARNER_NOTE is on but LEARNER_API_LEARN_COOKIE_NAME is "
+            "empty, so ticket %s gets no learner note",
+            ticket_id,
+        )
+        return
+    if not learner_api.has_learner_session():
         return
     task = asyncio.create_task(_add_learner_note(ticket_id))
     _note_tasks.add(task)

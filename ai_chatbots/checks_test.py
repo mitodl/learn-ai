@@ -3,7 +3,11 @@
 import pytest
 
 from ai_chatbots.chatbots import CanvasSyllabusBot, SupportBot, SyllabusBot
-from ai_chatbots.checks import check_decision_model, check_default_models
+from ai_chatbots.checks import (
+    check_decision_model,
+    check_default_models,
+    check_learner_note,
+)
 
 RETIRED_MODEL = "gemini/gemini-3-pro-preview"
 
@@ -99,3 +103,21 @@ def test_azure_decision_model_without_an_endpoint_is_an_error(
     settings.OL_LLM_AZURE_DECISION_ENDPOINT = ""
 
     assert [error.id for error in check_decision_model(None)] == ["ai_chatbots.E003"]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "cookie_name", "expected"),
+    [
+        (True, "", ["ai_chatbots.W002"]),
+        (True, "learn_session", []),
+        (False, "", []),
+    ],
+)
+def test_learner_note_needs_the_learn_cookie_name(
+    settings, enabled, cookie_name, expected
+):
+    """The note can't see a Learn session without the cookie name."""
+    settings.AI_SUPPORT_LEARNER_NOTE = enabled
+    settings.LEARNER_API_LEARN_COOKIE_NAME = cookie_name
+
+    assert [error.id for error in check_learner_note(None)] == expected
