@@ -4,7 +4,6 @@
 
 import pytest
 from rest_framework.test import APIClient
-from rest_framework_jwt.settings import api_settings
 
 from main.factories import UserFactory
 
@@ -40,18 +39,6 @@ def logged_in_profile(client):
     user = UserFactory.create(username="george")
     client.force_login(user)
     return user.profile
-
-
-@pytest.fixture
-def jwt_token(db, user, client, rf, settings):  # noqa: ARG001
-    """Creates a JWT token for a regular user"""  # noqa: D401
-    jwt_payload_handler = api_settings.JWT_PAYLOAD_HANDLER
-    jwt_encode_handler = api_settings.JWT_ENCODE_HANDLER
-    payload = jwt_payload_handler(user)
-    token = jwt_encode_handler(payload)
-    client.cookies[settings.MITOL_COOKIE_NAME] = token
-    rf.cookies.load({settings.MITOL_COOKIE_NAME: token})
-    return token
 
 
 @pytest.fixture

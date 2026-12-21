@@ -1,19 +1,7 @@
 """Tests for authentication"""
 
-import zoneinfo
-from datetime import datetime, timedelta
-
-from django.conf import settings
-from rest_framework_jwt.settings import api_settings
-
 from main.auth_utils import get_encoded_and_signed_subscription_token
-from main.authentication import (
-    IgnoreExpiredJwtAuthentication,
-    StatelessTokenAuthentication,
-)
-
-jwt_payload_handler = api_settings.JWT_PAYLOAD_HANDLER
-jwt_encode_handler = api_settings.JWT_ENCODE_HANDLER
+from main.authentication import StatelessTokenAuthentication
 
 
 def test_stateless_token_authentication_expired(rf):
@@ -61,25 +49,4 @@ def test_stateless_token_authentication_no_user(rf, user):
     user.delete()
     request = rf.get("index", HTTP_AUTHORIZATION=f"Token {token}")
     authentication = StatelessTokenAuthentication()
-    assert authentication.authenticate(request) is None
-
-
-def test_ignore_expired_jwt_authentication_valid(rf, user):
-    """Tests that IgnoreExpiredJwtAuthentication returns None if token is valid"""
-    payload = jwt_payload_handler(user)
-    token = jwt_encode_handler(payload)
-    request = rf.get("index", HTTP_AUTHORIZATION=f"Bearer {token}")
-    authentication = IgnoreExpiredJwtAuthentication()
-    assert authentication.authenticate(request) == (user, token)
-
-
-def test_ignore_expired_jwt_authentication_expired(rf, user):
-    """Tests that IgnoreExpiredJwtAuthentication returns None if token is expired"""
-    payload = jwt_payload_handler(user)
-    payload["exp"] = datetime.now(tz=zoneinfo.ZoneInfo(settings.TIME_ZONE)) - timedelta(
-        seconds=100
-    )
-    token = jwt_encode_handler(payload)
-    request = rf.get("index", HTTP_AUTHORIZATION=f"Bearer {token}")
-    authentication = IgnoreExpiredJwtAuthentication()
     assert authentication.authenticate(request) is None
