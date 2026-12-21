@@ -828,6 +828,10 @@ def _enrollment_summary(enrollment: dict, now: datetime) -> dict:
         "status": _run_status(run, now),
         "self_paced": run.get("is_self_paced"),
         "enrollment_mode": enrollment.get("enrollment_mode"),
+        "upgrade_deadline": run.get("upgrade_deadline"),
+        "is_upgradable": run.get("is_upgradable"),
+        "b2b_contract_id": enrollment.get("b2b_contract_id"),
+        "b2b_organization_id": enrollment.get("b2b_organization_id"),
         "grade": {
             "percent": grade.get("grade_percent"),
             "letter": grade.get("letter_grade"),
