@@ -101,6 +101,14 @@ def _programs(enrollments: list[dict]) -> list[str]:
     # No contract: v3 doesn't say which one a program enrollment came through
     for enrollment in enrollments:
         summary = tools._program_enrollment_summary(enrollment)  # noqa: SLF001
+        # The summary fills gaps with None; a gap here means the record is bad
+        if not (
+            summary["program_title"]
+            and summary["program_id"]
+            and "certificate" in enrollment
+        ):
+            msg = "incomplete program enrollment"
+            raise ValueError(msg)
         mode = enrollment["enrollment_mode"]
         details = [
             PROGRAM_MODES.get(mode, mode),
@@ -128,11 +136,11 @@ def _upgrade(summary: dict) -> str:
         return ""
     # The time too: a deadline at midnight UTC closes as that date starts
     deadline = _timestamp(summary["upgrade_deadline"])
-    if summary["is_upgradable"]:
-        return f"can upgrade until {deadline}" if deadline else "can upgrade"
     closes = tools._parse_date(summary["upgrade_deadline"])  # noqa: SLF001
     if closes and closes < datetime.now(tz=UTC):
         return f"upgrade closed {deadline}"
+    if summary["is_upgradable"]:
+        return f"can upgrade until {deadline}" if deadline else "can upgrade"
     # MITx Online says no: the run isn't live, or has no upgrade product or
     # verified mode
     return "can't upgrade"

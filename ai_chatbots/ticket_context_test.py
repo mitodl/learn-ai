@@ -352,6 +352,7 @@ async def test_learner_context_lists_programs(records, settings, programs, expec
         # A 200 that isn't a list isn't "no programs"
         None,
         {},
+        [{"program": None, "certificate": None, "enrollment_mode": "upgrade"}],
     ],
 )
 async def test_learner_context_reports_programs_it_could_not_read(records, programs):
@@ -413,6 +414,13 @@ async def test_learner_context_names_the_contract_a_course_came_through(
             "audit, upgrade closed 2020-11-01 00:00:00 UTC",
         ),
         ("audit", False, "2999-01-15T00:00:00Z", "audit, can't upgrade\n"),
+        # A passed deadline reads as closed even if MITx Online says upgradable
+        (
+            "audit",
+            True,
+            "2020-11-01T00:00:00Z",
+            "audit, upgrade closed 2020-11-01 00:00:00 UTC",
+        ),
         ("audit", False, None, "audit, can't upgrade\n"),
         ("audit", None, None, "in progress, audit\n"),
         ("verified", True, None, "in progress, verified\n"),
