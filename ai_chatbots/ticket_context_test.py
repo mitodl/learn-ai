@@ -14,7 +14,6 @@ ACME = {
             "name": "Acme 2026 cohort",
             "contract_start": "2026-01-01T00:00:00Z",
             "contract_end": "2026-12-31T23:59:59Z",
-            "programs": [3],
         }
     ],
 }
@@ -121,7 +120,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "- Beta Inc: no active contract\n"
         "\n"
         "Programs:\n"
-        "- Universal AI (program-v1:UAI) verified, in contract Acme 2026 cohort\n"
+        "- Universal AI (program-v1:UAI) verified\n"
         "\n"
         "Current and upcoming courses:\n"
         "- Intro to Python (course-v1:MITxT+6.00.1x+3T2026) "
@@ -336,7 +335,7 @@ async def test_learner_context_keeps_a_date_when_the_other_is_missing(
     ],
 )
 async def test_learner_context_lists_programs(records, settings, programs, expected):
-    """A program outside the learner's active contracts names none; a certificate links."""
+    """A program shows its mode; an earned certificate links."""
     settings.LEARNER_API_MITXONLINE_BASE_URL = "https://mitxonline.mit.edu/"
     records.programs.return_value = programs
 
@@ -345,7 +344,13 @@ async def test_learner_context_lists_programs(records, settings, programs, expec
 
 @pytest.mark.parametrize(
     "programs",
-    [learner_api.LearnerAPIError("get_program_enrollments", 500), [{"program": None}]],
+    [
+        learner_api.LearnerAPIError("get_program_enrollments", 500),
+        [{"program": None}],
+        # A 200 that isn't a list isn't "no programs"
+        None,
+        {},
+    ],
 )
 async def test_learner_context_reports_programs_it_could_not_read(records, programs):
     """A failed or malformed program call is named as unchecked; courses still show."""
@@ -363,6 +368,18 @@ async def test_learner_context_reports_programs_it_could_not_read(records, progr
     [
         (7, current_user(), "verified, via contract Acme 2026 cohort\n"),
         (8, current_user(), "verified, via Acme Corp, contract no longer active\n"),
+        # A contract with no name falls back for every course, not just its own
+        (
+            7,
+            current_user(b2b_organizations=[{**ACME, "contracts": [{"id": 7}]}]),
+            "verified, via B2B contract 7\n",
+        ),
+        # An org with no contract list keeps the other orgs' contract names
+        (
+            7,
+            current_user(b2b_organizations=[{**BETA, "contracts": None}, ACME]),
+            "verified, via contract Acme 2026 cohort\n",
+        ),
         (8, learner_api.LearnerAPIError("get_current_user"), "via B2B contract 8\n"),
         (None, current_user(), "in progress, verified\n"),
     ],

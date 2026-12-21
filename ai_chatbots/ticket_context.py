@@ -79,35 +79,28 @@ def _account(user) -> list[str] | None:
 
 
 def _b2b(user) -> tuple[dict, dict]:
-    """Map the account's active contracts, and its organizations' names, by id."""
+    """Map the account's active contracts' and organizations' names by id."""
     contracts, organizations = {}, {}
-    for organization in user["b2b_organizations"]:
+    for organization in user.get("b2b_organizations") or []:
         organizations[organization["id"]] = organization["name"]
-        for contract in organization["contracts"]:
-            contracts[contract["id"]] = contract
+        for contract in organization.get("contracts") or []:
+            contracts[contract["id"]] = contract["name"]
     return contracts, organizations
 
 
-def _programs(enrollments: list[dict], contracts: dict) -> list[str]:
+def _programs(enrollments: list[dict]) -> list[str]:
+    # A 200 that isn't a list would otherwise read as "no programs"
+    if not isinstance(enrollments, list):
+        raise TypeError(type(enrollments).__name__)
     if not enrollments:
         return ["Programs: none"]
     lines = ["Programs:"]
+    # No contract: v3 doesn't say which one a program enrollment came through
     for enrollment in enrollments:
         program, certificate = enrollment["program"], enrollment["certificate"]
-        # v3 doesn't say which contract a program came through, only which
-        # active contracts include it
-        contract = next(
-            (
-                contract["name"]
-                for contract in contracts.values()
-                if program["id"] in (contract.get("programs") or [])
-            ),
-            "",
-        )
         details = [
             enrollment["enrollment_mode"],
             "certificate earned" if certificate else "",
-            f"in contract {contract}" if contract else "",
         ]
         lines.append(
             f"- {program['title']} ({program['readable_id']}) "
@@ -139,7 +132,7 @@ def _via(summary: dict, contracts: dict, organizations: dict) -> str:
     if contract_id is None:
         return ""
     if contract_id in contracts:
-        return f"via contract {contracts[contract_id]['name']}"
+        return f"via contract {contracts[contract_id]}"
     # The account lists active contracts only
     if organization := organizations.get(summary["b2b_organization_id"]):
         return f"via {organization}, contract no longer active"
@@ -231,7 +224,7 @@ async def learner_context() -> str:
         b2b = ({}, {})
     parts = {
         "account": _part(_account, user),
-        "programs": _part(_programs, programs, b2b[0]),
+        "programs": _part(_programs, programs),
         "courses": _part(_courses, summaries, b2b),
     }
     sections = [section for part in parts.values() for section in part or [] if section]
