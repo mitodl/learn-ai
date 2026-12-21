@@ -16,6 +16,9 @@ log = logging.getLogger(__name__)
 
 # MITx Online's v3 course and program enrollment endpoints return active ones only
 ONLY_ACTIVE = "Only active enrollments; unenrolled and refunded ones aren't shown."
+# MITx Online's program modes: "upgrade" is bought or granted through a B2B
+# contract; "verified" is an old value it no longer treats as upgraded
+PROGRAM_MODES = {"upgrade": "upgraded", "verified": "verified (old mode, not upgraded)"}
 
 
 def _date(value) -> str:
@@ -98,9 +101,13 @@ def _programs(enrollments: list[dict]) -> list[str]:
     # No contract: v3 doesn't say which one a program enrollment came through
     for enrollment in enrollments:
         summary = tools._program_enrollment_summary(enrollment)  # noqa: SLF001
+        mode = enrollment["enrollment_mode"]
         details = [
-            enrollment["enrollment_mode"],
-            "certificate earned" if summary["certificate_earned"] else "",
+            PROGRAM_MODES.get(mode, mode),
+            # The link line below says it, when there is one
+            "certificate earned"
+            if summary["certificate_earned"] and not summary["certificate_url"]
+            else "",
         ]
         lines.append(
             f"- {summary['program_title']} ({summary['program_id']}) "
@@ -112,8 +119,12 @@ def _programs(enrollments: list[dict]) -> list[str]:
 
 
 def _upgrade(summary: dict) -> str:
-    # Older MITx Online payloads have no is_upgradable
-    if summary["enrollment_mode"] != "audit" or summary["is_upgradable"] is None:
+    # The dashboard stops offering an upgrade once a run ends
+    if (
+        summary["enrollment_mode"] != "audit"
+        or summary["status"] == "ended"
+        or summary["is_upgradable"] is None
+    ):
         return ""
     # The time too: a deadline at midnight UTC closes as that date starts
     deadline = _timestamp(summary["upgrade_deadline"])
@@ -122,8 +133,8 @@ def _upgrade(summary: dict) -> str:
     closes = tools._parse_date(summary["upgrade_deadline"])  # noqa: SLF001
     if closes and closes < datetime.now(tz=UTC):
         return f"upgrade closed {deadline}"
-    # The run isn't live, or has no upgrade product or verified mode
-    # (the payload doesn't say which)
+    # MITx Online says no: the run isn't live, or has no upgrade product or
+    # verified mode
     return "can't upgrade"
 
 
@@ -133,9 +144,10 @@ def _via(summary: dict, contracts: dict, organizations: dict) -> str:
         return ""
     if contract_id in contracts:
         return f"via contract {contracts[contract_id]}"
-    # The account lists active contracts only
+    # The account lists only active contracts the learner is in, so a missing
+    # one may have ended or dropped them; the note doesn't guess which
     if organization := organizations.get(summary["b2b_organization_id"]):
-        return f"via {organization}, contract no longer active"
+        return f"via {organization} contract {contract_id}"
     return f"via B2B contract {contract_id}"
 
 
@@ -160,7 +172,9 @@ def _course_block(heading: str, summaries: list[dict], b2b: tuple) -> str:
             "self-paced" if summary["self_paced"] else "",
             summary["enrollment_mode"],
             _upgrade(summary),
-            "certificate earned" if summary["certificate_earned"] else "",
+            "certificate earned"
+            if summary["certificate_earned"] and not summary["certificate_url"]
+            else "",
             _via(summary, *b2b),
         ]
         lines.append(

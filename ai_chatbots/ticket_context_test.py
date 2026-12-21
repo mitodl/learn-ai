@@ -1,5 +1,7 @@
 """Tests for the learner context put on support tickets"""
 
+import re
+
 import pytest
 
 from ai_chatbots import learner_api, tools
@@ -62,7 +64,7 @@ def program(**overrides):
     return {
         "program": {"title": "Universal AI", "readable_id": "program-v1:UAI", "id": 3},
         "certificate": None,
-        "enrollment_mode": "verified",
+        "enrollment_mode": "upgrade",
         **overrides,
     }
 
@@ -120,7 +122,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "- Beta Inc: no active contract\n"
         "\n"
         "Programs:\n"
-        "- Universal AI (program-v1:UAI) verified\n"
+        "- Universal AI (program-v1:UAI) upgraded\n"
         "\n"
         "Current and upcoming courses:\n"
         "- Intro to Python (course-v1:MITxT+6.00.1x+3T2026) "
@@ -129,8 +131,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "\n"
         "Past courses:\n"
         "- Calculus 1A (course-v1:MITxT+18.01.1x+1T2025) "
-        "2025-01-10 to 2025-04-30, ended, self-paced, audit, "
-        "upgrade closed 2025-03-01 00:00:00 UTC, certificate earned\n"
+        "2025-01-10 to 2025-04-30, ended, self-paced, audit\n"
         "  Certificate: https://mitxonline.mit.edu/certificate/abc/\n"
         "\n"
         "Only active enrollments; unenrolled and refunded ones aren't shown."
@@ -296,7 +297,8 @@ async def test_learner_context_never_prints_grades(records):
     assert "87" not in text
     assert "0.87" not in text
     assert ", B" not in text
-    assert "grade" not in text.lower()
+    # "upgrade" is fine; the word "grade" isn't
+    assert not re.search(r"\bgrade\b", text, re.IGNORECASE)
 
 
 @pytest.mark.parametrize(
@@ -329,7 +331,7 @@ async def test_learner_context_keeps_a_date_when_the_other_is_missing(
                 )
             ],
             "Programs:\n"
-            "- Data (program-v1:D) audit, certificate earned\n"
+            "- Data (program-v1:D) audit\n"
             "  Certificate: https://mitxonline.mit.edu/certificate/program/x/",
         ),
     ],
@@ -367,7 +369,7 @@ async def test_learner_context_reports_programs_it_could_not_read(records, progr
     ("contract_id", "user", "expected"),
     [
         (7, current_user(), "verified, via contract Acme 2026 cohort\n"),
-        (8, current_user(), "verified, via Acme Corp, contract no longer active\n"),
+        (8, current_user(), "verified, via Acme Corp contract 8\n"),
         # A contract with no name falls back for every course, not just its own
         (
             7,
@@ -486,3 +488,34 @@ async def test_learner_context_says_enrollments_are_active_only(
     records.summaries.side_effect = [summaries]
 
     assert ("Only active enrollments" in await learner_context()) is caveat
+
+
+@pytest.mark.parametrize(
+    ("mode", "label"),
+    [
+        ("upgrade", "upgraded"),
+        ("verified", "verified (old mode, not upgraded)"),
+        ("audit", "audit"),
+    ],
+)
+async def test_learner_context_names_the_program_mode(records, mode, label):
+    """An "upgrade" program was bought or granted; an old "verified" one wasn't."""
+    records.programs.return_value = [program(enrollment_mode=mode)]
+
+    assert f"- Universal AI (program-v1:UAI) {label}\n" in await learner_context()
+
+
+async def test_learner_context_leaves_the_upgrade_off_ended_runs(records):
+    """The dashboard stops offering an upgrade once a run ends, so the note does too."""
+    records.summaries.return_value = [
+        {**CALCULUS, "is_upgradable": True, "upgrade_deadline": None}
+    ]
+
+    assert "ended, self-paced, audit\n" in await learner_context()
+
+
+async def test_learner_context_says_certificate_earned_only_without_a_link(records):
+    """The link line already says it; the word stays only if there's no link."""
+    records.summaries.return_value = [{**CALCULUS, "certificate_url": None}]
+
+    assert "audit, certificate earned\n" in await learner_context()
