@@ -2736,14 +2736,12 @@ async def test_try_to_answer_keeps_the_review_block_out_of_the_attempt(
     assert [msg.content for msg in sent] == ["I can't log in", "and my grade?"]
 
 
-async def _support_bot(
-    mocker, mock_checkpointer, prior_messages, state=None, user_agent=""
-):
+async def _support_bot(mocker, mock_checkpointer, prior_messages, state=None, **kwargs):
     """Build a SupportBot whose thread already holds prior_messages, LLM stubbed."""
     thread_id = uuid4().hex
     await UserChatSession.objects.acreate(thread_id=thread_id, agent="SupportBot")
     chatbot = await sync_to_async(SupportBot)(
-        "anonymous", mock_checkpointer, thread_id=thread_id, user_agent=user_agent
+        "anonymous", mock_checkpointer, thread_id=thread_id, **kwargs
     )
     # Write the thread's starting point through the graph rather than stubbing
     # the read, so what one turn accumulates is what the next turn sees.
@@ -3537,6 +3535,7 @@ async def test_support_bot_files_with_the_requests_browser(mocker, mock_checkpoi
         [HumanMessage(SUPPORT_PROBLEM)],
         state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
         user_agent="Mozilla/5.0 (iPhone)",
+        accept_language="fr-CA,fr;q=0.9",
     )
 
     async for _ in chatbot.get_completion(
@@ -3545,6 +3544,7 @@ async def test_support_bot_files_with_the_requests_browser(mocker, mock_checkpoi
         pass
 
     assert mock_file.call_args.kwargs["user_agent"] == "Mozilla/5.0 (iPhone)"
+    assert mock_file.call_args.kwargs["accept_language"] == "fr-CA,fr;q=0.9"
 
 
 @pytest.mark.asyncio
@@ -3567,6 +3567,7 @@ async def test_support_bot_files_without_a_browser(mocker, mock_checkpointer):
         pass
 
     assert mock_file.call_args.kwargs["user_agent"] == ""
+    assert mock_file.call_args.kwargs["accept_language"] == ""
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,285 @@
+"""Tests for the learner context put on support tickets"""
+
+import pytest
+
+from ai_chatbots import learner_api, tools
+from ai_chatbots.ticket_context import learner_context
+
+ACME = {
+    "id": 1,
+    "name": "Acme Corp",
+    "contracts": [
+        {
+            "id": 7,
+            "name": "Acme 2026 cohort",
+            "contract_start": "2026-01-01T00:00:00Z",
+            "contract_end": "2026-12-31T23:59:59Z",
+        }
+    ],
+}
+BETA = {"id": 2, "name": "Beta Inc", "contracts": []}
+
+
+def current_user(**overrides):
+    """Build a signed-in MITx Online current_user answer."""
+    return {
+        "id": 12345,
+        "global_id": "11111111-2222-3333-4444-555555555555",
+        "name": "Jane Learner",
+        "email": "jane@example.com",
+        "username": "jane-learner",
+        "is_authenticated": True,
+        "created_on": "2024-03-01T14:22:05.123456Z",
+        "b2b_organizations": [ACME, BETA],
+        **overrides,
+    }
+
+
+def summary(title, run_id, start, end, status, **overrides):
+    """Build an enrollment summary, as tools._summaries() returns it."""
+    return {
+        "course_title": title,
+        "course_id": run_id.rsplit("+", 1)[0],
+        "run_id": run_id,
+        "start_date": start,
+        "end_date": end,
+        "status": status,
+        "enrollment_mode": "audit",
+        "grade": None,
+        "certificate_earned": False,
+        **overrides,
+    }
+
+
+PYTHON = summary(
+    "Intro to Python",
+    "course-v1:MITxT+6.00.1x+3T2026",
+    "2026-09-01T00:00:00Z",
+    "2026-12-15T00:00:00Z",
+    "in progress",
+    enrollment_mode="verified",
+)
+CALCULUS = summary(
+    "Calculus 1A",
+    "course-v1:MITxT+18.01.1x+1T2025",
+    "2025-01-10T00:00:00Z",
+    "2025-04-30T00:00:00Z",
+    "ended",
+    certificate_earned=True,
+)
+
+
+@pytest.fixture
+def records(mocker):
+    """Patch the learner's records; set .user / .summaries to change them."""
+    user = mocker.patch.object(
+        learner_api, "get_current_user", return_value=current_user()
+    )
+    summaries = mocker.patch.object(
+        tools, "_summaries", return_value=[CALCULUS, PYTHON]
+    )
+    return mocker.Mock(user=user, summaries=summaries)
+
+
+async def test_learner_context_lists_account_organizations_and_courses(records):
+    """The note shows the account, organizations and courses, a blank line apart."""
+    assert await learner_context() == (
+        "Name: Jane Learner\n"
+        "Email: jane@example.com\n"
+        "edX username: jane-learner\n"
+        "Keycloak id: 11111111-2222-3333-4444-555555555555\n"
+        "Account created: 2024-03-01 14:22:05 UTC\n"
+        "\n"
+        "Organizations:\n"
+        "- Acme Corp: Acme 2026 cohort (2026-01-01 to 2026-12-31)\n"
+        "- Beta Inc: no active contract\n"
+        "\n"
+        "Current and upcoming courses:\n"
+        "- Intro to Python (course-v1:MITxT+6.00.1x+3T2026) "
+        "2026-09-01 to 2026-12-15, in progress, verified\n"
+        "\n"
+        "Past courses:\n"
+        "- Calculus 1A (course-v1:MITxT+18.01.1x+1T2025) "
+        "2025-01-10 to 2025-04-30, ended, audit, certificate earned\n"
+        "\n"
+        "Only active enrollments; unenrolled and refunded ones aren't shown."
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "label"),
+    [
+        ("name", "Name"),
+        ("email", "Email"),
+        ("username", "edX username"),
+        ("global_id", "Keycloak id"),
+    ],
+)
+async def test_learner_context_leaves_out_a_missing_field(records, field, label):
+    """An empty field drops its line; the rest of the account still shows."""
+    records.user.return_value = current_user(**{field: ""})
+
+    text = await learner_context()
+
+    assert f"{label}:" not in text
+    assert "Account created: " in text
+
+
+async def test_learner_context_skips_an_empty_account_section(records):
+    """An account with none of the listed fields starts with its organizations."""
+    records.user.return_value = current_user(
+        name="", email="", username="", global_id="", created_on=None
+    )
+
+    assert (await learner_context()).startswith("Organizations:")
+
+
+@pytest.mark.parametrize(
+    ("user", "summaries", "start", "unchecked"),
+    [
+        *(
+            (user, [PYTHON], "Current and upcoming courses:", "account")
+            for user in (
+                # First three: a dead session gets 200 with an anonymous user
+                {"is_authenticated": False, "id": None, "b2b_organizations": []},
+                current_user(id=None),
+                current_user(is_authenticated="true"),
+                learner_api.LearnerAPIError("get_current_user", 500),
+                current_user(b2b_organizations=["not a dict"]),
+                current_user(
+                    b2b_organizations=[{"name": None, "contracts": [{"name": None}]}]
+                ),
+                current_user(created_on=12),
+                ["not", "a", "dict"],
+            )
+        ),
+        (current_user(), [{"status": "ended"}], "Name: Jane Learner", "courses"),
+        (
+            learner_api.LearnerAPIError("get_current_user"),
+            learner_api.LearnerAPIError("get_enrollments"),
+            "Couldn't check: account, courses",
+            "account, courses",
+        ),
+    ],
+)
+async def test_learner_context_reports_a_part_it_could_not_read(
+    records, user, summaries, start, unchecked
+):
+    """A failed, anonymous or malformed part is named as unchecked; the rest shows."""
+    # A list side_effect raises an exception item and returns anything else
+    records.user.side_effect = [user]
+    records.summaries.side_effect = [summaries]
+
+    text = await learner_context()
+
+    assert text.startswith(start)
+    assert text.endswith(f"Couldn't check: {unchecked}")
+
+
+@pytest.mark.parametrize(
+    ("organizations", "expected"),
+    [
+        ([], "Organizations: none"),
+        ([BETA], "Organizations:\n- Beta Inc: no active contract"),
+        (
+            [
+                {
+                    "name": "Acme Corp",
+                    "contracts": [
+                        {"name": "Cohort A", "contract_start": None},
+                        {
+                            "name": "Cohort B",
+                            "contract_start": "2026-02-01T00:00:00Z",
+                            "contract_end": "2026-06-30T00:00:00Z",
+                        },
+                    ],
+                }
+            ],
+            "Organizations:\n- Acme Corp: Cohort A; Cohort B (2026-02-01 to 2026-06-30)",
+        ),
+    ],
+)
+async def test_learner_context_prints_organizations(records, organizations, expected):
+    """An org whose contract ended comes back with no contracts; dates only when both are set."""
+    records.user.return_value = current_user(b2b_organizations=organizations)
+
+    assert expected in await learner_context()
+
+
+async def test_learner_context_says_when_there_are_no_courses(records):
+    """No active enrollments is shown, so it isn't mistaken for a failed check."""
+    records.summaries.return_value = []
+
+    assert (await learner_context()).endswith(
+        "Courses: none\n\n"
+        "Only active enrollments; unenrolled and refunded ones aren't shown."
+    )
+
+
+async def test_learner_context_lists_every_run_of_a_retaken_course(records):
+    """A retaken course shows each run, the older first."""
+    first = summary(
+        "Calculus 1A",
+        "course-v1:MITxT+18.01.1x+1T2024",
+        "2024-01-10T00:00:00Z",
+        "2024-04-30T00:00:00Z",
+        "ended",
+    )
+    records.summaries.return_value = [CALCULUS, first]
+
+    text = await learner_context()
+
+    assert text.index("+1T2024") < text.index("+1T2025")
+
+
+async def test_learner_context_lists_every_run_by_course_id(records):
+    """Every run shows, sorted by course id whatever its status or start."""
+    # 12 runs: more than the old cap of 10
+    letters = "CADBHEJGLFKI"
+    records.summaries.return_value = [
+        summary(
+            f"Course {letter}",
+            f"course-v1:MITxT+{letter}+2026",
+            f"2026-{12 - index:02}-01T00:00:00Z",
+            None,
+            ("in progress", "upcoming")[index % 2],
+        )
+        for index, letter in enumerate(letters)
+    ]
+
+    current = (await learner_context()).split("\n\n")[2].split("\n")
+
+    assert [line.split(" (")[0] for line in current[1:]] == [
+        f"- Course {letter}" for letter in sorted(letters)
+    ]
+
+
+async def test_learner_context_never_prints_grades(records):
+    """Grades stay off the ticket: status words only."""
+    records.summaries.return_value = [
+        {**PYTHON, "grade": {"percent": 0.87, "letter": "B", "passed": True}}
+    ]
+
+    text = await learner_context()
+
+    assert "87" not in text
+    assert "0.87" not in text
+    assert ", B" not in text
+    assert "grade" not in text.lower()
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        ("2026-09-01T00:00:00Z", None, "from 2026-09-01, in progress"),
+        (None, "2026-12-15T00:00:00Z", "until 2026-12-15, in progress"),
+        (None, None, "(course-v1:MITxT+6.00.1x+3T2026) in progress"),
+    ],
+)
+async def test_learner_context_keeps_a_date_when_the_other_is_missing(
+    records, start, end, expected
+):
+    """A self-paced run with no end date still shows when it started."""
+    records.summaries.return_value = [{**PYTHON, "start_date": start, "end_date": end}]
+
+    assert expected in await learner_context()

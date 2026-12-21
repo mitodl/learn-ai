@@ -18,6 +18,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 
+from ai_chatbots import learner_api
 from ai_chatbots.constants import (
     ZENDESK_DEVICE_DESKTOP_TAG,
     ZENDESK_DEVICE_MOBILE_TAG,
@@ -26,9 +27,11 @@ from ai_chatbots.constants import (
     ZENDESK_ROUTING_REFUSED_TAG,
     ZENDESK_SUPPORT_INTAKE_TAG,
     ZENDESK_TICKET_PATH,
+    ZENDESK_TICKET_UPDATE_PATH,
     ZENDESK_UNVERIFIED_REQUESTER_NOTE,
     ZENDESK_UNVERIFIED_REQUESTER_TAG,
 )
+from ai_chatbots.ticket_context import learner_context
 from ai_chatbots.ticket_routing import Routing, route_ticket
 from ai_chatbots.utils import get_async_http_client, get_django_cache
 
@@ -63,6 +66,8 @@ HTTPX_TIMEOUT_PHASES = 4
 # Clear of the longest real user agents - an in-app webview runs past 250 - so
 # this only bounds a caller that decides to send something else.
 MAX_USER_AGENT_LENGTH = 512
+# RFC 5646 tags rarely pass 35 characters; anything longer or else is dropped
+LANGUAGE_TAG = re.compile(r"[A-Za-z0-9-]{1,35}")
 # First match wins. Some browsers also send another's token (Meta Quest sends
 # SamsungBrowser/), so the narrower row comes first. "; wv)" marks an Android
 # app's built-in browser (WebView).
@@ -234,6 +239,60 @@ async def _post_ticket(
     )
 
 
+async def _put_ticket(client, ticket_id, ticket_data: dict, *, force_refresh=False):
+    """PUT an update to the ticket with a (cached or freshly minted) access token."""
+    token = await _get_access_token(client, force_refresh=force_refresh)
+    return await client.put(
+        settings.AI_ZENDESK_API_URL.rstrip("/")
+        + ZENDESK_TICKET_UPDATE_PATH.format(ticket_id=ticket_id),
+        json={"ticket": ticket_data},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=settings.REQUESTS_TIMEOUT,
+    )
+
+
+async def _add_learner_note(ticket_id) -> None:
+    """Add what we know about the learner as an internal note."""
+    details = await learner_context()
+    # Explicit: a comment takes the first comment's visibility unless told
+    # otherwise, and a public one would email the learner their records.
+    update = {
+        "comment": {
+            "body": f"Learner details:\n{details}",
+            "public": False,
+        }
+    }
+    try:
+        client = get_async_http_client()
+        response = await _put_ticket(client, ticket_id, update)
+        if response.status_code == HTTPStatus.UNAUTHORIZED:
+            response = await _put_ticket(client, ticket_id, update, force_refresh=True)
+        response.raise_for_status()
+    except Exception as exc:  # noqa: BLE001
+        # No exc_info: frame locals hold the learner's records.
+        log.warning(
+            "Could not add the learner details note to Zendesk ticket %s (%s)",
+            ticket_id,
+            type(exc).__name__,
+        )
+
+
+# Strong references, or the event loop may drop a note task before it runs
+_note_tasks: set[asyncio.Task] = set()
+
+
+def _add_learner_note_later(ticket_id) -> None:
+    """
+    Look up the learner and note it on the ticket after the learner has their
+    answer. The task copies this request's context, learner session included.
+    """
+    if not (settings.AI_SUPPORT_LEARNER_NOTE and learner_api.has_learner_session()):
+        return
+    task = asyncio.create_task(_add_learner_note(ticket_id))
+    _note_tasks.add(task)
+    task.add_done_callback(_note_tasks.discard)
+
+
 def _without_routing_fields(ticket_data: dict) -> dict:
     """Drop the group and Ticket Type option routing set; keep priority and Type."""
     unrouted = {key: value for key, value in ticket_data.items() if key != "group_id"}
@@ -363,7 +422,18 @@ def _device_summary(user_agent: str) -> str:
     return ", ".join(part for part in (kind, os_name) if part)
 
 
-def _ticket_body(description: str, page_url: str, user_agent: str) -> str:
+def _language(accept_language: str) -> str:
+    """
+    Return the browser's first language from the Accept-Language header, e.g.
+    "en-US", or "" when it isn't a plain language tag.
+    """
+    first = re.split(r"[,;]", accept_language or "", maxsplit=1)[0].strip()
+    return first if LANGUAGE_TAG.fullmatch(first) else ""
+
+
+def _ticket_body(
+    description: str, page_url: str, user_agent: str, accept_language: str = ""
+) -> str:
     """Build the body: the learner's own words, then the context we have."""
     cleaned = _clean_user_agent(user_agent)
     details = [
@@ -372,6 +442,7 @@ def _ticket_body(description: str, page_url: str, user_agent: str) -> str:
             ("Page", page_url),
             ("Browser", _browser_summary(cleaned)),
             ("Device", _device_summary(user_agent)),
+            ("Browser language", _language(accept_language)),
             ("User agent", cleaned),
         )
         if value
@@ -421,6 +492,7 @@ async def file_support_ticket(  # noqa: PLR0913
     name: str = "",
     username: str = "",
     user_agent: str = "",
+    accept_language: str = "",
     email_verified: bool = False,
     thread_id: str = "",
 ) -> dict:
@@ -458,7 +530,7 @@ async def file_support_ticket(  # noqa: PLR0913
         )
         return {"reference": f"STUB-{uuid4().hex[:8].upper()}", "stub": True}
 
-    body = _ticket_body(description, page_url, user_agent)
+    body = _ticket_body(description, page_url, user_agent, accept_language)
     tags = [ZENDESK_SUPPORT_INTAKE_TAG]
     if not email_verified:
         tags.append(ZENDESK_UNVERIFIED_REQUESTER_TAG)
@@ -541,4 +613,5 @@ async def file_support_ticket(  # noqa: PLR0913
             "uncertain": True,
             "reason": TICKET_UNSENT,
         }
+    _add_learner_note_later(reference)
     return {"reference": reference, "stub": False}
