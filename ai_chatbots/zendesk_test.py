@@ -931,6 +931,25 @@ async def test_file_support_ticket_warns_when_the_learn_cookie_name_is_empty(
     learner_note.client.put.assert_not_called()
 
 
+@pytest.mark.parametrize("email_verified", [True, False])
+async def test_file_support_ticket_warns_when_a_signed_in_learner_has_no_session(
+    learner_note, caplog, email_verified
+):
+    """Signed in with no Learn session points at a wrong cookie name; anonymous doesn't."""
+    zendesk.learner_api.has_learner_session.return_value = False
+
+    with caplog.at_level(logging.WARNING, logger="ai_chatbots.zendesk"):
+        await file_support_ticket(**_ticket_args(email_verified=email_verified))
+    await _notes_done()
+
+    warning = (
+        "Ticket 4821 gets no learner note: the learner is signed in but sent no "
+        "usable learn_session cookie"
+    )
+    assert (warning in caplog.text) is email_verified
+    learner_note.details.assert_not_called()
+
+
 async def test_learner_note_keeps_the_session_after_the_request_ends(
     mocker, settings, zendesk_ticket_settings, mock_httpx_async_client
 ):
