@@ -14,7 +14,7 @@ from ai_chatbots import learner_api, tools
 
 log = logging.getLogger(__name__)
 
-# MITx Online's v3 enrollments endpoint returns active enrollments only
+# MITx Online's v3 course and program enrollment endpoints return active ones only
 ONLY_ACTIVE = "Only active enrollments; unenrolled and refunded ones aren't shown."
 
 
@@ -97,17 +97,17 @@ def _programs(enrollments: list[dict]) -> list[str]:
     lines = ["Programs:"]
     # No contract: v3 doesn't say which one a program enrollment came through
     for enrollment in enrollments:
-        program, certificate = enrollment["program"], enrollment["certificate"]
+        summary = tools._program_enrollment_summary(enrollment)  # noqa: SLF001
         details = [
             enrollment["enrollment_mode"],
-            "certificate earned" if certificate else "",
+            "certificate earned" if summary["certificate_earned"] else "",
         ]
         lines.append(
-            f"- {program['title']} ({program['readable_id']}) "
+            f"- {summary['program_title']} ({summary['program_id']}) "
             + ", ".join(detail for detail in details if detail)
         )
-        if url := tools._certificate_url(certificate):  # noqa: SLF001
-            lines.append(f"  Certificate: {url}")
+        if summary["certificate_url"]:
+            lines.append(f"  Certificate: {summary['certificate_url']}")
     return ["\n".join(lines)]
 
 
@@ -174,10 +174,10 @@ def _course_block(heading: str, summaries: list[dict], b2b: tuple) -> str:
 
 def _courses(summaries: list[dict], b2b: tuple) -> list[str]:
     if not summaries:
-        return ["Courses: none", ONLY_ACTIVE]
+        return ["Courses: none"]
     current = [s for s in summaries if s["status"] in ("in progress", "upcoming")]
     past = [s for s in summaries if s["status"] == "ended"]
-    blocks = [
+    return [
         _course_block(heading, runs, b2b)
         for heading, runs in (
             ("Current and upcoming courses:", current),
@@ -185,7 +185,6 @@ def _courses(summaries: list[dict], b2b: tuple) -> list[str]:
         )
         if runs
     ]
-    return [*blocks, ONLY_ACTIVE]
 
 
 def _part(build, result, *args) -> list[str] | None:
@@ -228,6 +227,8 @@ async def learner_context() -> str:
         "courses": _part(_courses, summaries, b2b),
     }
     sections = [section for part in parts.values() for section in part or [] if section]
+    if parts["programs"] is not None or parts["courses"] is not None:
+        sections.append(ONLY_ACTIVE)
     unchecked = [name for name, part in parts.items() if part is None]
     if unchecked:
         sections.append(f"Couldn't check: {', '.join(unchecked)}")

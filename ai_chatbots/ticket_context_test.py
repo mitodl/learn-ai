@@ -464,3 +464,25 @@ async def test_learner_context_reads_the_course_details_from_mitxonline(mocker):
         "in progress, self-paced, audit, can upgrade until 2999-01-15 00:00:00 UTC, "
         "via contract Acme 2026 cohort\n"
     ) in await learner_context()
+
+
+@pytest.mark.parametrize(
+    ("programs", "summaries", "caveat"),
+    [
+        ([program()], learner_api.LearnerAPIError("get_enrollments"), True),
+        (learner_api.LearnerAPIError("get_program_enrollments"), [PYTHON], True),
+        (
+            learner_api.LearnerAPIError("get_program_enrollments"),
+            learner_api.LearnerAPIError("get_enrollments"),
+            False,
+        ),
+    ],
+)
+async def test_learner_context_says_enrollments_are_active_only(
+    records, programs, summaries, caveat
+):
+    """Programs are active-only too, so the caveat stays if only courses failed."""
+    records.programs.side_effect = [programs]
+    records.summaries.side_effect = [summaries]
+
+    assert ("Only active enrollments" in await learner_context()) is caveat
