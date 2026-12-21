@@ -16,8 +16,9 @@ log = logging.getLogger(__name__)
 
 # MITx Online's v3 course and program enrollment endpoints return active ones only
 ONLY_ACTIVE = "Only active enrollments; unenrolled and refunded ones aren't shown."
-# MITx Online's program modes: "upgrade" is bought or granted through a B2B
-# contract; "verified" is an old value it no longer treats as upgraded
+# MITx Online's program modes: "upgrade" is upgraded (bought, through a B2B
+# contract, or by the old auto-upgrade); "verified" is an old value it no
+# longer treats as upgraded
 PROGRAM_MODES = {"upgrade": "upgraded", "verified": "verified (old mode, not upgraded)"}
 
 
@@ -84,10 +85,13 @@ def _account(user) -> list[str] | None:
 def _b2b(user) -> tuple[dict, dict]:
     """Map the account's active contracts' and organizations' names by id."""
     contracts, organizations = {}, {}
+    # A nameless entry is skipped, so it doesn't hide the others' names
     for organization in user.get("b2b_organizations") or []:
-        organizations[organization["id"]] = organization["name"]
+        if organization.get("name"):
+            organizations[organization.get("id")] = organization["name"]
         for contract in organization.get("contracts") or []:
-            contracts[contract["id"]] = contract["name"]
+            if contract.get("name"):
+                contracts[contract.get("id")] = contract["name"]
     return contracts, organizations
 
 
@@ -102,11 +106,7 @@ def _programs(enrollments: list[dict]) -> list[str]:
     for enrollment in enrollments:
         summary = tools._program_enrollment_summary(enrollment)  # noqa: SLF001
         # The summary fills gaps with None; a gap here means the record is bad
-        if not (
-            summary["program_title"]
-            and summary["program_id"]
-            and "certificate" in enrollment
-        ):
+        if not (summary["program_title"] and summary["program_id"]):
             msg = "incomplete program enrollment"
             raise ValueError(msg)
         mode = enrollment["enrollment_mode"]
@@ -136,13 +136,13 @@ def _upgrade(summary: dict) -> str:
         return ""
     # The time too: a deadline at midnight UTC closes as that date starts
     deadline = _timestamp(summary["upgrade_deadline"])
+    if summary["is_upgradable"]:
+        return f"can upgrade until {deadline}" if deadline else "can upgrade"
+    # is_upgradable already checks the deadline; a passed one says why it's false
     closes = tools._parse_date(summary["upgrade_deadline"])  # noqa: SLF001
     if closes and closes < datetime.now(tz=UTC):
         return f"upgrade closed {deadline}"
-    if summary["is_upgradable"]:
-        return f"can upgrade until {deadline}" if deadline else "can upgrade"
-    # MITx Online says no: the run isn't live, or has no upgrade product or
-    # verified mode
+    # Otherwise the run isn't live, or has no upgrade product or verified mode
     return "can't upgrade"
 
 
@@ -209,8 +209,8 @@ def _courses(summaries: list[dict], b2b: tuple) -> list[str]:
     ]
 
 
-def _part(build, result, *args) -> list[str] | None:
-    """Build one part's sections, or None if its call failed or is malformed."""
+def _part(build, result, *args):
+    """Build one part from a call's result, or None if it failed or is malformed."""
     if isinstance(result, BaseException):
         # learner_api already logs its own failures
         if not isinstance(result, learner_api.LearnerAPIError):
@@ -238,11 +238,8 @@ async def learner_context() -> str:
         learner_api.get_program_enrollments(),
         return_exceptions=True,
     )
-    try:
-        b2b = _b2b(user)
-    except Exception:  # noqa: BLE001
-        # The account part already reports a failed or malformed user
-        b2b = ({}, {})
+    # A failed or malformed user is reported by the account part
+    b2b = _part(_b2b, user) or ({}, {})
     parts = {
         "account": _part(_account, user),
         "programs": _part(_programs, programs),

@@ -371,11 +371,17 @@ async def test_learner_context_reports_programs_it_could_not_read(records, progr
     [
         (7, current_user(), "verified, via contract Acme 2026 cohort\n"),
         (8, current_user(), "verified, via Acme Corp contract 8\n"),
-        # A contract with no name falls back for every course, not just its own
+        # A contract with no name falls back to its organization
         (
             7,
             current_user(b2b_organizations=[{**ACME, "contracts": [{"id": 7}]}]),
-            "verified, via B2B contract 7\n",
+            "verified, via Acme Corp contract 7\n",
+        ),
+        # and doesn't hide the other contracts' names
+        (
+            7,
+            current_user(b2b_organizations=[{**BETA, "contracts": [{"id": 9}]}, ACME]),
+            "verified, via contract Acme 2026 cohort\n",
         ),
         # An org with no contract list keeps the other orgs' contract names
         (
@@ -414,13 +420,6 @@ async def test_learner_context_names_the_contract_a_course_came_through(
             "audit, upgrade closed 2020-11-01 00:00:00 UTC",
         ),
         ("audit", False, "2999-01-15T00:00:00Z", "audit, can't upgrade\n"),
-        # A passed deadline reads as closed even if MITx Online says upgradable
-        (
-            "audit",
-            True,
-            "2020-11-01T00:00:00Z",
-            "audit, upgrade closed 2020-11-01 00:00:00 UTC",
-        ),
         ("audit", False, None, "audit, can't upgrade\n"),
         ("audit", None, None, "in progress, audit\n"),
         ("verified", True, None, "in progress, verified\n"),
