@@ -131,7 +131,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "Past courses:\n"
         "- Calculus 1A (course-v1:MITxT+18.01.1x+1T2025) "
         "2025-01-10 to 2025-04-30, ended, self-paced, audit, "
-        "upgrade closed 2025-03-01, certificate earned\n"
+        "upgrade closed 2025-03-01 00:00:00 UTC, certificate earned\n"
         "  Certificate: https://mitxonline.mit.edu/certificate/abc/\n"
         "\n"
         "Only active enrollments; unenrolled and refunded ones aren't shown."
@@ -380,9 +380,19 @@ async def test_learner_context_names_the_contract_a_course_came_through(
 @pytest.mark.parametrize(
     ("mode", "upgradable", "deadline", "expected"),
     [
-        ("audit", True, "2999-01-15T00:00:00Z", "audit, can upgrade until 2999-01-15"),
+        (
+            "audit",
+            True,
+            "2999-01-15T04:59:00Z",
+            "audit, can upgrade until 2999-01-15 04:59:00 UTC",
+        ),
         ("audit", True, None, "audit, can upgrade\n"),
-        ("audit", False, "2020-11-01T00:00:00Z", "audit, upgrade closed 2020-11-01"),
+        (
+            "audit",
+            False,
+            "2020-11-01T00:00:00Z",
+            "audit, upgrade closed 2020-11-01 00:00:00 UTC",
+        ),
         ("audit", False, "2999-01-15T00:00:00Z", "audit, can't upgrade\n"),
         ("audit", False, None, "audit, can't upgrade\n"),
         ("audit", None, None, "in progress, audit\n"),
@@ -434,6 +444,6 @@ async def test_learner_context_reads_the_course_details_from_mitxonline(mocker):
     )
 
     assert (
-        "in progress, self-paced, audit, can upgrade until 2999-01-15, "
+        "in progress, self-paced, audit, can upgrade until 2999-01-15 00:00:00 UTC, "
         "via contract Acme 2026 cohort\n"
     ) in await learner_context()

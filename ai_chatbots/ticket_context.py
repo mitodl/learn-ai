@@ -122,7 +122,8 @@ def _upgrade(summary: dict) -> str:
     # Older MITx Online payloads have no is_upgradable
     if summary["enrollment_mode"] != "audit" or summary["is_upgradable"] is None:
         return ""
-    deadline = _date(summary["upgrade_deadline"])
+    # The time too: a deadline at midnight UTC closes as that date starts
+    deadline = _timestamp(summary["upgrade_deadline"])
     if summary["is_upgradable"]:
         return f"can upgrade until {deadline}" if deadline else "can upgrade"
     closes = tools._parse_date(summary["upgrade_deadline"])  # noqa: SLF001
