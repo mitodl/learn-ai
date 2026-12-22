@@ -982,9 +982,19 @@ async def test_upcoming_assignments_are_capped(records):
     assert summary["more_due_dates"] == 3
 
 
-async def test_upcoming_assignments_without_due_dates(records):
-    """A failed due dates lookup still returns the run's dates and Dates tab."""
-    records["course_dates"].side_effect = LearnerAPIError("get_course_dates")
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"side_effect": LearnerAPIError("get_course_dates")},
+        {"return_value": {}},
+        {"return_value": {"course_date_blocks": None}},
+        {"return_value": {"course_date_blocks": {}}},
+        {"return_value": []},
+    ],
+)
+async def test_upcoming_assignments_without_due_dates(records, response):
+    """A failed or malformed lookup says so, and still links the Dates tab."""
+    records["course_dates"].configure_mock(**response)
 
     result = await call(get_upcoming_assignments, page_resource_id=CALCULUS)
 

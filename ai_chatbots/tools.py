@@ -1414,19 +1414,23 @@ async def _upcoming_due_dates(run_id: str, now: datetime) -> dict:
         return {}
     try:
         dates = await learner_api.get_course_dates(run_id)
+        blocks = dates["course_date_blocks"]
+        # A malformed response must not be read as nothing due
+        if not isinstance(blocks, list):
+            raise TypeError  # noqa: TRY301
+        upcoming = sorted(
+            (
+                (due, block)
+                for block in blocks
+                if block.get("date_type") == "assignment-due-date"
+                and (due := _parse_date(block.get("date")))
+                and due > now
+            ),
+            key=lambda item: item[0],
+        )
     except Exception:  # noqa: BLE001
         log.warning("Account tool get_upcoming_assignments couldn't read due dates")
         return {"due_dates_note": "The due dates couldn't be checked."}
-    upcoming = sorted(
-        (
-            (due, block)
-            for block in dates.get("course_date_blocks") or []
-            if block.get("date_type") == "assignment-due-date"
-            and (due := _parse_date(block.get("date")))
-            and due > now
-        ),
-        key=lambda item: item[0],
-    )
     return {
         "upcoming_due_dates": [
             {
