@@ -1,14 +1,12 @@
 """main utilities"""
 
 import datetime
-import hashlib
-import hmac
 import logging
 from enum import Flag, auto
 from functools import wraps
 from itertools import islice
 
-from django.conf import settings
+import ol_llm
 from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode
 from django.views.decorators.cache import cache_page
@@ -17,10 +15,6 @@ log = logging.getLogger(__name__)
 
 # This is the Django ImageField max path size
 IMAGE_PATH_MAX_LENGTH = 100
-
-# Prefix for hashed anonymous user identifiers sent to external systems.
-# No colon: some callers embed the ident in Channels group names.
-ANONYMOUS_IDENT_PREFIX = "anon-"
 
 
 def anonymize_ident(ident: str) -> str:
@@ -31,13 +25,12 @@ def anonymize_ident(ident: str) -> str:
     Anonymous users are otherwise identified by their Django session key,
     which is also the session cookie value - emitting it as-is would let
     anyone with access to those traces replay the cookie and take over the
-    session. Keying the hash with SECRET_KEY makes it infeasible to recover
-    the session key from the hash.
+    session. ol-llm hashes it under the platform-wide anonymous id keyring
+    (OL_LLM_ANONYMOUS_ID_KEYRING), so the session key can't be recovered from the
+    result. The id starts with "anon-" and has no colon, so callers can put it
+    in Channels group names.
     """
-    digest = hmac.new(
-        settings.SECRET_KEY.encode(), ident.encode(), hashlib.sha256
-    ).hexdigest()
-    return f"{ANONYMOUS_IDENT_PREFIX}{digest}"
+    return ol_llm.anonymous_user_id(ident)
 
 
 def cache_page_for_anonymous_users(*cache_args, **cache_kwargs):

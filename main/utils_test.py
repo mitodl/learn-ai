@@ -1,7 +1,12 @@
 """Utils tests"""
 
 import datetime
+import re
+from dataclasses import replace
 from math import ceil
+
+import ol_llm
+import pytest
 
 from main.utils import (
     anonymize_ident,
@@ -90,12 +95,39 @@ def test_anonymize_ident_distinct_for_different_idents():
     assert anonymize_ident("session_one") != anonymize_ident("session_two")
 
 
-def test_anonymize_ident_keyed_by_secret(settings):
-    """The hash should depend on SECRET_KEY, not just the ident."""
+def test_anonymize_ident_names_its_key_version():
+    """The id says which version of the platform key made it."""
+    assert re.fullmatch(r"anon-v1-[0-9a-f]{64}", anonymize_ident("abc123def456"))
+
+
+def test_anonymize_ident_needs_the_platform_keyring():
+    """Without the keyring there is no key to hash under, and no SECRET_KEY fallback."""
+    configured = ol_llm.get_settings()
+    try:
+        ol_llm.configure(replace(configured, anonymous_id_keyring=None))
+        with pytest.raises(ValueError, match="OL_LLM_ANONYMOUS_ID_KEYRING"):
+            anonymize_ident("abc123def456")
+    finally:
+        ol_llm.configure(configured)
+
+
+FIRST = ol_llm.AnonymousIdKeyring(current="1", keys={"1": "first_key"})
+SECOND = ol_llm.AnonymousIdKeyring(current="1", keys={"1": "second_key"})
+
+
+def test_anonymize_ident_keyed_by_platform_key():
+    """The hash should depend on the platform anonymous id key, not SECRET_KEY."""
     session_key = "abc123def456"
-    settings.SECRET_KEY = "first_secret_key"  # noqa: S105
-    first = anonymize_ident(session_key)
-    settings.SECRET_KEY = "second_secret_key"  # noqa: S105
-    second = anonymize_ident(session_key)
+    configured = ol_llm.get_settings()
+    try:
+        ol_llm.configure(replace(configured, anonymous_id_keyring=FIRST))
+        first = anonymize_ident(session_key)
+        ol_llm.configure(replace(configured, anonymous_id_keyring=SECOND))
+        second = anonymize_ident(session_key)
+    finally:
+        ol_llm.configure(configured)
 
     assert first != second
+    assert first == ol_llm.anonymous_user_id(
+        session_key, settings=replace(configured, anonymous_id_keyring=FIRST)
+    )

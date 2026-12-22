@@ -3,10 +3,11 @@
 import json
 from uuid import UUID, uuid5
 
+from django.conf import settings
 from django.db import migrations
 
 from ai_chatbots.api import create_tutor_checkpoints, uuid4
-from main.utils import chunks, settings
+from main.utils import chunks
 
 
 def same_message(msg1, msg2):
