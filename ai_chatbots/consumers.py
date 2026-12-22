@@ -1130,12 +1130,13 @@ class SupportBotHttpConsumer(BaseBotHttpConsumer):
             enable_account_tools=self.account_tools_enabled(
                 SUPPORT_ANSWERS_FEATURE_FLAG
             ),
+            # From the body: browsers send no time zone header.
+            time_zone=serializer.validated_data.pop("time_zone", ""),
             # Read off the request header rather than the chat payload, so the
             # body has no say in it. The header is still whatever the caller
             # sent, so the device is claimed, not proven.
             user_agent=request_header(self.scope, b"user-agent"),
             accept_language=request_header(self.scope, b"accept-language"),
-            time_zone=serializer.validated_data.pop("time_zone", ""),
         )
 
     def process_extra_state(self, data: dict) -> dict:

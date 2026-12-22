@@ -19,7 +19,7 @@ from ai_chatbots.models import (
 )
 from ai_chatbots.tasks import record_rating_feedback
 
-# A set lookup, so a request's string never reaches the filesystem.
+# A set lookup, so an unknown request string never reaches ZoneInfo's file lookup.
 _known_time_zones = functools.cache(zoneinfo.available_timezones)
 
 
@@ -165,8 +165,8 @@ class SupportChatRequestSerializer(ChatRequestSerializer):
     # back to the default instead of failing the turn.
     send_label = serializers.JSONField(required=False, allow_null=True, default="")
     cancel_label = serializers.JSONField(required=False, allow_null=True, default="")
-    # The browser's IANA zone, for the ticket. Any JSON value, for the same
-    # reason as the labels: one the ticket can't use is dropped.
+    # The browser's IANA zone, for the ticket. Any JSON value: one the ticket
+    # can't use is blanked instead of failing the turn.
     time_zone = serializers.JSONField(required=False, allow_null=True, default="")
 
     def validate_time_zone(self, value) -> str:
