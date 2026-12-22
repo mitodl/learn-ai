@@ -134,7 +134,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "2025-01-10 to 2025-04-30, ended, self-paced, audit\n"
         "  Certificate: https://mitxonline.mit.edu/certificate/abc/\n"
         "\n"
-        "Only active enrollments; unenrolled and refunded ones aren't shown."
+        "Only active enrollments are shown; a refunded one can still appear as audit."
     )
 
 
@@ -244,7 +244,7 @@ async def test_learner_context_says_when_there_are_no_courses(records):
 
     assert (await learner_context()).endswith(
         "Courses: none\n\n"
-        "Only active enrollments; unenrolled and refunded ones aren't shown."
+        "Only active enrollments are shown; a refunded one can still appear as audit."
     )
 
 

@@ -15,7 +15,9 @@ from ai_chatbots import learner_api, tools
 log = logging.getLogger(__name__)
 
 # MITx Online's v3 course and program enrollment endpoints return active ones only
-ONLY_ACTIVE = "Only active enrollments; unenrolled and refunded ones aren't shown."
+ONLY_ACTIVE = (
+    "Only active enrollments are shown; a refunded one can still appear as audit."
+)
 # MITx Online's program modes: "upgrade" is upgraded (bought, through a B2B
 # contract, or by the old auto-upgrade); "verified" is an old value it no
 # longer treats as upgraded
