@@ -1401,6 +1401,18 @@ async def get_course_progress(
 MAX_DUE_DATES = 10
 
 
+# In the result because the model ignored the same rules in the tool's description
+UPCOMING_DUE_DATES_NOTE = (
+    "This lists only assignments due after as_of. Past-due and undated ones are "
+    "missing, so it can't show whether the learner has overdue, late or "
+    "unfinished work. If they ask that, don't answer yes or no or name "
+    "assignments from this list: say you can't see it here and link dates_url. "
+    "A null complete means the assignment isn't open yet. If they ask what is "
+    "due next, give the first one not marked complete, and say so if it isn't "
+    "open yet."
+)
+
+
 async def _upcoming_due_dates(run_id: str, now: datetime) -> dict:
     """
     Get the learner's next due dates in a run from its Open edX Dates tab, or
@@ -1432,12 +1444,15 @@ async def _upcoming_due_dates(run_id: str, now: datetime) -> dict:
         log.warning("Account tool get_upcoming_assignments couldn't read due dates")
         return {"due_dates_note": "The due dates couldn't be checked."}
     return {
+        "upcoming_due_dates_note": UPCOMING_DUE_DATES_NOTE,
         "upcoming_due_dates": [
             {
                 "title": block.get("title"),
                 "assignment_type": block.get("assignment_type"),
                 "due": due.isoformat(),
-                "complete": block.get("complete"),
+                # edX links an assignment once it opens; before that its
+                # false says nothing about the learner
+                "complete": block.get("complete") if block.get("link") else None,
                 "learner_has_access": block.get("learner_has_access"),
                 "link": block.get("link"),
             }
@@ -1467,6 +1482,8 @@ async def get_upcoming_assignments(
     if result["selection_status"] == AccountLookupStatus.NOT_FOUND:
         result["note"] = _not_in_records(user_course_input) + LIST_COURSES_HINT
     now = datetime.now(UTC)
+    # The model isn't told the date anywhere else
+    result["as_of"] = now.isoformat(timespec="minutes")
     due_dates = await asyncio.gather(
         *(_upcoming_due_dates(e["run_id"], now) for e in result["enrollments"])
     )
