@@ -14,8 +14,14 @@ from ai_chatbots import learner_api, tools
 
 log = logging.getLogger(__name__)
 
-# MITx Online's v3 enrollments endpoint returns active enrollments only
-ONLY_ACTIVE = "Only active enrollments; unenrolled and refunded ones aren't shown."
+# MITx Online's v3 course and program enrollment endpoints return active ones only
+ONLY_ACTIVE = (
+    "Only active enrollments are shown; a refunded one can still appear as audit."
+)
+# MITx Online's program modes: "upgrade" is upgraded (bought, through a B2B
+# contract, or by the old auto-upgrade); "verified" is an old value it no
+# longer treats as upgraded
+PROGRAM_MODES = {"upgrade": "upgraded", "verified": "verified (old mode, not upgraded)"}
 
 
 def _date(value) -> str:
@@ -78,6 +84,83 @@ def _account(user) -> list[str] | None:
     return ["\n".join(lines), "\n".join(org_lines)]
 
 
+def _b2b(user) -> tuple[dict, dict]:
+    """Map the account's active contracts' and organizations' names by id."""
+    contracts, organizations = {}, {}
+    # A nameless entry is skipped, so it doesn't hide the others' names
+    for organization in user.get("b2b_organizations") or []:
+        if organization.get("name"):
+            organizations[organization.get("id")] = organization["name"]
+        for contract in organization.get("contracts") or []:
+            if contract.get("name"):
+                contracts[contract.get("id")] = contract["name"]
+    return contracts, organizations
+
+
+def _programs(enrollments: list[dict]) -> list[str]:
+    # A 200 that isn't a list would otherwise read as "no programs"
+    if not isinstance(enrollments, list):
+        raise TypeError(type(enrollments).__name__)
+    if not enrollments:
+        return ["Programs: none"]
+    lines = ["Programs:"]
+    # No contract: v3 doesn't say which one a program enrollment came through
+    for enrollment in enrollments:
+        summary = tools._program_enrollment_summary(enrollment)  # noqa: SLF001
+        # The summary fills gaps with None; a gap here means the record is bad
+        if not (summary["program_title"] and summary["program_id"]):
+            msg = "incomplete program enrollment"
+            raise ValueError(msg)
+        mode = enrollment["enrollment_mode"]
+        details = [
+            PROGRAM_MODES.get(mode, mode),
+            # The link line below says it, when there is one
+            "certificate earned"
+            if summary["certificate_earned"] and not summary["certificate_url"]
+            else "",
+        ]
+        lines.append(
+            f"- {summary['program_title']} ({summary['program_id']}) "
+            + ", ".join(detail for detail in details if detail)
+        )
+        if summary["certificate_url"]:
+            lines.append(f"  Certificate: {summary['certificate_url']}")
+    return ["\n".join(lines)]
+
+
+def _upgrade(summary: dict) -> str:
+    # The dashboard stops offering an upgrade once a run ends
+    if (
+        summary["enrollment_mode"] != "audit"
+        or summary["status"] == "ended"
+        or summary["is_upgradable"] is None
+    ):
+        return ""
+    # The time too: a deadline at midnight UTC closes as that date starts
+    deadline = _timestamp(summary["upgrade_deadline"])
+    if summary["is_upgradable"]:
+        return f"can upgrade until {deadline}" if deadline else "can upgrade"
+    # is_upgradable already checks the deadline; a passed one says why it's false
+    closes = tools._parse_date(summary["upgrade_deadline"])  # noqa: SLF001
+    if closes and closes < datetime.now(tz=UTC):
+        return f"upgrade closed {deadline}"
+    # Otherwise the run isn't live, or has no upgrade product or verified mode
+    return "can't upgrade"
+
+
+def _via(summary: dict, contracts: dict, organizations: dict) -> str:
+    contract_id = summary["b2b_contract_id"]
+    if contract_id is None:
+        return ""
+    if contract_id in contracts:
+        return f"via contract {contracts[contract_id]}"
+    # The account lists only active contracts the learner is in, so a missing
+    # one may have ended or dropped them; the note doesn't guess which
+    if organization := organizations.get(summary["b2b_organization_id"]):
+        return f"via {organization} contract {contract_id}"
+    return f"via B2B contract {contract_id}"
+
+
 def _in_order(summaries: list[dict]) -> list[dict]:
     """By course id, then each course's runs oldest first."""
     oldest = datetime.min.replace(tzinfo=UTC)
@@ -90,47 +173,53 @@ def _in_order(summaries: list[dict]) -> list[dict]:
     )
 
 
-def _course_block(heading: str, summaries: list[dict]) -> str:
+def _course_block(heading: str, summaries: list[dict], b2b: tuple) -> str:
     lines = [heading]
     for summary in _in_order(summaries):
         details = [
             _date_range(summary["start_date"], summary["end_date"]),
             summary["status"],
+            "self-paced" if summary["self_paced"] else "",
             summary["enrollment_mode"],
-            "certificate earned" if summary["certificate_earned"] else "",
+            _upgrade(summary),
+            "certificate earned"
+            if summary["certificate_earned"] and not summary["certificate_url"]
+            else "",
+            _via(summary, *b2b),
         ]
         lines.append(
             f"- {summary['course_title']} ({summary['run_id']}) "
             + ", ".join(detail for detail in details if detail)
         )
+        if summary["certificate_url"]:
+            lines.append(f"  Certificate: {summary['certificate_url']}")
     return "\n".join(lines)
 
 
-def _courses(summaries: list[dict]) -> list[str]:
+def _courses(summaries: list[dict], b2b: tuple) -> list[str]:
     if not summaries:
-        return ["Courses: none", ONLY_ACTIVE]
+        return ["Courses: none"]
     current = [s for s in summaries if s["status"] in ("in progress", "upcoming")]
     past = [s for s in summaries if s["status"] == "ended"]
-    blocks = [
-        _course_block(heading, runs)
+    return [
+        _course_block(heading, runs, b2b)
         for heading, runs in (
             ("Current and upcoming courses:", current),
             ("Past courses:", past),
         )
         if runs
     ]
-    return [*blocks, ONLY_ACTIVE]
 
 
-def _part(build, result) -> list[str] | None:
-    """Build one part's sections, or None if its call failed or is malformed."""
+def _part(build, result, *args):
+    """Build one part from a call's result, or None if it failed or is malformed."""
     if isinstance(result, BaseException):
         # learner_api already logs its own failures
         if not isinstance(result, learner_api.LearnerAPIError):
             log.warning("Learner context call failed: %s", type(result).__name__)
         return None
     try:
-        return build(result)
+        return build(result, *args)
     except Exception as error:  # noqa: BLE001
         log.warning("Learner context %s: %s", build.__name__, type(error).__name__)
         return None
@@ -139,22 +228,28 @@ def _part(build, result) -> list[str] | None:
 async def learner_context() -> str:
     """
     Describe the signed-in learner's MITx Online account, organizations and
-    active enrollments for a support agent. No grades.
+    active program and course enrollments for a support agent. No grades.
 
     Call it with the learner's session (see _add_learner_note_later). Never
     raises: a part that can't be read becomes a "Couldn't check" line.
     """
     # Nobody waits on this, so no deadline beyond each request's own timeout
-    user, summaries = await asyncio.gather(
+    user, summaries, programs = await asyncio.gather(
         learner_api.get_current_user(),
         tools._summaries(),  # noqa: SLF001
+        learner_api.get_program_enrollments(),
         return_exceptions=True,
     )
+    # A failed or malformed user is reported by the account part
+    b2b = _part(_b2b, user) or ({}, {})
     parts = {
         "account": _part(_account, user),
-        "courses": _part(_courses, summaries),
+        "programs": _part(_programs, programs),
+        "courses": _part(_courses, summaries, b2b),
     }
     sections = [section for part in parts.values() for section in part or [] if section]
+    if parts["programs"] is not None or parts["courses"] is not None:
+        sections.append(ONLY_ACTIVE)
     unchecked = [name for name, part in parts.items() if part is None]
     if unchecked:
         sections.append(f"Couldn't check: {', '.join(unchecked)}")

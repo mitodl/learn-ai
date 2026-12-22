@@ -1,5 +1,7 @@
 """Tests for the learner context put on support tickets"""
 
+import re
+
 import pytest
 
 from ai_chatbots import learner_api, tools
@@ -44,9 +46,25 @@ def summary(title, run_id, start, end, status, **overrides):
         "start_date": start,
         "end_date": end,
         "status": status,
+        "self_paced": False,
         "enrollment_mode": "audit",
+        "upgrade_deadline": None,
+        "is_upgradable": None,
         "grade": None,
         "certificate_earned": False,
+        "certificate_url": None,
+        "b2b_contract_id": None,
+        "b2b_organization_id": None,
+        **overrides,
+    }
+
+
+def program(**overrides):
+    """Build a program enrollment shaped like MITx Online's v3 one."""
+    return {
+        "program": {"title": "Universal AI", "readable_id": "program-v1:UAI", "id": 3},
+        "certificate": None,
+        "enrollment_mode": "upgrade",
         **overrides,
     }
 
@@ -58,6 +76,8 @@ PYTHON = summary(
     "2026-12-15T00:00:00Z",
     "in progress",
     enrollment_mode="verified",
+    b2b_contract_id=7,
+    b2b_organization_id=1,
 )
 CALCULUS = summary(
     "Calculus 1A",
@@ -65,24 +85,31 @@ CALCULUS = summary(
     "2025-01-10T00:00:00Z",
     "2025-04-30T00:00:00Z",
     "ended",
+    self_paced=True,
+    upgrade_deadline="2025-03-01T00:00:00Z",
+    is_upgradable=False,
     certificate_earned=True,
+    certificate_url="https://mitxonline.mit.edu/certificate/abc/",
 )
 
 
 @pytest.fixture
 def records(mocker):
-    """Patch the learner's records; set .user / .summaries to change them."""
+    """Patch the learner's records; set .user / .summaries / .programs to change them."""
     user = mocker.patch.object(
         learner_api, "get_current_user", return_value=current_user()
     )
     summaries = mocker.patch.object(
         tools, "_summaries", return_value=[CALCULUS, PYTHON]
     )
-    return mocker.Mock(user=user, summaries=summaries)
+    programs = mocker.patch.object(
+        learner_api, "get_program_enrollments", return_value=[program()]
+    )
+    return mocker.Mock(user=user, summaries=summaries, programs=programs)
 
 
 async def test_learner_context_lists_account_organizations_and_courses(records):
-    """The note shows the account, organizations and courses, a blank line apart."""
+    """The note shows the account, organizations, programs and courses, a blank line apart."""
     assert await learner_context() == (
         "Name: Jane Learner\n"
         "Email: jane@example.com\n"
@@ -94,15 +121,20 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "- Acme Corp: Acme 2026 cohort (2026-01-01 to 2026-12-31)\n"
         "- Beta Inc: no active contract\n"
         "\n"
+        "Programs:\n"
+        "- Universal AI (program-v1:UAI) upgraded\n"
+        "\n"
         "Current and upcoming courses:\n"
         "- Intro to Python (course-v1:MITxT+6.00.1x+3T2026) "
-        "2026-09-01 to 2026-12-15, in progress, verified\n"
+        "2026-09-01 to 2026-12-15, in progress, verified, "
+        "via contract Acme 2026 cohort\n"
         "\n"
         "Past courses:\n"
         "- Calculus 1A (course-v1:MITxT+18.01.1x+1T2025) "
-        "2025-01-10 to 2025-04-30, ended, audit, certificate earned\n"
+        "2025-01-10 to 2025-04-30, ended, self-paced, audit\n"
+        "  Certificate: https://mitxonline.mit.edu/certificate/abc/\n"
         "\n"
-        "Only active enrollments; unenrolled and refunded ones aren't shown."
+        "Only active enrollments are shown; a refunded one can still appear as audit."
     )
 
 
@@ -138,7 +170,7 @@ async def test_learner_context_skips_an_empty_account_section(records):
     ("user", "summaries", "start", "unchecked"),
     [
         *(
-            (user, [PYTHON], "Current and upcoming courses:", "account")
+            (user, [PYTHON], "Programs:", "account")
             for user in (
                 # First three: a dead session gets 200 with an anonymous user
                 {"is_authenticated": False, "id": None, "b2b_organizations": []},
@@ -157,7 +189,7 @@ async def test_learner_context_skips_an_empty_account_section(records):
         (
             learner_api.LearnerAPIError("get_current_user"),
             learner_api.LearnerAPIError("get_enrollments"),
-            "Couldn't check: account, courses",
+            "Programs:",
             "account, courses",
         ),
     ],
@@ -212,7 +244,7 @@ async def test_learner_context_says_when_there_are_no_courses(records):
 
     assert (await learner_context()).endswith(
         "Courses: none\n\n"
-        "Only active enrollments; unenrolled and refunded ones aren't shown."
+        "Only active enrollments are shown; a refunded one can still appear as audit."
     )
 
 
@@ -247,7 +279,7 @@ async def test_learner_context_lists_every_run_by_course_id(records):
         for index, letter in enumerate(letters)
     ]
 
-    current = (await learner_context()).split("\n\n")[2].split("\n")
+    current = (await learner_context()).split("\n\n")[3].split("\n")
 
     assert [line.split(" (")[0] for line in current[1:]] == [
         f"- Course {letter}" for letter in sorted(letters)
@@ -265,7 +297,8 @@ async def test_learner_context_never_prints_grades(records):
     assert "87" not in text
     assert "0.87" not in text
     assert ", B" not in text
-    assert "grade" not in text.lower()
+    # "upgrade" is fine; the word "grade" isn't
+    assert not re.search(r"\bgrade\b", text, re.IGNORECASE)
 
 
 @pytest.mark.parametrize(
@@ -283,3 +316,213 @@ async def test_learner_context_keeps_a_date_when_the_other_is_missing(
     records.summaries.return_value = [{**PYTHON, "start_date": start, "end_date": end}]
 
     assert expected in await learner_context()
+
+
+@pytest.mark.parametrize(
+    ("programs", "expected"),
+    [
+        ([], "Programs: none"),
+        (
+            [
+                program(
+                    program={"title": "Data", "readable_id": "program-v1:D", "id": 4},
+                    enrollment_mode="audit",
+                    certificate={"uuid": "x", "link": "/certificate/program/x/"},
+                )
+            ],
+            "Programs:\n"
+            "- Data (program-v1:D) audit\n"
+            "  Certificate: https://mitxonline.mit.edu/certificate/program/x/",
+        ),
+    ],
+)
+async def test_learner_context_lists_programs(records, settings, programs, expected):
+    """A program shows its mode; an earned certificate links."""
+    settings.LEARNER_API_MITXONLINE_BASE_URL = "https://mitxonline.mit.edu/"
+    records.programs.return_value = programs
+
+    assert f"\n\n{expected}\n\n" in await learner_context()
+
+
+@pytest.mark.parametrize(
+    "programs",
+    [
+        learner_api.LearnerAPIError("get_program_enrollments", 500),
+        [{"program": None}],
+        # A 200 that isn't a list isn't "no programs"
+        None,
+        {},
+        [{"program": None, "certificate": None, "enrollment_mode": "upgrade"}],
+    ],
+)
+async def test_learner_context_reports_programs_it_could_not_read(records, programs):
+    """A failed or malformed program call is named as unchecked; courses still show."""
+    records.programs.side_effect = [programs]
+
+    text = await learner_context()
+
+    assert "Programs" not in text.split("Couldn't check")[0]
+    assert "Current and upcoming courses:" in text
+    assert text.endswith("Couldn't check: programs")
+
+
+@pytest.mark.parametrize(
+    ("contract_id", "user", "expected"),
+    [
+        (7, current_user(), "verified, via contract Acme 2026 cohort\n"),
+        (8, current_user(), "verified, via Acme Corp contract 8\n"),
+        # A contract with no name falls back to its organization
+        (
+            7,
+            current_user(b2b_organizations=[{**ACME, "contracts": [{"id": 7}]}]),
+            "verified, via Acme Corp contract 7\n",
+        ),
+        # and doesn't hide the other contracts' names
+        (
+            7,
+            current_user(b2b_organizations=[{**BETA, "contracts": [{"id": 9}]}, ACME]),
+            "verified, via contract Acme 2026 cohort\n",
+        ),
+        # An org with no contract list keeps the other orgs' contract names
+        (
+            7,
+            current_user(b2b_organizations=[{**BETA, "contracts": None}, ACME]),
+            "verified, via contract Acme 2026 cohort\n",
+        ),
+        (8, learner_api.LearnerAPIError("get_current_user"), "via B2B contract 8\n"),
+        (None, current_user(), "in progress, verified\n"),
+    ],
+)
+async def test_learner_context_names_the_contract_a_course_came_through(
+    records, contract_id, user, expected
+):
+    """An ended contract still names its organization; with no account, its id."""
+    records.user.side_effect = [user]
+    records.summaries.return_value = [{**PYTHON, "b2b_contract_id": contract_id}]
+
+    assert expected in await learner_context()
+
+
+@pytest.mark.parametrize(
+    ("mode", "upgradable", "deadline", "expected"),
+    [
+        (
+            "audit",
+            True,
+            "2999-01-15T04:59:00Z",
+            "audit, can upgrade until 2999-01-15 04:59:00 UTC",
+        ),
+        ("audit", True, None, "audit, can upgrade\n"),
+        (
+            "audit",
+            False,
+            "2020-11-01T00:00:00Z",
+            "audit, upgrade closed 2020-11-01 00:00:00 UTC",
+        ),
+        ("audit", False, "2999-01-15T00:00:00Z", "audit, can't upgrade\n"),
+        ("audit", False, None, "audit, can't upgrade\n"),
+        ("audit", None, None, "in progress, audit\n"),
+        ("verified", True, None, "in progress, verified\n"),
+    ],
+)
+async def test_learner_context_says_whether_an_audit_learner_can_upgrade(
+    records, mode, upgradable, deadline, expected
+):
+    """Only audit runs get an upgrade note; a missing is_upgradable gets none."""
+    records.summaries.return_value = [
+        {
+            **PYTHON,
+            "enrollment_mode": mode,
+            "is_upgradable": upgradable,
+            "upgrade_deadline": deadline,
+            "b2b_contract_id": None,
+        }
+    ]
+
+    assert expected in await learner_context()
+
+
+async def test_learner_context_reads_the_course_details_from_mitxonline(mocker):
+    """Self-paced, the upgrade window and the contract come from the v3 enrollment."""
+    mocker.patch.object(learner_api, "get_current_user", return_value=current_user())
+    mocker.patch.object(learner_api, "get_program_enrollments", return_value=[])
+    mocker.patch.object(
+        learner_api,
+        "get_enrollments",
+        return_value=[
+            {
+                "enrollment_mode": "audit",
+                "b2b_contract_id": 7,
+                "b2b_organization_id": 1,
+                "certificate": None,
+                "grades": [],
+                "run": {
+                    "courseware_id": "course-v1:MITxT+6.00.1x+3T2026",
+                    "start_date": "2026-09-01T00:00:00Z",
+                    "end_date": "2999-12-15T00:00:00Z",
+                    "is_self_paced": True,
+                    "is_upgradable": True,
+                    "upgrade_deadline": "2999-01-15T00:00:00Z",
+                    "course": {"readable_id": "course-v1:MITxT+6.00.1x", "title": "Py"},
+                },
+            }
+        ],
+    )
+
+    assert (
+        "in progress, self-paced, audit, can upgrade until 2999-01-15 00:00:00 UTC, "
+        "via contract Acme 2026 cohort\n"
+    ) in await learner_context()
+
+
+@pytest.mark.parametrize(
+    ("programs", "summaries", "caveat"),
+    [
+        ([program()], learner_api.LearnerAPIError("get_enrollments"), True),
+        (learner_api.LearnerAPIError("get_program_enrollments"), [PYTHON], True),
+        (
+            learner_api.LearnerAPIError("get_program_enrollments"),
+            learner_api.LearnerAPIError("get_enrollments"),
+            False,
+        ),
+    ],
+)
+async def test_learner_context_says_enrollments_are_active_only(
+    records, programs, summaries, caveat
+):
+    """Programs are active-only too, so the caveat stays if only courses failed."""
+    records.programs.side_effect = [programs]
+    records.summaries.side_effect = [summaries]
+
+    assert ("Only active enrollments" in await learner_context()) is caveat
+
+
+@pytest.mark.parametrize(
+    ("mode", "label"),
+    [
+        ("upgrade", "upgraded"),
+        ("verified", "verified (old mode, not upgraded)"),
+        ("audit", "audit"),
+    ],
+)
+async def test_learner_context_names_the_program_mode(records, mode, label):
+    """An "upgrade" program was bought or granted; an old "verified" one wasn't."""
+    records.programs.return_value = [program(enrollment_mode=mode)]
+
+    assert f"- Universal AI (program-v1:UAI) {label}\n" in await learner_context()
+
+
+async def test_learner_context_leaves_the_upgrade_off_ended_runs(records):
+    """The dashboard stops offering an upgrade once a run ends, so the note does too."""
+    records.summaries.return_value = [
+        {**CALCULUS, "is_upgradable": True, "upgrade_deadline": None}
+    ]
+
+    assert "ended, self-paced, audit\n" in await learner_context()
+
+
+async def test_learner_context_says_certificate_earned_only_without_a_link(records):
+    """The link line already says it; the word stays only if there's no link."""
+    records.summaries.return_value = [{**CALCULUS, "certificate_url": None}]
+
+    assert "audit, certificate earned\n" in await learner_context()
