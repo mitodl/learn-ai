@@ -422,7 +422,7 @@ def test_support_serializer_keeps_a_known_time_zone():
 
 @pytest.mark.parametrize(
     "value",
-    ["", None, 5, {}, [], "Not/AZone", "../../etc/passwd", "Etc/Unknown", "x" * 10_000],
+    ["", None, 5, {}, [], "Not/AZone", "../../etc/hosts", "Etc/Unknown", "x" * 10_000],
 )
 def test_support_serializer_blanks_an_unknown_time_zone(value):
     """A time zone the ticket can't use is dropped; it never fails the turn."""

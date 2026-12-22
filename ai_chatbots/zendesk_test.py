@@ -1076,7 +1076,7 @@ def test_language(accept_language, expected):
         # Unknown names are dropped, so a caller that skips the serializer
         # still files.
         ("Not/AZone", "2026-12-21T12:00:00Z", ""),
-        ("../../etc/passwd", "2026-12-21T12:00:00Z", ""),
+        ("../../etc/hosts", "2026-12-21T12:00:00Z", ""),
         # Too long for a file name: OSError on Linux.
         ("x" * 5000, "2026-12-21T12:00:00Z", ""),
     ],
