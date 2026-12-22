@@ -2419,6 +2419,29 @@ async def test_support_create_chatbot_carries_the_accept_language(
 
 
 @pytest.mark.parametrize(
+    ("body", "expected"), [({"time_zone": "Asia/Karachi"}, "Asia/Karachi"), ({}, "")]
+)
+async def test_support_create_chatbot_carries_the_time_zone(
+    mock_http_consumer_send, support_consumer, body, expected
+):
+    """The widget's time zone reaches the bot, and stays out of graph state."""
+    serializer = consumers.SupportChatRequestSerializer(
+        data={"message": "help", **body}
+    )
+    serializer.is_valid(raise_exception=True)
+    await support_consumer.prepare_response(serializer)
+
+    chatbot = await sync_to_async(support_consumer.create_chatbot)(
+        serializer, InMemorySaver()
+    )
+
+    assert chatbot.time_zone == expected
+    assert "time_zone" not in support_consumer.process_extra_state(
+        {**serializer.validated_data, **body}
+    )
+
+
+@pytest.mark.parametrize(
     ("session", "flag_on", "expected"),
     [(True, True, True), (True, False, False), (False, True, False)],
 )

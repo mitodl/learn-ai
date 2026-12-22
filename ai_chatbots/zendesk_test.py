@@ -5,6 +5,7 @@ import logging
 import re
 
 import pytest
+from freezegun import freeze_time
 from httpx import (
     ConnectError,
     ConnectTimeout,
@@ -42,6 +43,8 @@ from ai_chatbots.zendesk import (
     _browser_summary,
     _device_summary,
     _language,
+    _ticket_body,
+    _time_zone,
     file_support_ticket,
     max_filing_seconds,
 )
@@ -1058,6 +1061,85 @@ async def test_file_support_ticket_puts_the_language_in_the_body(
 def test_language(accept_language, expected):
     """The first language tag only; an over-long tag or anything else is dropped."""
     assert _language(accept_language) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "now", "expected"),
+    [
+        ("Asia/Karachi", "2026-07-01T12:00:00Z", "Asia/Karachi (UTC+05:00)"),
+        ("Asia/Karachi", "2026-12-21T12:00:00Z", "Asia/Karachi (UTC+05:00)"),
+        ("Asia/Kolkata", "2026-07-01T12:00:00Z", "Asia/Kolkata (UTC+05:30)"),
+        ("UTC", "2026-12-21T12:00:00Z", "UTC (UTC+00:00)"),
+        ("America/New_York", "2026-07-01T12:00:00Z", "America/New_York (UTC-04:00)"),
+        ("America/New_York", "2026-12-21T12:00:00Z", "America/New_York (UTC-05:00)"),
+        ("", "2026-12-21T12:00:00Z", ""),
+        # Unknown names are dropped, so a caller that skips the serializer
+        # still files.
+        ("Not/AZone", "2026-12-21T12:00:00Z", ""),
+        ("../../etc/passwd", "2026-12-21T12:00:00Z", ""),
+        # Too long for a file name: OSError on Linux.
+        ("x" * 5000, "2026-12-21T12:00:00Z", ""),
+    ],
+)
+def test_time_zone(name, now, expected):
+    """The offset is the one in force when the ticket is filed."""
+    with freeze_time(now):
+        assert _time_zone(name) == expected
+
+
+@pytest.mark.freeze_time("2026-12-21T12:00:00Z")
+def test_ticket_body_puts_the_time_zone_after_the_language():
+    """The time zone sits with the other browser details."""
+    body = _ticket_body(
+        "It spins.",
+        "https://learn.mit.edu/week-3",
+        UA_WINDOWS_CHROME,
+        accept_language="fr-CA",
+        time_zone="Asia/Karachi",
+    )
+
+    assert "\nBrowser language: fr-CA\nTime zone: Asia/Karachi (UTC+05:00)\n" in body
+
+
+def test_ticket_body_without_a_time_zone_is_unchanged():
+    """A widget that sends no time zone files the body it always did."""
+    body = _ticket_body(
+        "It spins.",
+        "https://learn.mit.edu/week-3",
+        UA_WINDOWS_CHROME,
+        accept_language="fr-CA",
+        time_zone="",
+    )
+
+    assert body == (
+        "It spins."
+        "\n\nPage: https://learn.mit.edu/week-3"
+        "\nBrowser: Chrome 131"
+        "\nDevice: Desktop, Windows 10 or 11"
+        "\nBrowser language: fr-CA"
+        f"\nUser agent: {UA_WINDOWS_CHROME}"
+    )
+
+
+@pytest.mark.freeze_time("2026-12-21T12:00:00Z")
+async def test_file_support_ticket_puts_the_time_zone_in_the_body(
+    zendesk_ticket_settings, mock_httpx_async_client
+):
+    """The time zone the bot was given reaches the ticket."""
+    mock_patch = mock_httpx_async_client(
+        {"ticket": {"id": 4821}},
+        patch_path="ai_chatbots.zendesk.get_async_http_client",
+    )
+
+    await file_support_ticket(
+        **_ticket_args(email_verified=True),
+        accept_language="en-US",
+        time_zone="Asia/Kolkata",
+    )
+
+    _, kwargs = mock_patch.return_value.post.call_args
+    body = kwargs["json"]["ticket"]["comment"]["body"]
+    assert "\nBrowser language: en-US\nTime zone: Asia/Kolkata (UTC+05:30)" in body
 
 
 @pytest.mark.parametrize("user_agent", ["", None])

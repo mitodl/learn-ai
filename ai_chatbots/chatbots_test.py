@@ -3536,6 +3536,7 @@ async def test_support_bot_files_with_the_requests_browser(mocker, mock_checkpoi
         state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
         user_agent="Mozilla/5.0 (iPhone)",
         accept_language="fr-CA,fr;q=0.9",
+        time_zone="Asia/Karachi",
     )
 
     async for _ in chatbot.get_completion(
@@ -3545,6 +3546,7 @@ async def test_support_bot_files_with_the_requests_browser(mocker, mock_checkpoi
 
     assert mock_file.call_args.kwargs["user_agent"] == "Mozilla/5.0 (iPhone)"
     assert mock_file.call_args.kwargs["accept_language"] == "fr-CA,fr;q=0.9"
+    assert mock_file.call_args.kwargs["time_zone"] == "Asia/Karachi"
 
 
 @pytest.mark.asyncio
@@ -3568,6 +3570,7 @@ async def test_support_bot_files_without_a_browser(mocker, mock_checkpointer):
 
     assert mock_file.call_args.kwargs["user_agent"] == ""
     assert mock_file.call_args.kwargs["accept_language"] == ""
+    assert mock_file.call_args.kwargs["time_zone"] == ""
 
 
 @pytest.mark.asyncio

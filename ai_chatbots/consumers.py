@@ -1135,6 +1135,7 @@ class SupportBotHttpConsumer(BaseBotHttpConsumer):
             # sent, so the device is claimed, not proven.
             user_agent=request_header(self.scope, b"user-agent"),
             accept_language=request_header(self.scope, b"accept-language"),
+            time_zone=serializer.validated_data.pop("time_zone", ""),
         )
 
     def process_extra_state(self, data: dict) -> dict:

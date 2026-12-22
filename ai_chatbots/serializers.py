@@ -1,5 +1,8 @@
 """Serializers for the ai_chatbots app"""
 
+import functools
+import zoneinfo
+
 from django.conf import settings
 from django.db import transaction
 from drf_spectacular.utils import extend_schema_field
@@ -15,6 +18,9 @@ from ai_chatbots.models import (
     UserChatSession,
 )
 from ai_chatbots.tasks import record_rating_feedback
+
+# A set lookup, so a request's string never reaches the filesystem.
+_known_time_zones = functools.cache(zoneinfo.available_timezones)
 
 
 class TruncatedCharField(serializers.CharField):
@@ -159,6 +165,13 @@ class SupportChatRequestSerializer(ChatRequestSerializer):
     # back to the default instead of failing the turn.
     send_label = serializers.JSONField(required=False, allow_null=True, default="")
     cancel_label = serializers.JSONField(required=False, allow_null=True, default="")
+    # The browser's IANA zone, for the ticket. Any JSON value, for the same
+    # reason as the labels: one the ticket can't use is dropped.
+    time_zone = serializers.JSONField(required=False, allow_null=True, default="")
+
+    def validate_time_zone(self, value) -> str:
+        """Keep a known IANA zone name, else blank."""
+        return value if isinstance(value, str) and value in _known_time_zones() else ""
 
 
 class UserChatSessionSerializer(serializers.ModelSerializer):

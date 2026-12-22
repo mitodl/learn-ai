@@ -10,8 +10,10 @@ import logging
 import math
 import re
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from http import HTTPStatus
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from django.conf import settings
@@ -431,8 +433,26 @@ def _language(accept_language: str) -> str:
     return first if LANGUAGE_TAG.fullmatch(first) else ""
 
 
+def _time_zone(name: str) -> str:
+    """
+    Return e.g. "Asia/Karachi (UTC+05:00)", with the offset in force now, or ""
+    for a missing or unknown zone.
+    """
+    if not name:
+        return ""
+    try:
+        zone = ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return ""
+    return f"{name} (UTC{datetime.now(zone).strftime('%:z')})"
+
+
 def _ticket_body(
-    description: str, page_url: str, user_agent: str, accept_language: str = ""
+    description: str,
+    page_url: str,
+    user_agent: str,
+    accept_language: str = "",
+    time_zone: str = "",
 ) -> str:
     """Build the body: the learner's own words, then the context we have."""
     cleaned = _clean_user_agent(user_agent)
@@ -443,6 +463,7 @@ def _ticket_body(
             ("Browser", _browser_summary(cleaned)),
             ("Device", _device_summary(user_agent)),
             ("Browser language", _language(accept_language)),
+            ("Time zone", _time_zone(time_zone)),
             ("User agent", cleaned),
         )
         if value
@@ -493,6 +514,7 @@ async def file_support_ticket(  # noqa: PLR0913
     username: str = "",
     user_agent: str = "",
     accept_language: str = "",
+    time_zone: str = "",
     email_verified: bool = False,
     thread_id: str = "",
 ) -> dict:
@@ -530,7 +552,7 @@ async def file_support_ticket(  # noqa: PLR0913
         )
         return {"reference": f"STUB-{uuid4().hex[:8].upper()}", "stub": True}
 
-    body = _ticket_body(description, page_url, user_agent, accept_language)
+    body = _ticket_body(description, page_url, user_agent, accept_language, time_zone)
     tags = [ZENDESK_SUPPORT_INTAKE_TAG]
     if not email_verified:
         tags.append(ZENDESK_UNVERIFIED_REQUESTER_TAG)
