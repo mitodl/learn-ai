@@ -1409,7 +1409,8 @@ UPCOMING_DUE_DATES_NOTE = (
     "assignments from this list: say you can't see it here and link dates_url. "
     "A null complete means the assignment isn't open yet. If they ask what is "
     "due next, give the first one not marked complete, and say so if it isn't "
-    "open yet."
+    "open yet. If all listed are complete and more_due_dates isn't 0, say there "
+    "are later ones you can't see here and link dates_url."
 )
 
 
