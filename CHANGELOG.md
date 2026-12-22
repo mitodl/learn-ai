@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.22.1] - 2026-12-22
+
+### Changes
+
+- **Add programs, contracts and upgrade window to the learner note** (#276) by zamanafzal@gmail.com
+- **Add the learner's MITx Online details to Contact us tickets as an internal note** (#264) by zamanafzal@gmail.com
+- **Build rag_evaluation's GEval and answer relevance on ol-llm's builders** (#255) by tmacey@mit.edu
+- **Update redis:7.4.12 Docker digest to 6b645a3** (#248) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency @mitodl/smoot-design to v6.46.0** (#249) by 29139614+renovate[bot]@users.noreply.github.com
+
 ## [2026.12.17.1] - 2026-12-17
 
 ### Changes
