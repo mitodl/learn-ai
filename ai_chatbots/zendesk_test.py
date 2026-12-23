@@ -43,7 +43,6 @@ from ai_chatbots.zendesk import (
     _browser_summary,
     _device_summary,
     _language,
-    _ticket_body,
     _time_zone,
     file_support_ticket,
     max_filing_seconds,
@@ -1088,40 +1087,6 @@ def test_time_zone(name, now, expected):
 
 
 @pytest.mark.freeze_time("2026-12-21T12:00:00Z")
-def test_ticket_body_puts_the_time_zone_after_the_language():
-    """The time zone sits with the other browser details."""
-    body = _ticket_body(
-        "It spins.",
-        "https://learn.mit.edu/week-3",
-        UA_WINDOWS_CHROME,
-        accept_language="fr-CA",
-        time_zone="Asia/Karachi",
-    )
-
-    assert "\nBrowser language: fr-CA\nTime zone: Asia/Karachi (UTC+05:00)\n" in body
-
-
-def test_ticket_body_without_a_time_zone_is_unchanged():
-    """A widget that sends no time zone files the body it always did."""
-    body = _ticket_body(
-        "It spins.",
-        "https://learn.mit.edu/week-3",
-        UA_WINDOWS_CHROME,
-        accept_language="fr-CA",
-        time_zone="",
-    )
-
-    assert body == (
-        "It spins."
-        "\n\nPage: https://learn.mit.edu/week-3"
-        "\nBrowser: Chrome 131"
-        "\nDevice: Desktop, Windows 10 or 11"
-        "\nBrowser language: fr-CA"
-        f"\nUser agent: {UA_WINDOWS_CHROME}"
-    )
-
-
-@pytest.mark.freeze_time("2026-12-21T12:00:00Z")
 async def test_file_support_ticket_puts_the_time_zone_in_the_body(
     zendesk_ticket_settings, mock_httpx_async_client
 ):
@@ -1133,13 +1098,17 @@ async def test_file_support_ticket_puts_the_time_zone_in_the_body(
 
     await file_support_ticket(
         **_ticket_args(email_verified=True),
+        user_agent=UA_WINDOWS_CHROME,
         accept_language="en-US",
         time_zone="Asia/Kolkata",
     )
 
     _, kwargs = mock_patch.return_value.post.call_args
     body = kwargs["json"]["ticket"]["comment"]["body"]
-    assert "\nBrowser language: en-US\nTime zone: Asia/Kolkata (UTC+05:30)" in body
+    assert (
+        "\nBrowser language: en-US\nTime zone: Asia/Kolkata (UTC+05:30)\nUser agent: "
+        in body
+    )
 
 
 @pytest.mark.parametrize("user_agent", ["", None])

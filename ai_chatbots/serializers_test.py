@@ -410,36 +410,34 @@ def test_support_serializer_takes_any_button_label_value(value):
     assert serializer.is_valid(), serializer.errors
 
 
-def test_support_serializer_keeps_a_known_time_zone():
-    """The widget's time zone goes on the ticket."""
-    serializer = SupportChatRequestSerializer(
-        data={"message": "hi", "time_zone": "Asia/Karachi"}
-    )
-
-    assert serializer.is_valid(), serializer.errors
-    assert serializer.validated_data["time_zone"] == "Asia/Karachi"
-
-
 @pytest.mark.parametrize(
-    "value",
-    ["", None, 5, {}, [], "Not/AZone", "../../etc/hosts", "Etc/Unknown", "x" * 10_000],
+    ("body", "expected"),
+    [
+        ({"time_zone": "Asia/Karachi"}, "Asia/Karachi"),
+        # A widget from before the time zone was sent.
+        ({}, ""),
+        *(
+            ({"time_zone": value}, "")
+            for value in [
+                "",
+                None,
+                5,
+                {},
+                [],
+                "Not/AZone",
+                "../../etc/hosts",
+                "Etc/Unknown",
+                "x" * 10_000,
+            ]
+        ),
+    ],
 )
-def test_support_serializer_blanks_an_unknown_time_zone(value):
-    """A time zone the ticket can't use is dropped; it never fails the turn."""
-    serializer = SupportChatRequestSerializer(
-        data={"message": "hi", "time_zone": value}
-    )
+def test_support_serializer_time_zone(body, expected):
+    """A known time zone is kept; anything else is blanked and never fails the turn."""
+    serializer = SupportChatRequestSerializer(data={"message": "hi", **body})
 
     assert serializer.is_valid(), serializer.errors
-    assert serializer.validated_data["time_zone"] == ""
-
-
-def test_support_serializer_time_zone_defaults_blank():
-    """A widget from before the time zone was sent leaves it blank."""
-    serializer = SupportChatRequestSerializer(data={"message": "hi"})
-
-    assert serializer.is_valid(), serializer.errors
-    assert serializer.validated_data["time_zone"] == ""
+    assert serializer.validated_data["time_zone"] == expected
 
 
 def test_known_time_zones_has_the_tz_database():
