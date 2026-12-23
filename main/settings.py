@@ -837,6 +837,9 @@ AI_ZENDESK_TICKET_FORM_ID = get_int(name="AI_ZENDESK_TICKET_FORM_ID", default=0)
 # The Ticket Type dropdown routing sets, minted per instance like the field ids
 # above.
 AI_ZENDESK_TYPE_FIELD_ID = get_int(name="AI_ZENDESK_TYPE_FIELD_ID", default=0)
+# The Zendesk user the learner note shows as written by. 0 leaves it to the
+# token's user, the admin who created the OAuth client. Per instance, as above.
+AI_ZENDESK_NOTE_AUTHOR_ID = get_int(name="AI_ZENDESK_NOTE_AUTHOR_ID", default=0)
 # The ol-llm decision model that tags and prioritises new support tickets, e.g.
 # azure-decision:Decision-1.1; "" leaves routing off.
 AI_TICKET_CLASSIFIER = get_string(name="AI_TICKET_CLASSIFIER", default="")

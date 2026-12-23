@@ -877,6 +877,17 @@ async def test_file_support_ticket_adds_learner_details_as_an_internal_note(
     assert "jane-learner" not in str(post_kwargs["json"])
 
 
+async def test_learner_note_is_written_by_the_configured_author(settings, learner_note):
+    """AI_ZENDESK_NOTE_AUTHOR_ID names who the note shows as written by."""
+    settings.AI_ZENDESK_NOTE_AUTHOR_ID = 29388873338523
+
+    await file_support_ticket(**_ticket_args())
+    await _notes_done()
+
+    _, kwargs = learner_note.client.put.call_args
+    assert kwargs["json"]["ticket"]["comment"]["author_id"] == 29388873338523
+
+
 async def test_file_support_ticket_does_not_wait_for_the_learner_note(
     learner_note,
 ):

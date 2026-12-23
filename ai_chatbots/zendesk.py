@@ -262,6 +262,8 @@ async def _add_learner_note(ticket_id) -> None:
             "public": False,
         }
     }
+    if settings.AI_ZENDESK_NOTE_AUTHOR_ID:
+        update["comment"]["author_id"] = settings.AI_ZENDESK_NOTE_AUTHOR_ID
     try:
         client = get_async_http_client()
         response = await _put_ticket(client, ticket_id, update)
