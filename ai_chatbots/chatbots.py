@@ -1911,6 +1911,7 @@ class SupportBot(TruncatingChatbot):
         thread_id: str | None = None,
         user_agent: str = "",
         accept_language: str = "",
+        time_zone: str = "",
         enable_account_tools: bool = False,
     ):
         # Before super().__init__(), which reads PROMPT_TEMPLATE and builds the
@@ -1926,10 +1927,11 @@ class SupportBot(TruncatingChatbot):
             instructions=instructions,
             thread_id=thread_id,
         )
-        # Not graph state: the turn that files is itself a request, so this is
-        # the live header rather than something accumulated over the thread.
+        # Not graph state: the turn that files is itself a request, so these
+        # are its live values rather than something accumulated over the thread.
         self.user_agent = user_agent
         self.accept_language = accept_language
+        self.time_zone = time_zone
         if self.enable_account_tools and self.instructions:
             self.add_account_tools_prompt("support_account_tools")
         self.agent = self.create_agent_graph()
@@ -2415,6 +2417,7 @@ class SupportBot(TruncatingChatbot):
                 "username": _accumulated(prior_state, extra_state, "user_username"),
                 "user_agent": self.user_agent,
                 "accept_language": self.accept_language,
+                "time_zone": self.time_zone,
                 # Only this request's session can vouch for the address. Reading
                 # the thread's accumulated verifications would let any later turn
                 # inherit a sign-in it never presented.

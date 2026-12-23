@@ -71,6 +71,7 @@ dependencies = [
     "ol-llm[langchain,memory,pydantic-ai]>=0.0.24,<0.1",
     "opik==2.3.4",
     "azure-identity>=1.25,<2",
+    "tzdata>=2026.6",
 ]
 
 [dependency-groups]

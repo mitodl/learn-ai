@@ -1,5 +1,9 @@
 """Tests for serializers"""
 
+import re
+import tomllib
+from pathlib import Path
+
 import pytest
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
@@ -16,6 +20,7 @@ from ai_chatbots.serializers import (
     ChatRequestSerializer,
     RecommendationChatRequestSerializer,
     SupportChatRequestSerializer,
+    _known_time_zones,
 )
 from main.factories import UserFactory
 
@@ -403,3 +408,51 @@ def test_support_serializer_takes_any_button_label_value(value):
     )
 
     assert serializer.is_valid(), serializer.errors
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"time_zone": "Asia/Karachi"}, "Asia/Karachi"),
+        # A widget from before the time zone was sent.
+        ({}, ""),
+        *(
+            ({"time_zone": value}, "")
+            for value in [
+                "",
+                None,
+                5,
+                {},
+                [],
+                "Not/AZone",
+                "../../etc/hosts",
+                "Etc/Unknown",
+                "x" * 10_000,
+            ]
+        ),
+    ],
+)
+def test_support_serializer_time_zone(body, expected):
+    """A known time zone is kept; anything else is blanked and never fails the turn."""
+    serializer = SupportChatRequestSerializer(data={"message": "hi", **body})
+
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data["time_zone"] == expected
+
+
+def test_known_time_zones_has_the_tz_database():
+    """An image with no tz database would blank every zone without an error."""
+    assert "Asia/Karachi" in _known_time_zones()
+    # Chrome reports India by this legacy name.
+    assert "Asia/Calcutta" in _known_time_zones()
+
+
+def test_tzdata_is_a_runtime_dependency():
+    """
+    The production image's system tz database has no legacy names such as
+    Asia/Calcutta, and dev installs tzdata anyway, so only this catches its loss.
+    """
+    pyproject = tomllib.loads((Path(settings.BASE_DIR) / "pyproject.toml").read_text())
+    assert any(
+        re.match(r"tzdata\b", dep) for dep in pyproject["project"]["dependencies"]
+    )
