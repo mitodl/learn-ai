@@ -846,9 +846,10 @@ AI_TICKET_CLASSIFIER_TIMEOUT = get_float(
     name="AI_TICKET_CLASSIFIER_TIMEOUT", default=4.0
 )
 # The least probability the model must give the ticket's type before it is used.
-# Untuned: set it from a labelled eval set.
+# 0 routes every ticket to its pick: an unrouted ticket waits in the MIT Learn
+# queue for triage, which costs more than an occasional wrong group.
 AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = get_float(
-    name="AI_TICKET_CLASSIFIER_MIN_CONFIDENCE", default=0.8
+    name="AI_TICKET_CLASSIFIER_MIN_CONFIDENCE", default=0.0
 )
 # How likely "blocked" or "due within 48 hours" must be before it counts as yes and
 # makes the ticket urgent. Untuned: set it from a labelled eval set.
