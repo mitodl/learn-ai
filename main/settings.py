@@ -11,7 +11,6 @@ https://docs.djangoproject.com/en/1.10/ref/settings/
 """
 
 # pylint:disable=wildcard-import,unused-wildcard-import)
-import datetime
 import logging
 import os
 import platform
@@ -425,11 +424,6 @@ CACHES = {
     },
 }
 
-# JWT authentication settings
-MITOL_JWT_SECRET = get_string(
-    "MITOL_JWT_SECRET", "terribly_unsafe_default_jwt_secret_key"
-)
-
 MITOL_COOKIE_NAME = get_string("MITOL_COOKIE_NAME", None)
 if not MITOL_COOKIE_NAME:
     msg = "MITOL_COOKIE_NAME is not set"
@@ -443,17 +437,6 @@ MITOL_UNSUBSCRIBE_TOKEN_MAX_AGE_SECONDS = get_int(
     "MITOL_UNSUBSCRIBE_TOKEN_MAX_AGE_SECONDS",
     60 * 60 * 24 * 7,  # 7 days
 )
-
-JWT_AUTH = {
-    "JWT_SECRET_KEY": MITOL_JWT_SECRET,
-    "JWT_VERIFY": True,
-    "JWT_VERIFY_EXPIRATION": True,
-    "JWT_EXPIRATION_DELTA": datetime.timedelta(seconds=60 * 60),
-    "JWT_ALLOW_REFRESH": True,
-    "JWT_REFRESH_EXPIRATION_DELTA": datetime.timedelta(days=7),
-    "JWT_AUTH_COOKIE": MITOL_COOKIE_NAME,
-    "JWT_AUTH_HEADER_PREFIX": "Bearer",
-}
 
 
 # features flags

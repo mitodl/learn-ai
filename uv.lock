@@ -1165,20 +1165,6 @@ wheels = [
 ]
 
 [[package]]
-name = "drf-jwt"
-version = "1.19.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "django" },
-    { name = "djangorestframework" },
-    { name = "pyjwt", extra = ["crypto"] },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/19/8e/3c60992bafd0ac51bcfa136ff9f5e1cff65ef45ebbcb393477672e699e82/drf-jwt-1.19.2.tar.gz", hash = "sha256:660bc66f992065cef59832adcbbdf871847e9738671c19e5121971e773768235", size = 38208, upload-time = "2022-01-09T09:23:38.903Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/b6/48/d72115d8c0d27c5d806fdd6cd61197cef6a7e34df2b8cb63b218ffa674b8/drf_jwt-1.19.2-py2.py3-none-any.whl", hash = "sha256:63c3d4ed61a1013958cd63416e2d5c84467d8ae3e6e1be44b1fb58743dbd1582", size = 21926, upload-time = "2022-01-09T09:23:37.257Z" },
-]
-
-[[package]]
 name = "drf-spectacular"
 version = "0.30.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2660,7 +2646,6 @@ dependencies = [
     { name = "django-server-status" },
     { name = "django-storages" },
     { name = "djangorestframework" },
-    { name = "drf-jwt" },
     { name = "drf-spectacular" },
     { name = "granian" },
     { name = "gunicorn" },
@@ -2768,7 +2753,6 @@ requires-dist = [
     { name = "django-server-status", specifier = ">=0.7.0,<0.8" },
     { name = "django-storages", specifier = ">=1.13.2,<2" },
     { name = "djangorestframework", specifier = ">=3.18.0,<4" },
-    { name = "drf-jwt", specifier = ">=1.19.2,<2" },
     { name = "drf-spectacular", specifier = ">=0.30,<0.31" },
     { name = "granian", specifier = ">=2.5.4,<3" },
     { name = "gunicorn", specifier = ">=23.0.0,<24" },
