@@ -281,12 +281,30 @@ async def _add_learner_note(ticket_id) -> None:
 _note_tasks: set[asyncio.Task] = set()
 
 
-def _add_learner_note_later(ticket_id) -> None:
+def _add_learner_note_later(ticket_id, *, email_verified: bool) -> None:
     """
     Look up the learner and note it on the ticket after the learner has their
     answer. The task copies this request's context, learner session included.
     """
-    if not (settings.AI_SUPPORT_LEARNER_NOTE and learner_api.has_learner_session()):
+    if not settings.AI_SUPPORT_LEARNER_NOTE:
+        return
+    if not settings.LEARNER_API_LEARN_COOKIE_NAME:
+        log.warning(
+            "AI_SUPPORT_LEARNER_NOTE is on but LEARNER_API_LEARN_COOKIE_NAME is "
+            "empty, so ticket %s gets no learner note",
+            ticket_id,
+        )
+        return
+    if not learner_api.has_learner_session():
+        # Only a signed-in request verifies the email. A signed-in learner with
+        # no Learn session usually means the cookie name doesn't match the cookie.
+        if email_verified:
+            log.warning(
+                "Ticket %s gets no learner note: the learner is signed in but "
+                "sent no usable %s cookie",
+                ticket_id,
+                settings.LEARNER_API_LEARN_COOKIE_NAME,
+            )
         return
     task = asyncio.create_task(_add_learner_note(ticket_id))
     _note_tasks.add(task)
@@ -613,5 +631,5 @@ async def file_support_ticket(  # noqa: PLR0913
             "uncertain": True,
             "reason": TICKET_UNSENT,
         }
-    _add_learner_note_later(reference)
+    _add_learner_note_later(reference, email_verified=email_verified)
     return {"reference": reference, "stub": False}

@@ -160,3 +160,18 @@ class TestSettings(TestCase):
                 settings_vars["DEFAULT_DATABASE_CONFIG"]["DISABLE_SERVER_SIDE_CURSORS"]
                 is False
             )
+
+    def test_learner_api_cookie_names_are_stripped(self):
+        """A whitespace-only name reads as unset, so the empty-name warnings fire."""
+        with mock.patch.dict(
+            "os.environ",
+            {
+                **REQUIRED_SETTINGS,
+                "LEARNER_API_LEARN_COOKIE_NAME": " ",
+                "LEARNER_API_OPENEDX_COOKIE_NAME": " edx_session\n",
+            },
+            clear=True,
+        ):
+            settings_vars = self.reload_settings()
+            assert settings_vars["LEARNER_API_LEARN_COOKIE_NAME"] == ""
+            assert settings_vars["LEARNER_API_OPENEDX_COOKIE_NAME"] == "edx_session"

@@ -82,3 +82,22 @@ def check_decision_model(app_configs, **kwargs):  # noqa: ARG001
                 )
             )
     return errors
+
+
+@register()
+def check_learner_note(app_configs, **kwargs):  # noqa: ARG001
+    """
+    Warn when the learner note is on but can't see the learner's session.
+
+    With no Learn cookie name there is never a Learn session, so every ticket
+    files without a note. Filing logs it per ticket; this catches it at migrate.
+    """
+    if settings.AI_SUPPORT_LEARNER_NOTE and not settings.LEARNER_API_LEARN_COOKIE_NAME:
+        return [
+            Warning(
+                "AI_SUPPORT_LEARNER_NOTE is on but LEARNER_API_LEARN_COOKIE_NAME "
+                "is empty, so no ticket gets a learner note",
+                id="ai_chatbots.W002",
+            )
+        ]
+    return []
