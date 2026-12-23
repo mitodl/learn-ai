@@ -467,7 +467,6 @@ def _routing_config():
 @pytest.fixture
 def classifier_on(settings):
     settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
-    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
     settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD = 0.6
     settings.FEATURES = {**settings.FEATURES, TICKET_ROUTING_FEATURE_FLAG: True}
 
