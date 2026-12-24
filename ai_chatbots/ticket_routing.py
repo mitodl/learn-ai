@@ -359,7 +359,8 @@ async def route_ticket(
         zendesk_type = classification.zendesk_type
         zendesk_p = _probability(result, "zendesk_type", zendesk_type)
         priority = list(PRIORITIES)[classification.priority]
-        # The level is this score rounded; near a half, two levels were close.
+        # The level is this score rounded. Near a half, the model was split
+        # between levels, not always neighbouring ones.
         score = result.provider_details["scores"]["priority"]
         picked = (
             f"type={classification.type} p={probability:.2f} "
