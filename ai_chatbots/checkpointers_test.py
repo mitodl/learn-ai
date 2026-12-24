@@ -333,6 +333,27 @@ async def test_calculate_writes_null_updated_channels():
     assert calculate_writes(checkpoint) is None
 
 
+@pytest.mark.parametrize(
+    ("new_versions", "expected_key"),
+    [({"messages": "2", "filed": "2"}, "agent"), ({"filed": "3"}, None)],
+)
+def test_calculate_writes_from_update_versions(new_versions, expected_key):
+    """
+    An aupdate_state checkpoint has no updated_channels, so new_versions says
+    whether it wrote a message. A state-only update must not repeat the last one.
+    """
+    checkpoint = {
+        "updated_channels": None,
+        "channel_values": {
+            "messages": [{"kwargs": {"type": "ai", "content": "Ticket #4821"}}]
+        },
+    }
+
+    writes = calculate_writes(checkpoint, new_versions)
+
+    assert (next(iter(writes)) if writes else None) == expected_key
+
+
 async def test_aput_adds_writes_when_missing():
     """Test that aput automatically adds writes to metadata when missing."""
     checkpoint_id = uuid4().hex

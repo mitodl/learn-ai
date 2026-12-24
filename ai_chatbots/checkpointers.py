@@ -63,7 +63,9 @@ def _to_json_dict(obj: Any) -> Any:
     return json.loads(json.dumps(obj, default=_checkpoint_json_default))
 
 
-def calculate_writes(checkpoint: dict) -> dict[str, Any]:
+def calculate_writes(
+    checkpoint: dict, new_versions: ChannelVersions | None = None
+) -> dict[str, Any]:
     """
     Calculate the writes that were made between the previous checkpoint and this one.
     This is to maintain backwards compatibility with older checkpoints made before
@@ -71,13 +73,16 @@ def calculate_writes(checkpoint: dict) -> dict[str, Any]:
 
     Args:
         checkpoint (dict): The current checkpoint data.
+        new_versions (ChannelVersions): The channels this write changed.
 
     Returns:
         dict[str, Any]: A dict with a writes attribute
     """
     writes = None
 
-    updated_channels = checkpoint.get("updated_channels") or []
+    # aupdate_state leaves updated_channels as None; new_versions still names
+    # the channels it wrote.
+    updated_channels = checkpoint.get("updated_channels") or new_versions or []
     if "messages" in updated_channels:
         channel_values = checkpoint.get("channel_values", {})
         native_keys = ["context", "__pregel_tasks", "llm_input_messages", "messages"]
@@ -242,7 +247,7 @@ class AsyncDjangoSaver(BaseCheckpointSaver):
         config: RunnableConfig,
         checkpoint: DjangoCheckpoint,
         metadata: CheckpointMetadata,
-        new_versions: ChannelVersions,  # noqa: ARG002
+        new_versions: ChannelVersions,
     ) -> RunnableConfig:
         """
         Save a checkpoint to the database asynchronously.
@@ -268,7 +273,9 @@ class AsyncDjangoSaver(BaseCheckpointSaver):
         serialized_checkpoint = _to_json_dict(checkpoint)
         serialized_metadata = _to_json_dict(metadata)
         if not serialized_metadata.get("writes"):
-            serialized_metadata["writes"] = calculate_writes(serialized_checkpoint)
+            serialized_metadata["writes"] = calculate_writes(
+                serialized_checkpoint, new_versions
+            )
         # The ol-llm trace of the chat turn, so a rating of this checkpoint's reply
         # can be recorded on it (the chatbot sets it for each turn).
         if trace := config["configurable"].get(TRACE_METADATA_KEY):

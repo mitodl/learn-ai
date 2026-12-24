@@ -2176,10 +2176,28 @@ class SupportBot(TruncatingChatbot):
         files the second one.
         """
         # as_node is required: with no checkpoint to infer from, or more than one
-        # candidate, LangGraph refuses the write as ambiguous.
+        # candidate, LangGraph refuses the write as ambiguous. One write per
+        # message because the chat history API reads one message per checkpoint.
+        # The state goes with the first, so a ticket on record lands soonest.
+        # cancelled_after counts both messages, so the first write stops one
+        # short: a turn cut off between the writes then starts the next request
+        # at the message that follows, not one past it.
+        moved = extra_state.get("cancelled_after")
         await self.agent.aupdate_state(
             self.config,
-            {"messages": [HumanMessage(message), AIMessage(reply)], **extra_state},
+            {
+                "messages": [HumanMessage(message)],
+                **extra_state,
+                **({"cancelled_after": [moved[-1] - 1]} if moved else {}),
+            },
+            as_node="agent",
+        )
+        await self.agent.aupdate_state(
+            self.config,
+            {
+                "messages": [AIMessage(reply)],
+                **({"cancelled_after": moved} if moved else {}),
+            },
             as_node="agent",
         )
         yield reply
@@ -2562,10 +2580,14 @@ class SupportBot(TruncatingChatbot):
                 # Cancel first: filing cannot be undone.
                 button="cancel" if cancelled else "send" if confirmed else None,
             )
-            if confirmed or same_label(message, self.button_labels["send"]):
+            if (
+                confirmed
+                or cancelled
+                or same_label(message, self.button_labels["send"])
+            ):
                 # Blanked after the decision, so a cancel still wins, but before
-                # it is stored: a retry would file the button's label, pressed
-                # or typed.
+                # it is stored: a retry would file the Send label, pressed or
+                # typed, and the chat history would show either press.
                 message = ""
         else:
             reply, updates = await self._answer_or_collect(
