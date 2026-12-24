@@ -128,10 +128,11 @@ def _serve_learner_records():
             continue
 
         # async like the originals, so patching one later still gives an AsyncMock
-        async def serve(*args, _live=live, _key=key, _name=name):
+        # Keyword arguments (include_inactive) only change what the live API lists
+        async def serve(*args, _live=live, _key=key, _name=name, **kwargs):
             records = _learner_records.get()
             if records is _NOT_EVALUATING:
-                return await _live(*args)
+                return await _live(*args, **kwargs)
             if records is None:
                 blocked = _blocked_calls.get()
                 if blocked is not None:
