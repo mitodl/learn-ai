@@ -369,8 +369,8 @@ def fake_decision_model():
     """
     Return a context manager in which every ol-llm model call is answered by a
     real PydanticAI decision model whose server is faked: each of ``choices`` is
-    picked at 0.9, each of ``yes`` answered with that probability of yes (each
-    only when a request asks it), and
+    picked at 0.9, each of ``yes`` answered with that probability of yes, each
+    of ``scores`` scored at that level (each only when a request asks it), and
     any other ``status`` fails the request. It yields the list the request
     bodies are collected in. Entered in the test, since the override is a
     context variable.
@@ -383,7 +383,7 @@ def fake_decision_model():
     from pydantic_ai.providers.system_one import SystemOneProvider
 
     @contextmanager
-    def _fake_decision_model(*, choices=None, yes=None, status=200):
+    def _fake_decision_model(*, choices=None, yes=None, scores=None, status=200):
         sent = []
 
         def answer(request):
@@ -407,6 +407,16 @@ def fake_decision_model():
                     "choice": pick,
                     "confidence": 0.85,
                     "probabilities": {o: 0.9 if o == pick else rest for o in options},
+                }
+            for name, level in (scores or {}).items():
+                if name not in asked:
+                    continue
+                levels = range(len(asked[name]["criteria"]))
+                answers[name] = {
+                    "type": "score",
+                    "score": level,
+                    "confidence": 0.85,
+                    "probabilities": {str(n): float(n == level) for n in levels},
                 }
             return httpx2.Response(
                 200,
@@ -468,7 +478,6 @@ def _routing_config():
 def classifier_on(settings):
     settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
     settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
-    settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD = 0.6
     settings.FEATURES = {**settings.FEATURES, TICKET_ROUTING_FEATURE_FLAG: True}
 
 

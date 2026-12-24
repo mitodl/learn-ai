@@ -1779,7 +1779,7 @@ def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
 
 @pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.freeze_time("2026-12-02 15:00:00")
-# Signing in doesn't change urgency: learners needn't sign in to ask for help.
+# Signing in doesn't change priority: learners needn't sign in to ask for help.
 @pytest.mark.parametrize("email_verified", [True, False])
 async def test_a_filed_ticket_carries_what_the_decision_model_decided(
     zendesk_ticket_settings, mocker, fake_decision_model, email_verified
@@ -1791,7 +1791,7 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
 
     with fake_decision_model(
         choices={"type": "technical_issue", "zendesk_type": "incident"},
-        yes={"blocked": 0.95, "due_within_48h": 0.1},
+        scores={"priority": 3},
     ) as sent:
         result = await file_support_ticket(
             **_ticket_args(

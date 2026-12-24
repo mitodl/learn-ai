@@ -1,11 +1,11 @@
 """
-Classify a support ticket and decide its Zendesk group and how urgent it is.
+Classify a support ticket and decide its Zendesk group and priority.
 
-Only classification is a model call. The types and the group each goes to are
-edited in the admin, and start empty: until CS has entered them, routing is
-off. The priority logic stays here, so tone can never set it. Nothing here may
-stop a ticket from being filed: any failure comes back as the "unclassified"
-tag.
+One model call classifies the ticket and scores its priority. The types and the
+group each goes to are edited in the admin, and start empty: until CS has
+entered them, routing is off. Priority is judged by the impact on the learner
+and the cost of waiting, never tone. Nothing here may stop a ticket from being
+filed: any failure comes back as the "unclassified" tag.
 """
 
 import asyncio
@@ -60,7 +60,7 @@ MAX_YEAR = 2100
 class Routing(NamedTuple):
     """
     What routing adds to a ticket. Off or failed is tags only; unsure adds
-    urgency and the Zendesk Type.
+    priority and the Zendesk Type.
     """
 
     tags: list[str]
@@ -84,14 +84,30 @@ class Routing(NamedTuple):
 
 
 TYPE_QUESTION = "What is the request about?"
-BLOCKED_QUESTION = (
-    "Is the learner unable to go on with their course or task at all until this "
-    "is fixed?"
+PRIORITY_QUESTION = (
+    "How should this ticket be prioritized, given its impact on the learner and "
+    "the cost of waiting? Tone, frustration or the word 'urgent' don't count on "
+    "their own."
 )
-DUE_QUESTION = (
-    "Does the learner mention a deadline or an exam that is today, tonight, "
-    "tomorrow or within two days?"
-)
+# Zendesk's priorities, lowest first. Asked as levels to score along, which beat
+# a pick-one in the eval runs; each level says what the situation looks like,
+# since "significant" or "limited" alone didn't tell the model enough.
+PRIORITIES = {
+    "low": "Only needs an answer or is feedback: nothing to fix or change.",
+    "normal": (
+        "Needs support to fix or change something, but it can wait: a problem with "
+        "a workaround, or a request such as a name change, extension or refund."
+    ),
+    "high": (
+        "Seriously disrupts the learner's progress or record, and only support can "
+        "fix it. For example a double charge, a missing grade or certificate."
+    ),
+    "urgent": (
+        "Needs action right away to avoid serious harm: the learner is fully stuck, "
+        "or about to miss a deadline, exam or start date. A deadline that already "
+        "passed isn't urgent on its own."
+    ),
+}
 ZENDESK_TYPE_QUESTION = "What does the learner need from the support team?"
 # Zendesk's built-in Type. The model's top pick is used as is.
 ZENDESK_TYPES = {
@@ -119,8 +135,11 @@ STATE_DOC = (
 )
 
 
-def _pick_one(options: dict[str, str]):
-    """Build a union of one-option Literals, so each goes out with its meaning."""
+def _pick_one(options: dict):
+    """
+    Build a union of one-option Literals, so each goes out with its meaning.
+    Whole numbers from 0 go out as levels to score along instead.
+    """
     return Union[
         tuple(
             Annotated[Literal[key], Field(description=meaning)]
@@ -138,8 +157,10 @@ def _classification_model(types: dict[str, str]) -> type[BaseModel]:
             _pick_one(ZENDESK_TYPES),
             Field(description=ZENDESK_TYPE_QUESTION),
         ),
-        blocked=(bool, Field(description=BLOCKED_QUESTION)),
-        due_within_48h=(bool, Field(description=DUE_QUESTION)),
+        priority=(
+            _pick_one(dict(enumerate(PRIORITIES.values()))),
+            Field(description=PRIORITY_QUESTION),
+        ),
     )
 
 
@@ -291,11 +312,11 @@ async def route_ticket(
     Return what routing adds to a ticket: nothing when routing is off.
 
     Never raises: a slow or failing classifier yields only the unclassified tag,
-    and an unsure one the tag plus urgency (when the learner is blocked or due)
-    and the Zendesk Type. The ticket is filed regardless. Logs one line per ticket,
-    with no learner text; thread_id is the ticket's external_id, and names the
-    model call's trace (Opik). Signed in or not, urgency is the same: learners
-    don't have to sign in to ask for help.
+    and an unsure one the tag plus priority and the Zendesk Type. The ticket is
+    filed regardless. Logs one line per ticket, with no learner text; thread_id
+    is the ticket's external_id, and names the model call's trace (Opik). Signed
+    in or not, priority is the same: learners don't have to sign in to ask for
+    help.
     """
     if not settings.AI_TICKET_CLASSIFIER:
         return Routing(tags=[])
@@ -303,7 +324,7 @@ async def route_ticket(
     try:
         today = timezone.now().date()
         # The date lets "due on the 3rd" be judged against today. UTC, so it can
-        # be a day off for the learner; fine for 48 hours.
+        # be a day off for the learner.
         state = (
             f"Today is {today:%A} {today.day} {today:%B %Y}.\n\n"
             f"{redact(description, name=name, username=username)}"
@@ -329,14 +350,6 @@ async def route_ticket(
                 output_type=_classification_model(
                     {key: row.meaning for key, row in types.items()}
                 ),
-                # A yes below this reads as no, so a guess never makes a ticket
-                # urgent. Its own setting: it is a probability of yes, not a
-                # top pick among the types like the type's cutoff.
-                model_settings={
-                    "decision_boolean_threshold": (
-                        settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD
-                    )
-                },
                 attribution=ol_llm.Attribution(thread_id=thread_id or None),
             )
         classification = result.output
@@ -345,12 +358,14 @@ async def route_ticket(
         unsure = probability < settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
         zendesk_type = classification.zendesk_type
         zendesk_p = _probability(result, "zendesk_type", zendesk_type)
+        priority = list(PRIORITIES)[classification.priority]
+        # The level is this score rounded; near a half, two levels were close.
+        score = result.provider_details["scores"]["priority"]
         picked = (
             f"type={classification.type} p={probability:.2f} "
             f"runner_up={runner_up} p={runner_up_p:.2f} "
             f"zendesk_type={zendesk_type} p={zendesk_p:.2f} "
-            f"blocked={'yes' if classification.blocked else 'no'} "
-            f"due={'yes' if classification.due_within_48h else 'no'}"
+            f"priority={priority} score={score:.2f}"
         )
     except Exception as exc:  # noqa: BLE001
         # No exc_info: frame locals hold the learner's description.
@@ -358,30 +373,25 @@ async def route_ticket(
             "Ticket classification failed thread=%s (%s)", thread, type(exc).__name__
         )
         return Routing(tags=[UNCLASSIFIED_TAG])
-    urgent = classification.blocked or classification.due_within_48h
     if unsure:
         # Tells an unsure pick from a failure when tuning the cutoff.
         log.info("Ticket unrouted (unsure) thread=%s %s", thread, picked)
         return Routing(
-            tags=[UNCLASSIFIED_TAG],
-            priority="urgent" if urgent else None,
-            zendesk_type=zendesk_type,
+            tags=[UNCLASSIFIED_TAG], priority=priority, zendesk_type=zendesk_type
         )
     row = types[classification.type]
     group = row.group
     routing = Routing(
         tags=[f"tim_type_{row.key}", *([f"tim_group_{group.key}"] if group else [])],
-        # Impact and deadline only, never tone.
-        priority="urgent" if urgent else "normal",
+        priority=priority,
         group_id=(group.zendesk_group_id or None) if group else None,
         type_value=row.ticket_type_value or None,
         zendesk_type=zendesk_type,
     )
     log.info(
-        "Ticket routed thread=%s %s group=%s priority=%s",
+        "Ticket routed thread=%s %s group=%s",
         thread,
         picked,
         group.key if group else "-",
-        routing.priority,
     )
     return routing
