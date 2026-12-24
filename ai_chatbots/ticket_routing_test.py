@@ -269,15 +269,26 @@ async def test_route_ticket_files_unclassified_when_it_cannot_tell(
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
+async def test_a_low_probability_pick_routes_by_default(mocker):
+    _classifies_as(mocker, _ticket("refund"), probability=0.2)
+    routed = await route_ticket("x")
+    assert routed.group_id is not None
+    assert UNCLASSIFIED_TAG not in routed.tags
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.parametrize(
     ("blocked", "due", "priority"),
     [(True, False, "urgent"), (False, True, "urgent"), (False, False, None)],
 )
-async def test_an_unsure_type_keeps_the_urgency(mocker, blocked, due, priority):
+async def test_an_unsure_type_keeps_the_urgency(
+    mocker, settings, blocked, due, priority
+):
     """
     Blocked, due and the Zendesk Type are asked on their own, so an unsure type
     doesn't drop them.
     """
+    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
     _classifies_as(mocker, _ticket("refund", blocked=blocked, due=due), probability=0.5)
     routed = await route_ticket("x")
     assert routed == Routing(
@@ -286,7 +297,10 @@ async def test_an_unsure_type_keeps_the_urgency(mocker, blocked, due, priority):
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
-async def test_an_unsure_pick_is_logged_without_the_description(mocker, caplog):
+async def test_an_unsure_pick_is_logged_without_the_description(
+    mocker, settings, caplog
+):
+    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = 0.8
     _classifies_as(mocker, _ticket("refund"), probability=0.55)
     with caplog.at_level(logging.INFO, logger="ai_chatbots.ticket_routing"):
         await route_ticket("Refund my order for Ada please", name="Ada")
