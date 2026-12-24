@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.23.2] - 2026-12-23
+
+### Changes
+
+- **Remove the unused drf-jwt authentication and its default secret** (#277) by tmacey@mit.edu
+- **Add the learner's time zone to Contact us tickets** (#280) by zamanafzal@gmail.com
+- **Warn when the learner note is on without the Learn cookie name** (#274) by zamanafzal@gmail.com
+
 ## [2026.12.22.1] - 2026-12-22
 
 ### Changes
