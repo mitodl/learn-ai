@@ -2,15 +2,18 @@
 
 import json
 
+import httpx
 import pytest
 from django.core.cache import caches
 
-from ai_chatbots.learner_api import LearnerAPIError
+from ai_chatbots import learner_api
+from ai_chatbots.learner_api import LearnerAPIError, forwarded_learner_session
 from ai_chatbots.tools import (
     COULD_NOT_CHECK,
     MAX_DUE_DATES,
     MITXONLINE_PLATFORM,
     AccountLookupStatus,
+    _enrolled_runs,
     _get_page_context,
     get_certificate_status,
     get_course_progress,
@@ -1105,6 +1108,51 @@ async def test_certificate_status_drops_personal_data(settings, records):
     text = json.dumps(result)
     for value in ("1 Main St", "1990", "learner@example.com"):
         assert value not in text
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda: call(get_enrollments, page_resource_id=CALCULUS),
+        lambda: call(get_course_progress, page_resource_id=CALCULUS),
+        lambda: call(get_upcoming_assignments, page_resource_id=CALCULUS),
+        lambda: call(get_certificate_status, page_resource_id=CALCULUS),
+        _enrolled_runs,
+    ],
+    ids=["enrollments", "progress", "assignments", "certificates", "search links"],
+)
+async def test_account_reads_list_active_enrollments_only(mocker, settings, read):
+    """Only the ticket note asks MITx Online for inactive enrollments."""
+    settings.LEARNER_API_LEARN_BASE_URL = "https://api.learn.test/"
+    settings.LEARNER_API_LEARN_COOKIE_NAME = "learn_session"
+    mocker.patch(
+        "ai_chatbots.tools._get_course_platform", return_value=MITXONLINE_PLATFORM
+    )
+    urls = []
+    real_client = httpx.AsyncClient
+
+    def handler(request):
+        urls.append(request.url)
+        return httpx.Response(200, json=[])
+
+    mocker.patch.object(
+        learner_api.httpx,
+        "AsyncClient",
+        side_effect=lambda **kwargs: real_client(
+            transport=httpx.MockTransport(handler), **kwargs
+        ),
+    )
+    scope = {
+        "user": mocker.Mock(is_authenticated=True),
+        "cookies": {"learn_session": "learn-1"},
+    }
+
+    with forwarded_learner_session(scope):
+        await read()
+
+    enrollment_urls = [u for u in urls if u.path == "/mitxonline/api/v3/enrollments/"]
+    assert enrollment_urls
+    assert all(not url.query for url in enrollment_urls)
 
 
 @pytest.mark.parametrize(
