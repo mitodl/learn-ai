@@ -3,9 +3,9 @@ Classify a support ticket and decide its Zendesk group and priority.
 
 One model call classifies the ticket and scores its priority. The types and the
 group each goes to are edited in the admin, and start empty: until CS has
-entered them, routing is off. Priority is judged by the impact on the learner
-and the cost of waiting, never tone. Nothing here may stop a ticket from being
-filed: any failure comes back as the "unclassified" tag.
+entered them, routing is off. The model is told to judge priority by the impact
+on the learner and the cost of waiting, not tone. Nothing here may stop a ticket
+from being filed: any failure comes back as the "unclassified" tag.
 """
 
 import asyncio
