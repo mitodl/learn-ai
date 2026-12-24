@@ -1,5 +1,8 @@
 name: CI
-on: [push]
+on:
+  push:
+    branches: [main, "releases/**"]
+  pull_request:
 
 permissions:
   contents: read
