@@ -250,6 +250,26 @@ async def test_route_ticket_tells_the_model_todays_date(mocker):
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.freeze_time("2026-12-25 06:00:00")
+@pytest.mark.parametrize(
+    ("time_zone", "today"),
+    [
+        ("Pacific/Honolulu", "Thursday 24 December 2026"),
+        ("", "Friday 25 December 2026"),
+        ("Not/A_Zone", "Friday 25 December 2026"),
+        ("../../etc/passwd", "Friday 25 December 2026"),
+    ],
+)
+async def test_route_ticket_dates_today_in_the_learners_time_zone(
+    mocker, time_zone, today
+):
+    """UTC, the server's zone, when the learner's is missing or unknown."""
+    complete = _classifies_as(mocker, _ticket())
+    await route_ticket("My assignment is due December 24.", time_zone=time_zone)
+    assert complete.call_args.args[1].startswith(f"Today is {today}.")
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.parametrize(
     ("probability", "error"),
     [
