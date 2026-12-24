@@ -1474,10 +1474,16 @@ NOTHING_MORE_PHRASES = frozenset(
 # "wait, don't send it" still cancels on the "send".
 PAUSE_PHRASES = frozenset({"wait", "hold on", "hang on", "one sec", "one moment"})
 
+GREETING_PHRASES = frozenset({"hi", "hello", "hey", "hi there", "hello there"})
+
 # None of these are the problem the learner wants help with, so none of them
 # belong in what support reads.
 FILLER_PHRASES = (
-    AFFIRMATIVE_PHRASES | DECLINE_PHRASES | NOTHING_MORE_PHRASES | PAUSE_PHRASES
+    AFFIRMATIVE_PHRASES
+    | DECLINE_PHRASES
+    | NOTHING_MORE_PHRASES
+    | PAUSE_PHRASES
+    | GREETING_PHRASES
 )
 # Not FILLER_PHRASES: said to the offer, "send it" means pass it on, so no
 # affirmatives here.
