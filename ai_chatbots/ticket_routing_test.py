@@ -278,6 +278,17 @@ async def test_a_low_probability_pick_routes_by_default(mocker):
 
 @pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.parametrize(
+    ("probability", "flagged"), [(0.2, True), (0.79, True), (0.8, False)]
+)
+async def test_a_low_probability_pick_is_tagged(mocker, probability, flagged):
+    _classifies_as(mocker, _ticket("refund"), probability=probability)
+    routed = await route_ticket("x")
+    assert routed.group_id is not None
+    assert ("tim_low_confidence" in routed.tags) is flagged
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.parametrize(
     ("blocked", "due", "priority"),
     [(True, False, "urgent"), (False, True, "urgent"), (False, False, None)],
 )
