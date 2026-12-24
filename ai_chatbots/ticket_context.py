@@ -276,7 +276,8 @@ async def learner_context() -> str:
         "courses": _part(_courses, summaries, b2b),
     }
     sections = [section for part in parts.values() for section in part or [] if section]
-    # Rows with active mean the inactive ones were listed too
+    # Rows with active mean the inactive ones were listed too. An empty list
+    # can't say, and from an older MITx Online it may still hide inactive ones
     if parts["courses"] is not None and any(s["active"] is not None for s in summaries):
         if parts["programs"] is not None:
             sections.append(ONLY_ACTIVE_PROGRAMS)
