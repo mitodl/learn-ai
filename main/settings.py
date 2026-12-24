@@ -851,6 +851,11 @@ AI_TICKET_CLASSIFIER_TIMEOUT = get_float(
 AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = get_float(
     name="AI_TICKET_CLASSIFIER_MIN_CONFIDENCE", default=0.0
 )
+# A routed pick below this probability also gets the tim_low_confidence tag, so
+# CS can find the tickets most likely to be in the wrong group.
+AI_TICKET_CLASSIFIER_LOW_CONFIDENCE = get_float(
+    name="AI_TICKET_CLASSIFIER_LOW_CONFIDENCE", default=0.8
+)
 # How likely "blocked" or "due within 48 hours" must be before it counts as yes and
 # makes the ticket urgent. Untuned: set it from a labelled eval set.
 AI_TICKET_CLASSIFIER_YES_THRESHOLD = get_float(

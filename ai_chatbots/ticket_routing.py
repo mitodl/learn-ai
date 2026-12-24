@@ -33,6 +33,7 @@ from main.features import is_enabled
 log = logging.getLogger(__name__)
 
 UNCLASSIFIED_TAG = "tim_unclassified"
+LOW_CONFIDENCE_TAG = "tim_low_confidence"
 # Its own threads: a timeout stops waiting but not a stuck read, and on the
 # shared default pool stuck reads would starve Zendesk's DNS lookups.
 _READS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ticket-routing")
@@ -370,7 +371,15 @@ async def route_ticket(
     row = types[classification.type]
     group = row.group
     routing = Routing(
-        tags=[f"tim_type_{row.key}", *([f"tim_group_{group.key}"] if group else [])],
+        tags=[
+            f"tim_type_{row.key}",
+            *([f"tim_group_{group.key}"] if group else []),
+            *(
+                [LOW_CONFIDENCE_TAG]
+                if probability < settings.AI_TICKET_CLASSIFIER_LOW_CONFIDENCE
+                else []
+            ),
+        ],
         # Impact and deadline only, never tone.
         priority="urgent" if urgent else "normal",
         group_id=(group.zendesk_group_id or None) if group else None,
