@@ -12,6 +12,7 @@ from channels.db import database_sync_to_async
 
 from ai_chatbots.models import SupportTicketType
 from ai_chatbots.ticket_routing import (
+    PRIORITIES,
     UNCLASSIFIED_TAG,
     ZENDESK_TYPES,
     Routing,
@@ -23,10 +24,11 @@ from ai_chatbots.ticket_routing import (
 pytestmark = pytest.mark.django_db
 
 
-def _ticket(kind="technical_issue", *, zendesk="incident", blocked=False, due=False):
-    return SimpleNamespace(
-        type=kind, zendesk_type=zendesk, blocked=blocked, due_within_48h=due
-    )
+LOW, NORMAL, HIGH, URGENT = range(4)
+
+
+def _ticket(kind="technical_issue", *, zendesk="incident", priority=NORMAL):
+    return SimpleNamespace(type=kind, zendesk_type=zendesk, priority=priority)
 
 
 def test_redact_removes_the_learners_identifiers():
@@ -183,7 +185,8 @@ def _classifies_as(mocker, classification, *, probability=0.95, error=None):
             "probabilities": {
                 "type": {classification.type: probability},
                 "zendesk_type": {classification.zendesk_type: probability},
-            }
+            },
+            "scores": {"priority": float(classification.priority)},
         },
     )
     return mocker.patch.object(
@@ -213,7 +216,7 @@ async def test_route_ticket_does_nothing_when_the_flag_is_off(settings, mocker):
 @pytest.mark.usefixtures("classifier_on", "configured")
 async def test_route_ticket_tags_and_prioritises(mocker, settings):
     settings.AI_TICKET_CLASSIFIER_TIMEOUT = 2.5
-    complete = _classifies_as(mocker, _ticket("technical_issue", blocked=True))
+    complete = _classifies_as(mocker, _ticket("technical_issue", priority=URGENT))
     routed = await route_ticket("My video won't play")
     assert routed == Routing(
         tags=["tim_type_technical_issue", "tim_group_mit_learn"],
@@ -247,6 +250,26 @@ async def test_route_ticket_tells_the_model_todays_date(mocker):
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.freeze_time("2026-12-25 06:00:00")
+@pytest.mark.parametrize(
+    ("time_zone", "today"),
+    [
+        ("Pacific/Honolulu", "Thursday 24 December 2026"),
+        ("", "Friday 25 December 2026"),
+        ("Not/A_Zone", "Friday 25 December 2026"),
+        ("../../etc/passwd", "Friday 25 December 2026"),
+    ],
+)
+async def test_route_ticket_dates_today_in_the_learners_time_zone(
+    mocker, time_zone, today
+):
+    """UTC, the server's zone, when the learner's is missing or unknown."""
+    complete = _classifies_as(mocker, _ticket())
+    await route_ticket("My assignment is due December 24.", time_zone=time_zone)
+    assert complete.call_args.args[1].startswith(f"Today is {today}.")
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.parametrize(
     ("probability", "error"),
     [
@@ -261,7 +284,7 @@ async def test_route_ticket_files_unclassified_when_it_cannot_tell(
 ):
     _classifies_as(
         mocker,
-        _ticket("technical_issue", blocked=True),
+        _ticket("technical_issue", priority=URGENT),
         probability=probability,
         error=error,
     )
@@ -270,15 +293,26 @@ async def test_route_ticket_files_unclassified_when_it_cannot_tell(
 
 @pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.parametrize(
-    ("blocked", "due", "priority"),
-    [(True, False, "urgent"), (False, True, "urgent"), (False, False, None)],
+    ("level", "priority"),
+    [(LOW, "low"), (NORMAL, "normal"), (HIGH, "high"), (URGENT, "urgent")],
 )
-async def test_an_unsure_type_keeps_the_urgency(mocker, blocked, due, priority):
+async def test_the_priority_level_sets_zendesks_priority(mocker, level, priority):
+    _classifies_as(mocker, _ticket("refund", priority=level))
+    routed = await route_ticket("x")
+    assert routed.priority == priority
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.parametrize(
+    ("level", "priority"),
+    [(LOW, "low"), (NORMAL, "normal"), (HIGH, "high"), (URGENT, "urgent")],
+)
+async def test_an_unsure_type_keeps_the_priority(mocker, level, priority):
     """
-    Blocked, due and the Zendesk Type are asked on their own, so an unsure type
+    Priority and the Zendesk Type are asked on their own, so an unsure type
     doesn't drop them.
     """
-    _classifies_as(mocker, _ticket("refund", blocked=blocked, due=due), probability=0.5)
+    _classifies_as(mocker, _ticket("refund", priority=level), probability=0.5)
     routed = await route_ticket("x")
     assert routed == Routing(
         tags=[UNCLASSIFIED_TAG], priority=priority, zendesk_type="incident"
@@ -303,12 +337,13 @@ async def test_a_routed_ticket_logs_one_line_without_the_description(mocker, cap
         "complete",
         mocker.AsyncMock(
             return_value=SimpleNamespace(
-                output=_ticket("refund", zendesk="task", due=True),
+                output=_ticket("refund", zendesk="task", priority=URGENT),
                 provider_details={
                     "probabilities": {
                         "type": {"refund": 0.86, "technical_issue": 0.1, "x": 0.04},
                         "zendesk_type": {"task": 0.9, "question": 0.1},
-                    }
+                    },
+                    "scores": {"priority": 2.62},
                 },
             )
         ),
@@ -318,8 +353,7 @@ async def test_a_routed_ticket_logs_one_line_without_the_description(mocker, cap
 
     assert (
         "Ticket routed thread=t-1 type=refund p=0.86 runner_up=technical_issue "
-        "p=0.10 zendesk_type=task p=0.90 blocked=no due=yes group=mit_learn "
-        "priority=urgent"
+        "p=0.10 zendesk_type=task p=0.90 priority=urgent score=2.62 group=mit_learn"
     ) in caplog.text
     assert "Ada" not in caplog.text
     assert "order" not in caplog.text
@@ -385,47 +419,44 @@ async def test_a_config_that_cannot_be_read_files_unclassified(mocker, caplog):
 
 
 @pytest.mark.usefixtures("classifier_on")
-@pytest.mark.parametrize(
-    ("min_confidence", "yes_threshold", "priority"),
-    [(0.8, 0.6, "urgent"), (0.5, 0.8, "normal")],
-    ids=["yes_clears_its_own_cutoff", "type_cutoff_does_not_lower_it"],
-)
-async def test_a_ticket_runs_through_a_real_decision_model(  # noqa: PLR0913
-    fake_decision_model, configured, settings, min_confidence, yes_threshold, priority
+async def test_a_ticket_runs_through_a_real_decision_model(
+    fake_decision_model, configured, caplog
 ):
     """
     PydanticAI turns TicketClassification into the questions: the type goes out
-    as a pick-one with each option's meaning, and the two facts as yes/no
-    questions held to their own cutoff, not the type's.
+    as a pick-one with each option's meaning, and priority as a rubric scored
+    along Zendesk's four priorities, lowest first.
     """
-    settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = min_confidence
-    settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD = yes_threshold
-    with fake_decision_model(
-        choices={"type": "technical_issue", "zendesk_type": "incident"},
-        yes={"blocked": 0.7, "due_within_48h": 0.1},
-    ) as sent:
+    with (
+        fake_decision_model(
+            choices={"type": "technical_issue", "zendesk_type": "incident"},
+            scores={"priority": HIGH},
+        ) as sent,
+        caplog.at_level(logging.INFO, logger="ai_chatbots.ticket_routing"),
+    ):
         routed = await route_ticket("My exam page won't load, Ada.", name="Ada")
 
     assert routed == Routing(
         tags=["tim_type_technical_issue", "tim_group_mit_learn"],
-        priority=priority,
+        priority="high",
         group_id=123,
         type_value="technical_issue",
         zendesk_type="incident",
     )
+    assert "priority=high score=2.00" in caplog.text
     [body] = sent
     assert body["state"].endswith("\n\nMy exam page won't load, [name].")
-    assert set(body["questions"]) == {
-        "type",
-        "zendesk_type",
-        "blocked",
-        "due_within_48h",
-    }
+    assert set(body["questions"]) == {"type", "zendesk_type", "priority"}
     criteria = body["questions"]["type"]["criteria"]
     assert set(criteria) == set(configured)
     # Every option carries what it means, not only its label.
     assert all(criteria.values())
     assert body["questions"]["zendesk_type"]["criteria"] == ZENDESK_TYPES
+    priority = body["questions"]["priority"]
+    assert priority["type"] == "score"
+    assert list(PRIORITIES) == ["low", "normal", "high", "urgent"]
+    assert priority["criteria"] == list(PRIORITIES.values())
+    assert "tone" in priority["instructions"]["question"].lower()
 
 
 def _admin_types(routing_rows):
@@ -470,7 +501,7 @@ async def test_route_ticket_asks_from_the_admin_types(
     await database_sync_to_async(_admin_types)(routing_rows)
     with fake_decision_model(
         choices={"type": pick, "zendesk_type": "incident"},
-        yes={"blocked": 0.1, "due_within_48h": 0.1},
+        scores={"priority": NORMAL},
     ) as sent:
         routed = await route_ticket("The week 3 video just spins.")
 

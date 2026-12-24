@@ -837,11 +837,6 @@ AI_TICKET_CLASSIFIER_TIMEOUT = get_float(
 AI_TICKET_CLASSIFIER_MIN_CONFIDENCE = get_float(
     name="AI_TICKET_CLASSIFIER_MIN_CONFIDENCE", default=0.8
 )
-# How likely "blocked" or "due within 48 hours" must be before it counts as yes and
-# makes the ticket urgent. Untuned: set it from a labelled eval set.
-AI_TICKET_CLASSIFIER_YES_THRESHOLD = get_float(
-    name="AI_TICKET_CLASSIFIER_YES_THRESHOLD", default=0.6
-)
 # How long the platform of a course is cached for, in seconds.  A course does
 # not change platforms, so this only needs to expire often enough to pick up
 # resources that were not yet published at the time of the first lookup.
