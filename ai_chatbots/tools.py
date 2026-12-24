@@ -839,7 +839,14 @@ def _enrollment_summary(enrollment: dict, now: datetime) -> dict:
         }
         if grade
         else None,
+        # An older MITx Online sends no active (None): it lists active ones only
+        "active": enrollment.get("active"),
+        "change_status": enrollment.get("change_status"),
+        "enrolled_on": enrollment.get("enrolled_on"),
         "certificate_earned": bool(certificate),
+        "certificate_issue_date": certificate.get("issue_date")
+        if isinstance(certificate, dict)
+        else None,
         "certificate_url": _certificate_url(certificate),
         "certificate_uuid": _certificate_uuid(certificate),
         "course_url": run.get("courseware_url"),
@@ -873,9 +880,10 @@ def _current_runs(
     return list(best.values())
 
 
-async def _summaries() -> list[dict]:
+async def _summaries(*, include_inactive: bool = False) -> list[dict]:
     """
-    Get a summary of each of the learner's MITx Online enrollments.
+    Get a summary of each of the learner's MITx Online enrollments; with
+    include_inactive, the ones that are no longer active too.
 
     Raises:
         learner_api.LearnerAPIError: if the records can't be read
@@ -883,7 +891,9 @@ async def _summaries() -> list[dict]:
     now = datetime.now(tz=UTC)
     return [
         _enrollment_summary(enrollment, now)
-        for enrollment in await learner_api.get_enrollments()
+        for enrollment in await learner_api.get_enrollments(
+            include_inactive=include_inactive
+        )
     ]
 
 
