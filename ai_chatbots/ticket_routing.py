@@ -15,6 +15,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal, NamedTuple, Union
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import ol_llm
 from channels.db import database_sync_to_async
@@ -293,6 +294,15 @@ def _runner_up(result, pick: str) -> tuple[str, float]:
     return key, others[key]
 
 
+def _today(time_zone: str) -> datetime.date:
+    """Return today in the learner's time zone, or in UTC without a known one."""
+    try:
+        zone = ZoneInfo(time_zone)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        zone = datetime.UTC
+    return timezone.now().astimezone(zone).date()
+
+
 def _types_if_enabled() -> dict[str, SupportTicketType] | None:
     """Return the admin's types, or None while the flag is off."""
     # The flag can call PostHog, so it shares the read's thread and time budget.
@@ -307,6 +317,7 @@ async def route_ticket(
     name: str = "",
     username: str = "",
     thread_id: str = "",
+    time_zone: str = "",
 ) -> Routing:
     """
     Return what routing adds to a ticket: nothing when routing is off.
@@ -322,9 +333,9 @@ async def route_ticket(
         return Routing(tags=[])
     thread = thread_id or "-"
     try:
-        today = timezone.now().date()
-        # The date lets "due on the 3rd" be judged against today. UTC, so it can
-        # be a day off for the learner.
+        # The learner's own date, so "due today" late in their evening isn't
+        # read as already passed.
+        today = _today(time_zone)
         state = (
             f"Today is {today:%A} {today.day} {today:%B %Y}.\n\n"
             f"{redact(description, name=name, username=username)}"

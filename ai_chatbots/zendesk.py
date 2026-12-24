@@ -585,6 +585,7 @@ async def file_support_ticket(  # noqa: PLR0913
             name=name,
             username=username,
             thread_id=thread_id,
+            time_zone=time_zone,
         ),
         make_subject(),
     )
