@@ -5,7 +5,11 @@ import re
 import pytest
 
 from ai_chatbots import learner_api, tools
-from ai_chatbots.ticket_context import learner_context
+from ai_chatbots.ticket_context import (
+    ONLY_ACTIVE,
+    ONLY_ACTIVE_PROGRAMS,
+    learner_context,
+)
 
 ACME = {
     "id": 1,
@@ -470,36 +474,36 @@ async def test_learner_context_says_whether_an_audit_learner_can_upgrade(
 
 
 async def test_learner_context_reads_the_course_details_from_mitxonline(mocker):
-    """Self-paced, the upgrade window and the contract come from the v3 enrollment."""
+    """
+    Self-paced, the upgrade window and the contract come from the v3 enrollment.
+    An older MITx Online sends no active, so the old caveat stays.
+    """
     mocker.patch.object(learner_api, "get_current_user", return_value=current_user())
     mocker.patch.object(learner_api, "get_program_enrollments", return_value=[])
     mocker.patch.object(
         learner_api,
         "get_enrollments",
         return_value=[
-            {
-                "enrollment_mode": "audit",
-                "b2b_contract_id": 7,
-                "b2b_organization_id": 1,
-                "certificate": None,
-                "grades": [],
-                "run": {
-                    "courseware_id": "course-v1:MITxT+6.00.1x+3T2026",
-                    "start_date": "2026-09-01T00:00:00Z",
-                    "end_date": "2999-12-15T00:00:00Z",
+            v3_enrollment(
+                "Py",
+                "course-v1:MITxT+6.00.1x+3T2026",
+                "2026-09-01T00:00:00Z",
+                "2999-12-15T00:00:00Z",
+                {
                     "is_self_paced": True,
                     "is_upgradable": True,
                     "upgrade_deadline": "2999-01-15T00:00:00Z",
-                    "course": {"readable_id": "course-v1:MITxT+6.00.1x", "title": "Py"},
                 },
-            }
+                b2b_contract_id=7,
+                b2b_organization_id=1,
+            )
         ],
     )
 
-    assert (
+    assert (await learner_context()).endswith(
         "in progress, self-paced, audit, can upgrade until 2999-01-15 00:00:00 UTC, "
-        "via contract Acme 2026 cohort\n"
-    ) in await learner_context()
+        f"via contract Acme 2026 cohort\n\n{ONLY_ACTIVE}"
+    )
 
 
 async def test_learner_context_shows_enrollment_history_from_mitxonline(
@@ -509,7 +513,7 @@ async def test_learner_context_shows_enrollment_history_from_mitxonline(
     settings.LEARNER_API_MITXONLINE_BASE_URL = "https://mitxonline.mit.edu/"
     mocker.patch.object(learner_api, "get_current_user", return_value=current_user())
     mocker.patch.object(learner_api, "get_program_enrollments", return_value=[])
-    mocker.patch.object(
+    enrollments = mocker.patch.object(
         learner_api,
         "get_enrollments",
         return_value=[
@@ -569,88 +573,33 @@ async def test_learner_context_shows_enrollment_history_from_mitxonline(
         "\n"
         "Only active program enrollments are shown."
     )
-
-
-async def test_learner_context_keeps_todays_layout_without_active(mocker):
-    """An older MITx Online sends no active: the layout and the caveat stay as they were."""
-    mocker.patch.object(learner_api, "get_current_user", return_value=current_user())
-    mocker.patch.object(learner_api, "get_program_enrollments", return_value=[])
-    mocker.patch.object(
-        learner_api,
-        "get_enrollments",
-        return_value=[
-            v3_enrollment(
-                "Py",
-                "course-v1:MITxT+6.00.1x+3T2026",
-                "2026-09-01T00:00:00Z",
-                "2999-12-15T00:00:00Z",
-            )
-        ],
-    )
-
-    assert (await learner_context()).endswith(
-        "Programs: none\n"
-        "\n"
-        "Current and upcoming courses:\n"
-        "- Py (course-v1:MITxT+6.00.1x+3T2026) 2026-09-01 to 2999-12-15, "
-        "in progress, audit\n"
-        "\n"
-        "Only active enrollments are shown; a refunded one can still appear as audit."
-    )
-
-
-@pytest.mark.parametrize("change_status", [None, "refunded"])
-async def test_learner_context_lists_an_inactive_enrollment_on_its_own(
-    records, change_status
-):
-    """An inactive run is neither current nor past, and never offers an upgrade."""
-    linear_algebra = summary(
-        "Linear Algebra",
-        "course-v1:MITxT+18.06x+1T2026",
-        "2026-02-01T00:00:00Z",
-        "2999-05-30T00:00:00Z",
-        "in progress",
-        active=False,
-        change_status=change_status,
-        is_upgradable=True,
-    )
-    records.summaries.return_value = [{**PYTHON, "active": True}, linear_algebra]
-
-    text = await learner_context()
-
-    assert "Current and upcoming courses:\n- Intro to Python (" in text
-    assert "Linear Algebra" not in text.split("Unenrolled")[0]
-    status = f", {change_status}" if change_status else ""
-    assert (
-        "Unenrolled, refunded or moved:\n"
-        "- Linear Algebra (course-v1:MITxT+18.06x+1T2026) 2026-02-01 to 2999-05-30, "
-        f"in progress, audit{status}\n"
-    ) in text
-    # The program line's "upgraded" is fine
-    assert not re.search(r"\bupgrade\b", text)
+    enrollments.assert_called_once_with(include_inactive=True)
 
 
 @pytest.mark.parametrize(
-    ("change_status", "expected"),
+    ("active", "change_status", "heading", "details"),
     [
         # They can buy the upgrade again
         (
+            True,
             "refunded",
-            "in progress, refunded, now audit, "
-            "can upgrade until 2999-01-15 04:59:00 UTC\n",
+            "Current and upcoming courses:",
+            "refunded, now audit, can upgrade until 2999-01-15 04:59:00 UTC",
         ),
         # The upgrade goes with the run they moved to
-        ("deferred", "in progress, deferred, now audit\n"),
+        (True, "deferred", "Current and upcoming courses:", "deferred, now audit"),
+        (False, "unenrolled", "Unenrolled, refunded or moved:", "audit, unenrolled"),
+        (False, None, "Unenrolled, refunded or moved:", "audit"),
     ],
 )
-async def test_learner_context_says_an_active_run_was_refunded_or_deferred(
-    records, change_status, expected
+async def test_learner_context_describes_a_changed_enrollment(
+    records, active, change_status, heading, details
 ):
-    """A refund or deferral can leave the learner enrolled in audit."""
+    """A refund or deferral can leave a run active in audit; inactive runs never upgrade."""
     records.summaries.return_value = [
         {
             **PYTHON,
-            "active": True,
+            "active": active,
             "change_status": change_status,
             "enrollment_mode": "audit",
             "is_upgradable": True,
@@ -659,83 +608,44 @@ async def test_learner_context_says_an_active_run_was_refunded_or_deferred(
         }
     ]
 
-    text = await learner_context()
-
-    assert "Current and upcoming courses:\n- Intro to Python (" in text
-    assert expected in text
-
-
-async def test_learner_context_says_when_a_certificate_was_issued(records):
-    """The issue date replaces "certificate earned"; the link line still follows."""
-    records.summaries.return_value = [
-        {**CALCULUS, "active": True, "certificate_issue_date": "2025-05-02T23:00:00Z"},
-        {
-            **PYTHON,
-            "active": True,
-            "certificate_earned": True,
-            "certificate_issue_date": "2026-12-16T01:00:00-05:00",
-        },
-    ]
-
-    text = await learner_context()
-
-    assert "audit, certificate issued 2025-05-02\n  Certificate: https://" in text
-    assert "verified, certificate issued 2026-12-16, via contract" in text
-    assert "certificate earned" not in text
-
-
-@pytest.mark.parametrize(
-    ("programs", "caveat"),
-    [
-        ([program()], "\n\nOnly active program enrollments are shown."),
-        (learner_api.LearnerAPIError("get_program_enrollments"), "Couldn't check"),
-    ],
-)
-async def test_learner_context_narrows_the_caveat_to_programs(
-    records, programs, caveat
-):
-    """Once course rows carry active, only programs are still active-only."""
-    records.programs.side_effect = [programs]
-    records.summaries.return_value = [{**PYTHON, "active": True}]
-
-    text = await learner_context()
-
-    assert "Only active enrollments" not in text
-    assert caveat in text
-    assert text.count("Only active") == text.count("Only active program")
-
-
-async def test_learner_context_asks_for_inactive_enrollments(mocker):
-    """The note lists unenrolled, refunded and moved enrollments too."""
-    mocker.patch.object(learner_api, "get_current_user", return_value=current_user())
-    mocker.patch.object(learner_api, "get_program_enrollments", return_value=[])
-    enrollments = mocker.patch.object(learner_api, "get_enrollments", return_value=[])
-
-    await learner_context()
-
-    enrollments.assert_called_once_with(include_inactive=True)
+    assert (
+        f"\n\n{heading}\n"
+        "- Intro to Python (course-v1:MITxT+6.00.1x+3T2026) 2026-09-01 to 2026-12-15, "
+        f"in progress, {details}\n\n"
+    ) in await learner_context()
 
 
 @pytest.mark.parametrize(
     ("programs", "summaries", "caveat"),
     [
-        ([program()], learner_api.LearnerAPIError("get_enrollments"), True),
-        (learner_api.LearnerAPIError("get_program_enrollments"), [PYTHON], True),
+        ([program()], learner_api.LearnerAPIError("get_enrollments"), ONLY_ACTIVE),
+        (learner_api.LearnerAPIError("get_program_enrollments"), [PYTHON], ONLY_ACTIVE),
         (
             learner_api.LearnerAPIError("get_program_enrollments"),
             learner_api.LearnerAPIError("get_enrollments"),
-            False,
+            None,
+        ),
+        # Rows with active mean inactive course enrollments were listed too
+        ([program()], [{**PYTHON, "active": True}], ONLY_ACTIVE_PROGRAMS),
+        (
+            learner_api.LearnerAPIError("get_program_enrollments"),
+            [{**PYTHON, "active": True}],
+            None,
         ),
     ],
 )
 async def test_learner_context_says_enrollments_are_active_only(
     records, programs, summaries, caveat
 ):
-    """Programs are active-only too, so the caveat stays if only courses failed."""
+    """Programs are active-only, and so are courses from an older MITx Online."""
     records.programs.side_effect = [programs]
     records.summaries.side_effect = [summaries]
 
-    assert ("Only active enrollments" in await learner_context()) is caveat
+    sections = (await learner_context()).split("\n\n")
+
+    assert [s for s in sections if s.startswith("Only active")] == (
+        [caveat] if caveat else []
+    )
 
 
 @pytest.mark.parametrize(
@@ -762,8 +672,19 @@ async def test_learner_context_leaves_the_upgrade_off_ended_runs(records):
     assert "ended, self-paced, audit\n" in await learner_context()
 
 
-async def test_learner_context_says_certificate_earned_only_without_a_link(records):
-    """The link line already says it; the word stays only if there's no link."""
-    records.summaries.return_value = [{**CALCULUS, "certificate_url": None}]
+@pytest.mark.parametrize(
+    ("issued", "expected"),
+    [
+        (None, "audit, certificate earned\n"),
+        ("2025-05-02T23:00:00Z", "audit, certificate issued 2025-05-02\n"),
+    ],
+)
+async def test_learner_context_says_certificate_earned_only_without_a_link(
+    records, issued, expected
+):
+    """The link line already says it; the issue date says it too, when known."""
+    records.summaries.return_value = [
+        {**CALCULUS, "certificate_url": None, "certificate_issue_date": issued}
+    ]
 
-    assert "audit, certificate earned\n" in await learner_context()
+    assert expected in await learner_context()
