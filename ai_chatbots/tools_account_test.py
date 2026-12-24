@@ -4,6 +4,7 @@ import json
 
 import pytest
 from django.core.cache import caches
+from freezegun import freeze_time
 
 from ai_chatbots.learner_api import LearnerAPIError
 from ai_chatbots.tools import (
@@ -965,6 +966,30 @@ async def test_upcoming_assignments_list_future_due_dates(records):
     assert summary["more_due_dates"] == 0
 
 
+async def test_upcoming_assignments_as_of_and_unopened(records):
+    """
+    A deadline later the same day is upcoming, and an assignment that isn't open
+    yet, which edX gives no link, isn't reported as incomplete.
+    """
+    records["course_dates"].return_value = {
+        "course_date_blocks": [
+            due_date("Earlier today", "2026-12-22T09:00:00Z"),
+            due_date("Later today", "2026-12-22T17:00:00Z"),
+            {**due_date("Not open", "2026-12-23T17:00:00Z"), "link": ""},
+        ]
+    }
+
+    with freeze_time("2026-12-22 12:00:00"):
+        result = await call(get_upcoming_assignments, page_resource_id=CALCULUS)
+
+    assert result["as_of"] == "2026-12-22T12:00+00:00"
+    [summary] = result["enrollments"]
+    assert "overdue" in summary["upcoming_due_dates_note"]
+    assert [
+        (due["title"], due["complete"]) for due in summary["upcoming_due_dates"]
+    ] == [("Later today", False), ("Not open", None)]
+
+
 async def test_upcoming_assignments_are_capped(records):
     """Only the next MAX_DUE_DATES are listed; the rest are counted."""
     records["course_dates"].return_value = {
@@ -982,9 +1007,19 @@ async def test_upcoming_assignments_are_capped(records):
     assert summary["more_due_dates"] == 3
 
 
-async def test_upcoming_assignments_without_due_dates(records):
-    """A failed due dates lookup still returns the run's dates and Dates tab."""
-    records["course_dates"].side_effect = LearnerAPIError("get_course_dates")
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"side_effect": LearnerAPIError("get_course_dates")},
+        {"return_value": {}},
+        {"return_value": {"course_date_blocks": None}},
+        {"return_value": {"course_date_blocks": {}}},
+        {"return_value": []},
+    ],
+)
+async def test_upcoming_assignments_without_due_dates(records, response):
+    """A failed or malformed lookup says so, and still links the Dates tab."""
+    records["course_dates"].configure_mock(**response)
 
     result = await call(get_upcoming_assignments, page_resource_id=CALCULUS)
 

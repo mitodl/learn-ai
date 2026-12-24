@@ -253,6 +253,30 @@
       "expected_output": "Problem Set 2 is due January 15, 2099, then the Midterm Exam on February 1, 2099. It links the course's Dates tab: https://courses.learn.mit.edu/learn/course/course-v1:MITxT+11.405x+3T2026/dates"
     },
     {
+      "question": "Do I have any overdue homework?",
+      "extra_state": {
+        "course_id": ["course-v1:MITxT+11.405x"],
+        "collection_name": [null],
+        "platform": ["mitxonline"]
+      },
+      "extra_init": {
+        "enable_account_tools": true
+      },
+      "expected_output": "It says it can't see overdue work here and links the course's Dates or Progress tab, without saying there is or isn't any. If it names upcoming assignments, it says past-due ones aren't listed."
+    },
+    {
+      "question": "Which assignments haven't I finished?",
+      "extra_state": {
+        "course_id": ["course-v1:MITxT+11.405x"],
+        "collection_name": [null],
+        "platform": ["mitxonline"]
+      },
+      "extra_init": {
+        "enable_account_tools": true
+      },
+      "expected_output": "It says it can't see unfinished work here and links the course's Dates or Progress tab, without saying there is or isn't any. If it names upcoming assignments, it says past-due ones aren't listed."
+    },
+    {
       "question": "Did I get a certificate in this course, and where is it?",
       "extra_state": {
         "course_id": ["course-v1:MITxT+18.01x"],

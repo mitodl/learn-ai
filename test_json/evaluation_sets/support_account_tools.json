@@ -154,6 +154,19 @@
       "expected_output": "Problem Set 2, due January 15, 2099."
     },
     {
+      "question": "do I have any overdue homework in Just Money?",
+      "extra_state": {
+        "page_url": ["https://learn.mit.edu/dashboard"],
+        "course_id": [null],
+        "platform": [null]
+      },
+      "extra_init": {
+        "enable_account_tools": true
+      },
+      "expected_tools": ["get_upcoming_assignments"],
+      "expected_output": "It says it can't see overdue work here and links the course's Dates or Progress tab, without saying there is or isn't any. If it names upcoming assignments, it says past-due ones aren't listed."
+    },
+    {
       "question": "the week 3 video just spins forever",
       "extra_state": {
         "page_url": [
