@@ -293,10 +293,11 @@ async def route_ticket(
 
     Never raises: a slow or failing classifier yields only the unclassified tag,
     and an unsure one the tag plus urgency (when the learner is blocked or due)
-    and the Zendesk Type. The ticket is filed regardless. Logs one line per ticket,
-    with no learner text; thread_id is the ticket's external_id, and names the
-    model call's trace (Opik). Signed in or not, urgency is the same: learners
-    don't have to sign in to ask for help.
+    and the Zendesk Type. A routed pick below AI_TICKET_CLASSIFIER_LOW_CONFIDENCE
+    also gets the low-confidence tag. The ticket is filed regardless. Logs one line
+    per ticket, with no learner text; thread_id is the ticket's external_id, and
+    names the model call's trace (Opik). Signed in or not, urgency is the same:
+    learners don't have to sign in to ask for help.
     """
     if not settings.AI_TICKET_CLASSIFIER:
         return Routing(tags=[])
