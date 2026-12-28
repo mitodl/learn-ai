@@ -101,8 +101,8 @@ PRIORITIES = {
         "a workaround, or a request such as a name change, extension or refund."
     ),
     "high": (
-        "Seriously disrupts the learner's progress or record, and only support can "
-        "fix it. For example a double charge, a missing grade or certificate."
+        "Seriously disrupts the learner's progress or record. For example a double "
+        "charge, a missing grade or certificate."
     ),
     "urgent": (
         "Needs action right away to avoid serious harm: the learner is fully stuck, "
