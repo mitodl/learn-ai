@@ -97,12 +97,14 @@ PRIORITY_QUESTION = (
 PRIORITIES = {
     "low": "Only needs an answer or is feedback: nothing to fix or change.",
     "normal": (
-        "Needs support to fix or change something, but it can wait: a problem with "
-        "a workaround, or a request such as a name change, extension or refund."
+        "Needs support, but the learner can carry on or wait: a problem with a "
+        "workaround, help finding or using something in a course, or a request such "
+        "as a name change, extension or refund."
     ),
     "high": (
-        "Seriously disrupts the learner's progress or record. For example a double "
-        "charge, a missing grade or certificate."
+        "The learner has lost something they earned or paid for, or a problem blocks "
+        "part of their progress. For example a double charge, a missing grade or "
+        "certificate."
     ),
     "urgent": (
         "Needs action right away to avoid serious harm: the learner is fully stuck, "
