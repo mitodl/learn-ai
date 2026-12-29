@@ -280,7 +280,8 @@ async def test_a_low_probability_pick_routes_by_default(mocker):
 @pytest.mark.parametrize(
     ("probability", "flagged"), [(0.2, True), (0.79, True), (0.8, False)]
 )
-async def test_a_low_probability_pick_is_tagged(mocker, probability, flagged):
+async def test_a_low_probability_pick_is_tagged(mocker, settings, probability, flagged):
+    settings.AI_TICKET_CLASSIFIER_LOW_CONFIDENCE = 0.8
     _classifies_as(mocker, _ticket("refund"), probability=probability)
     routed = await route_ticket("x")
     assert routed.group_id is not None
