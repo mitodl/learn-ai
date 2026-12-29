@@ -18,8 +18,13 @@ log = logging.getLogger(__name__)
 ONLY_ACTIVE = (
     "Only active enrollments are shown; a refunded one can still appear as audit."
 )
-# MITx Online's v3 program enrollments list returns active ones only
-ONLY_ACTIVE_PROGRAMS = "Only active program enrollments are shown."
+# MITx Online's v3 program enrollments list returns active ones only, with no
+# change_status. Course refunds into audit are marked since mitxonline#4026
+ONLY_ACTIVE_PROGRAMS = (
+    "Only active program enrollments are shown. A refunded program, or an older "
+    "course refund, can still appear as plain audit."
+)
+OLDER_COURSE_REFUNDS = "An older course refund can still appear as plain audit."
 # MITx Online's program modes: "upgrade" is upgraded (bought, through a B2B
 # contract, or by the old auto-upgrade); "verified" is an old value it no
 # longer treats as upgraded
@@ -279,8 +284,9 @@ async def learner_context() -> str:
     # Rows with active mean the inactive ones were listed too. An empty list
     # can't say, and from an older MITx Online it may still hide inactive ones
     if parts["courses"] is not None and any(s["active"] is not None for s in summaries):
-        if parts["programs"] is not None:
-            sections.append(ONLY_ACTIVE_PROGRAMS)
+        sections.append(
+            OLDER_COURSE_REFUNDS if parts["programs"] is None else ONLY_ACTIVE_PROGRAMS
+        )
     elif parts["programs"] is not None or parts["courses"] is not None:
         sections.append(ONLY_ACTIVE)
     unchecked = [name for name, part in parts.items() if part is None]

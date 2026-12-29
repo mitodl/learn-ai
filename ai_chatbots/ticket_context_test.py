@@ -6,6 +6,7 @@ import pytest
 
 from ai_chatbots import learner_api, tools
 from ai_chatbots.ticket_context import (
+    OLDER_COURSE_REFUNDS,
     ONLY_ACTIVE,
     ONLY_ACTIVE_PROGRAMS,
     learner_context,
@@ -571,7 +572,8 @@ async def test_learner_context_shows_enrollment_history_from_mitxonline(
         "- Linear Algebra (course-v1:MITxT+18.06x+1T2026) 2026-02-01 to 2999-05-30, "
         "in progress, audit, unenrolled, first enrolled 2026-01-15\n"
         "\n"
-        "Only active program enrollments are shown."
+        "Only active program enrollments are shown. A refunded program, or an "
+        "older course refund, can still appear as plain audit."
     )
     enrollments.assert_called_once_with(include_inactive=True)
 
@@ -630,22 +632,21 @@ async def test_learner_context_describes_a_changed_enrollment(
         (
             learner_api.LearnerAPIError("get_program_enrollments"),
             [{**PYTHON, "active": True}],
-            None,
+            OLDER_COURSE_REFUNDS,
         ),
     ],
 )
-async def test_learner_context_says_enrollments_are_active_only(
+async def test_learner_context_says_what_the_lists_leave_out(
     records, programs, summaries, caveat
 ):
-    """Programs are active-only, and so are courses from an older MITx Online."""
+    """Active-only lists, and refunds MITx Online doesn't mark, get a caveat."""
     records.programs.side_effect = [programs]
     records.summaries.side_effect = [summaries]
 
     sections = (await learner_context()).split("\n\n")
 
-    assert [s for s in sections if s.startswith("Only active")] == (
-        [caveat] if caveat else []
-    )
+    caveats = (ONLY_ACTIVE, ONLY_ACTIVE_PROGRAMS, OLDER_COURSE_REFUNDS)
+    assert [s for s in sections if s in caveats] == ([caveat] if caveat else [])
 
 
 @pytest.mark.parametrize(
