@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.29.1] - 2026-12-29
+
+### Changes
+
+- **Tag Contact us tickets routed on a low-confidence pick** (#288) by zamanafzal@gmail.com
+- **Route every Contact us ticket to the classifier's pick** (#283) by zamanafzal@gmail.com
+- **Write the learner note as mitlearn-support** (#284) by zamanafzal@gmail.com
+
 ## [2026.12.23.2] - 2026-12-23
 
 ### Changes
