@@ -1,5 +1,6 @@
 """
-What MITx Online knows about the learner, as plain text for support agents.
+What MITx Online knows about the learner, and their MIT Learn program letters,
+as plain text for support agents.
 
 The text is for the Zendesk ticket only. Like the records it comes from, it
 never goes in LangGraph state, config, model input, logs or traces (see
@@ -107,7 +108,28 @@ def _b2b(user) -> tuple[dict, dict]:
     return contracts, organizations
 
 
-def _programs(enrollments: list[dict]) -> list[str]:
+def _letters(certificates: list[dict]) -> list[dict]:
+    """Keep each program letter's link, title and program; drop personal data."""
+    if not isinstance(certificates, list):
+        raise TypeError(type(certificates).__name__)
+    letters = [
+        {
+            "url": certificate["program_letter_share_url"],
+            # MIT Learn stores a missing title as an empty string
+            "title": certificate["program_title"] or "Unnamed program",
+            "program_id": certificate["mitxonline_program_id"],
+        }
+        for certificate in certificates
+        # Only MicroMasters programs have letters
+        if certificate["program_letter_share_url"]
+    ]
+    if not all(isinstance(letter["url"], str) for letter in letters):
+        msg = "program letter link is not text"
+        raise TypeError(msg)
+    return letters
+
+
+def _programs(enrollments: list[dict], letters: list[dict]) -> list[str]:
     # A 200 that isn't a list would otherwise read as "no programs"
     if not isinstance(enrollments, list):
         raise TypeError(type(enrollments).__name__)
@@ -135,7 +157,24 @@ def _programs(enrollments: list[dict]) -> list[str]:
         )
         if summary["certificate_url"]:
             lines.append(f"  Certificate: {summary['certificate_url']}")
+        program_id = enrollment["program"].get("id")
+        lines.extend(
+            f"  Program letter: {letter['url']}"
+            for letter in letters
+            if program_id is not None and letter["program_id"] == program_id
+        )
     return ["\n".join(lines)]
+
+
+def _other_letters(letters: list[dict], programs: list[str] | None) -> list[str]:
+    """List the letters that no program line shows, so none is lost."""
+    shown = "\n".join(programs or [])
+    lines = [
+        f"- {letter['title']}: {letter['url']}"
+        for letter in letters
+        if letter["url"] not in shown
+    ]
+    return ["\n".join(["Program letters:", *lines])] if lines else []
 
 
 def _upgrade(summary: dict) -> str:
@@ -276,24 +315,31 @@ def _part(build, result, *args):
 async def learner_context() -> str:
     """
     Describe the signed-in learner's MITx Online account, organizations,
-    active program enrollments and course enrollments (inactive ones too) for
-    a support agent. No grades, only passed or not passed.
+    active program enrollments and course enrollments (inactive ones too), and
+    their MIT Learn program letters, for a support agent. No grades, only
+    passed or not passed.
 
     Call it with the learner's session (see _add_learner_note_later). Never
     raises: a part that can't be read becomes a "Couldn't check" line.
     """
     # Nobody waits on this, so no deadline beyond each request's own timeout
-    user, summaries, programs = await asyncio.gather(
+    user, summaries, programs, certificates = await asyncio.gather(
         learner_api.get_current_user(),
         tools._summaries(include_inactive=True),  # noqa: SLF001
         learner_api.get_program_enrollments(),
+        learner_api.get_program_certificates(),
         return_exceptions=True,
     )
     # A failed or malformed user is reported by the account part
     b2b = _part(_b2b, user) or ({}, {})
+    letters = _part(_letters, certificates)
+    program_part = _part(_programs, programs, letters or [])
     parts = {
         "account": _part(_account, user),
-        "programs": _part(_programs, programs),
+        "programs": program_part,
+        "program letters": None
+        if letters is None
+        else _other_letters(letters, program_part),
         "courses": _part(_courses, summaries, b2b),
     }
     sections = [section for part in parts.values() for section in part or [] if section]
