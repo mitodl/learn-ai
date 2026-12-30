@@ -197,10 +197,10 @@ def _mode(summary: dict) -> str:
 
 def _result(summary: dict) -> str:
     passed = (summary["grade"] or {}).get("passed")
-    # Before the run ends, "not passed" could just mean not finished
-    if summary["status"] != "ended" or passed is None:
-        return ""
-    return "passed" if passed else "not passed"
+    if passed:
+        return "passed"
+    # Before the run ends, a failing grade could just mean not finished
+    return "not passed" if passed is False and summary["status"] == "ended" else ""
 
 
 def _certificate(summary: dict) -> str:
@@ -277,7 +277,7 @@ async def learner_context() -> str:
     """
     Describe the signed-in learner's MITx Online account, organizations,
     active program enrollments and course enrollments (inactive ones too) for
-    a support agent. No grades, only whether an ended run was passed.
+    a support agent. No grades, only passed or not passed.
 
     Call it with the learner's session (see _add_learner_note_later). Never
     raises: a part that can't be read becomes a "Couldn't check" line.

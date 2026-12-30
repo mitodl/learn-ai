@@ -366,13 +366,15 @@ async def test_learner_context_never_prints_grades(records, run):
         (CALCULUS, None, "ended, self-paced, audit\n"),
         # Halfway through a course isn't "not passed"
         (PYTHON, {"passed": False}, "in progress, verified, via"),
-        (PYTHON, {"passed": True}, "in progress, verified, via"),
+        (PYTHON, {"passed": True}, "in progress, passed, verified, via"),
+        # A run with no end date never ends, so its pass can't wait for that
+        ({**PYTHON, "end_date": None}, {"passed": True}, "in progress, passed, "),
     ],
 )
-async def test_learner_context_says_whether_an_ended_run_was_passed(
+async def test_learner_context_says_whether_a_run_was_passed(
     records, run, grade, expected
 ):
-    """Only an ended run with a recorded grade says passed or not passed."""
+    """A recorded pass always shows; "not passed" waits for the run to end."""
     records.summaries.return_value = [{**run, "grade": grade}]
 
     assert expected in await learner_context()
