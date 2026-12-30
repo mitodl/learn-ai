@@ -125,6 +125,22 @@ async def test_current_user_reads_the_learners_own(requests_sent, signed_in_scop
     assert request.url.path == "/mitxonline/api/v0/users/current_user/"
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "query"),
+    [({}, b""), ({"include_inactive": True}, b"include_inactive=true")],
+)
+async def test_enrollments_include_inactive_only_when_asked(
+    requests_sent, signed_in_scope, kwargs, query
+):
+    """Inactive enrollments are listed only when the caller asks for them."""
+    with forwarded_learner_session(signed_in_scope):
+        await get_enrollments(**kwargs)
+
+    (request,) = requests_sent
+    assert request.url.path == "/mitxonline/api/v3/enrollments/"
+    assert request.url.query == query
+
+
 async def test_course_dates_send_only_the_edx_session(requests_sent, signed_in_scope):
     """Open edX calls carry only the edX session, to the course host."""
     with forwarded_learner_session(signed_in_scope):

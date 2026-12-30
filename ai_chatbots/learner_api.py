@@ -199,9 +199,15 @@ async def _get(operation: str, host: str, path: str):
         raise LearnerAPIError(operation, response.status_code) from None
 
 
-async def get_enrollments() -> list[dict]:
-    """Get the learner's MITx Online course run enrollments, grades, certificates."""
-    return await _get("get_enrollments", LEARN, "mitxonline/api/v3/enrollments/")
+async def get_enrollments(*, include_inactive: bool = False) -> list[dict]:
+    """
+    Get the learner's MITx Online course run enrollments, grades, certificates.
+    With include_inactive, also the unenrolled, refunded and moved ones.
+    """
+    query = "?include_inactive=true" if include_inactive else ""
+    return await _get(
+        "get_enrollments", LEARN, f"mitxonline/api/v3/enrollments/{query}"
+    )
 
 
 async def get_program_enrollments() -> list[dict]:

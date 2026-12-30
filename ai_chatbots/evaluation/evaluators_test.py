@@ -8,6 +8,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from ai_chatbots import learner_api
+from ai_chatbots.evaluation import evaluators
 from ai_chatbots.evaluation.base import TestCaseSpec
 from ai_chatbots.evaluation.evaluators import (
     _RECORD_KEYS,
@@ -38,6 +39,24 @@ def _restore_learner_api():
     yield
     for name, func in original.items():
         setattr(learner_api, name, func)
+
+
+@pytest.mark.parametrize(
+    ("records", "expected"),
+    [(evaluators._NOT_EVALUATING, "live"), ({"enrollments": ["case"]}, ["case"])],  # noqa: SLF001
+)
+async def test_served_records_take_keyword_arguments(mocker, records, expected):
+    """The account tools pass include_inactive, in a case or out of one."""
+    live = mocker.AsyncMock(return_value="live")
+    mocker.patch.object(learner_api, "get_enrollments", live)
+    evaluators._serve_learner_records()  # noqa: SLF001
+    token = evaluators._learner_records.set(records)  # noqa: SLF001
+    try:
+        assert await learner_api.get_enrollments(include_inactive=False) == expected
+    finally:
+        evaluators._learner_records.reset(token)  # noqa: SLF001
+    if expected == "live":
+        live.assert_called_once_with(include_inactive=False)
 
 
 class TestRecommendationBotEvaluator:

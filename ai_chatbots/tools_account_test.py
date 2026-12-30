@@ -1108,6 +1108,24 @@ async def test_certificate_status_drops_personal_data(settings, records):
 
 
 @pytest.mark.parametrize(
+    "tool",
+    [
+        get_enrollments,
+        get_course_progress,
+        get_upcoming_assignments,
+        get_certificate_status,
+    ],
+)
+async def test_account_tools_read_active_enrollments_only(records, tool):
+    """Only the ticket note asks MITx Online for inactive enrollments."""
+    await call(tool, page_resource_id=CALCULUS)
+
+    calls = records["enrollments"].call_args_list
+    assert calls
+    assert not any(c.kwargs.get("include_inactive") for c in calls)
+
+
+@pytest.mark.parametrize(
     ("tool", "failing"),
     [
         (get_enrollments, "enrollments"),
