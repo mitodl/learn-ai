@@ -37,7 +37,7 @@ def current_user(**overrides):
         "username": "jane-learner",
         "is_authenticated": True,
         "created_on": "2024-03-01T14:22:05.123456Z",
-        "legal_address": {"country": "PK", "city": "Lahore"},
+        "legal_address": {"country": "US", "city": "Boston"},
         "b2b_organizations": [ACME, BETA],
         **overrides,
     }
@@ -150,7 +150,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "edX username: jane-learner\n"
         "Keycloak id: 11111111-2222-3333-4444-555555555555\n"
         "Account created: 2024-03-01 14:22:05 UTC\n"
-        "Country: PK\n"
+        "Country: US\n"
         "\n"
         "Organizations:\n"
         "- Acme Corp: Acme 2026 cohort (2026-01-01 to 2026-12-31)\n"
@@ -205,7 +205,7 @@ async def test_learner_context_leaves_out_a_missing_country(records, address):
 
 async def test_learner_context_shows_only_the_country_of_the_address(records):
     """The rest of the learner's address stays off the ticket."""
-    assert "Lahore" not in await learner_context()
+    assert "Boston" not in await learner_context()
 
 
 async def test_learner_context_skips_an_empty_account_section(records):
@@ -386,6 +386,8 @@ async def test_learner_context_says_whether_a_run_was_passed(
         (PYTHON, True),
         ({**PYTHON, "status": "upcoming"}, True),
         ({**PYTHON, "active": True}, True),
+        # Refunded but still in audit: they can still open the course
+        ({**PYTHON, "active": True, "change_status": "refunded"}, True),
         ({**PYTHON, "active": False}, False),
         (CALCULUS, False),
     ],
