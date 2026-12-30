@@ -208,6 +208,21 @@ async def test_learner_context_shows_only_the_country_of_the_address(records):
     assert "Boston" not in await learner_context()
 
 
+async def test_learner_context_says_when_the_learner_used_sso(records, mocker):
+    """The provider's name tells the agent whose login to look at."""
+    mocker.patch.object(learner_api, "sign_in_provider", return_value="touchstone-idp")
+
+    assert (
+        "Country: US\nSigned in with: SSO (touchstone-idp)\n\nOrganizations:"
+        in await learner_context()
+    )
+
+
+async def test_learner_context_does_not_guess_a_password_sign_in(records):
+    """No provider can also mean a session from before Keycloak sent it."""
+    assert "Signed in" not in await learner_context()
+
+
 async def test_learner_context_skips_an_empty_account_section(records):
     """An account with none of the listed fields starts with its organizations."""
     records.user.return_value = current_user(
