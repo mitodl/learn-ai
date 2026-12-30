@@ -25,6 +25,7 @@ ACME = {
     ],
 }
 BETA = {"id": 2, "name": "Beta Inc", "contracts": []}
+LETTER_URL = "https://learn.mit.edu/program_letter/abc/view"
 
 
 def current_user(**overrides):
@@ -103,6 +104,20 @@ def program(**overrides):
     }
 
 
+def program_certificate(**overrides):
+    """Build a program certificate shaped like MIT Learn's; program() has the same id."""
+    return {
+        "program_title": "Universal AI MicroMasters",
+        "mitxonline_program_id": 3,
+        "program_letter_share_url": LETTER_URL,
+        "user_email": "private@example.com",
+        "user_full_name": "Private Name",
+        "user_gender": "private-gender",
+        "user_street_address": "1 Private Street",
+        **overrides,
+    }
+
+
 PYTHON = summary(
     "Intro to Python",
     "course-v1:MITxT+6.00.1x+3T2026",
@@ -129,7 +144,10 @@ CALCULUS = summary(
 
 @pytest.fixture
 def records(mocker):
-    """Patch the learner's records; set .user / .summaries / .programs to change them."""
+    """
+    Patch the learner's records; set .user / .summaries / .programs / .certificates
+    to change them.
+    """
     user = mocker.patch.object(
         learner_api, "get_current_user", return_value=current_user()
     )
@@ -139,7 +157,12 @@ def records(mocker):
     programs = mocker.patch.object(
         learner_api, "get_program_enrollments", return_value=[program()]
     )
-    return mocker.Mock(user=user, summaries=summaries, programs=programs)
+    certificates = mocker.patch.object(
+        learner_api, "get_program_certificates", return_value=[]
+    )
+    return mocker.Mock(
+        user=user, summaries=summaries, programs=programs, certificates=certificates
+    )
 
 
 async def test_learner_context_lists_account_organizations_and_courses(records):
@@ -465,6 +488,131 @@ async def test_learner_context_reports_programs_it_could_not_read(records, progr
     assert text.endswith("Couldn't check: programs")
 
 
+async def test_learner_context_links_a_program_letter_under_its_program(records):
+    """A letter for a listed program goes under it, after the certificate."""
+    records.certificates.return_value = [program_certificate()]
+
+    text = await learner_context()
+
+    assert (
+        "\n\nPrograms:\n"
+        "- Universal AI (program-v1:UAI) upgraded\n"
+        f"  Program letter: {LETTER_URL}\n\n"
+    ) in text
+    assert "Program letters:" not in text
+
+
+@pytest.mark.parametrize(
+    ("programs", "program_id"),
+    [
+        ([program()], 99),
+        ([program()], None),
+        ([], 3),
+        # Two missing ids aren't a match
+        ([program(program={"title": "UAI", "readable_id": "program-v1:UAI"})], None),
+        # With no programs to match, the letter still shows
+        ([learner_api.LearnerAPIError("get_program_enrollments", 500)], 3),
+        ([{"program": None}], 3),
+    ],
+)
+async def test_learner_context_lists_a_letter_without_a_program(
+    records, programs, program_id
+):
+    """A letter with no listed program gets its own section, so it isn't lost."""
+    if isinstance(programs[0] if programs else None, Exception):
+        records.programs.side_effect = programs
+    else:
+        records.programs.return_value = programs
+    records.certificates.return_value = [
+        program_certificate(mitxonline_program_id=program_id)
+    ]
+
+    text = await learner_context()
+
+    assert (
+        f"\n\nProgram letters:\n- Universal AI MicroMasters: {LETTER_URL}\n\n" in text
+    )
+    assert text.count(LETTER_URL) == 1
+
+
+async def test_learner_context_shows_every_letter_once(records):
+    """Tracks of one program each have a letter; an unmatched one is still listed."""
+    records.certificates.return_value = [
+        program_certificate(program_letter_share_url="https://learn.test/a/view"),
+        program_certificate(
+            program_letter_share_url="https://learn.test/b/view",
+            mitxonline_program_id=None,
+        ),
+        program_certificate(program_letter_share_url="https://learn.test/c/view"),
+    ]
+
+    assert (
+        "- Universal AI (program-v1:UAI) upgraded\n"
+        "  Program letter: https://learn.test/a/view\n"
+        "  Program letter: https://learn.test/c/view\n"
+        "\n"
+        "Program letters:\n"
+        "- Universal AI MicroMasters: https://learn.test/b/view\n\n"
+    ) in await learner_context()
+
+
+async def test_learner_context_names_a_letter_without_a_title(records):
+    """MIT Learn stores a missing title as an empty string."""
+    records.certificates.return_value = [
+        program_certificate(program_title="", mitxonline_program_id=None)
+    ]
+
+    assert f"- Unnamed program: {LETTER_URL}\n" in await learner_context()
+
+
+async def test_learner_context_skips_a_certificate_without_a_letter(records):
+    """Programs that never ran on MicroMasters have a certificate but no letter."""
+    records.certificates.return_value = [
+        program_certificate(program_letter_share_url=None)
+    ]
+
+    text = await learner_context()
+
+    assert "letter" not in text
+    assert "Couldn't check" not in text
+
+
+@pytest.mark.parametrize("program_id", [3, 99])
+async def test_learner_context_keeps_certificate_personal_data_out(records, program_id):
+    """The certificate also carries the learner's address, gender and more."""
+    records.certificates.return_value = [
+        program_certificate(mitxonline_program_id=program_id)
+    ]
+
+    text = await learner_context()
+
+    assert LETTER_URL in text
+    assert "private" not in text.lower()
+
+
+@pytest.mark.parametrize(
+    "certificates",
+    [
+        learner_api.LearnerAPIError("get_program_certificates", 500),
+        # A 200 that isn't a list isn't "no letters"
+        None,
+        {},
+        ["not a dict"],
+        [{"program_letter_share_url": LETTER_URL}],
+        [program_certificate(program_letter_share_url=5)],
+    ],
+)
+async def test_learner_context_reports_letters_it_could_not_read(records, certificates):
+    """A failed or malformed letter call is named as unchecked; programs still show."""
+    records.certificates.side_effect = [certificates]
+
+    text = await learner_context()
+
+    assert "- Universal AI (program-v1:UAI) upgraded\n" in text
+    assert "Current and upcoming courses:" in text
+    assert text.endswith("Couldn't check: program letters")
+
+
 @pytest.mark.parametrize(
     ("contract_id", "user", "expected"),
     [
@@ -548,6 +696,7 @@ async def test_learner_context_reads_the_course_details_from_mitxonline(mocker):
     """
     mocker.patch.object(learner_api, "get_current_user", return_value=current_user())
     mocker.patch.object(learner_api, "get_program_enrollments", return_value=[])
+    mocker.patch.object(learner_api, "get_program_certificates", return_value=[])
     mocker.patch.object(
         learner_api,
         "get_enrollments",
@@ -581,6 +730,7 @@ async def test_learner_context_shows_enrollment_history_from_mitxonline(
     settings.LEARNER_API_MITXONLINE_BASE_URL = "https://mitxonline.mit.edu/"
     mocker.patch.object(learner_api, "get_current_user", return_value=current_user())
     mocker.patch.object(learner_api, "get_program_enrollments", return_value=[])
+    mocker.patch.object(learner_api, "get_program_certificates", return_value=[])
     enrollments = mocker.patch.object(
         learner_api,
         "get_enrollments",
