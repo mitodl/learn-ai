@@ -12,16 +12,16 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@ai-sdk/gateway@npm:2.0.186":
-  version: 2.0.186
-  resolution: "@ai-sdk/gateway@npm:2.0.186"
+"@ai-sdk/gateway@npm:2.0.194":
+  version: 2.0.194
+  resolution: "@ai-sdk/gateway@npm:2.0.194"
   dependencies:
     "@ai-sdk/provider": "npm:2.0.5"
     "@ai-sdk/provider-utils": "npm:3.0.48"
     "@vercel/oidc": "npm:3.1.0"
   peerDependencies:
     zod: ^3.25.76 || ^4.1.8
-  checksum: 10c0/b1a8055ce084dbadfc50e05957d64d1dbbfdf3b0d3e13b4bb0fe850064369da6570bc7cc50f4002139328ab9d44b072555866081f5ea91236e5032cca1fb14c3
+  checksum: 10c0/87a58fcb57980a9c05d67cc079d0e4b4cce29c82fdc43586c489b288869f055489cb4400b7a0fe3cb9723b7729170b176a9045dbb3e96f5d0a5a63dda30a5e5e
   languageName: node
   linkType: hard
 
@@ -3517,16 +3517,16 @@ __metadata:
   linkType: hard
 
 "ai@npm:^5.0.0":
-  version: 5.0.295
-  resolution: "ai@npm:5.0.295"
+  version: 5.0.303
+  resolution: "ai@npm:5.0.303"
   dependencies:
-    "@ai-sdk/gateway": "npm:2.0.186"
+    "@ai-sdk/gateway": "npm:2.0.194"
     "@ai-sdk/provider": "npm:2.0.5"
     "@ai-sdk/provider-utils": "npm:3.0.48"
     "@opentelemetry/api": "npm:1.9.0"
   peerDependencies:
     zod: ^3.25.76 || ^4.1.8
-  checksum: 10c0/ccdc4eec9b8bc75a9ff9ecc1d8ec67294f7494f56786cd8c0ce30f7f70fa02802d1293624635186b05f80f43c02e396f604c72d8c1d6ec372f861e31cd0eae98
+  checksum: 10c0/e7ae7fd15db0a72a7f220ae3d1198b965f55e4b7f9c779f34006f936a5fcd445a553d747e959d4c3b74da8fbf01b8c6b0cd92d4e774fca5f289ce7864af16562
   languageName: node
   linkType: hard
 
