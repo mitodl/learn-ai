@@ -14,10 +14,17 @@ from ai_chatbots import learner_api, tools
 
 log = logging.getLogger(__name__)
 
-# MITx Online's v3 course and program enrollment endpoints return active ones only
+# An older MITx Online lists active course enrollments only, with no active field
 ONLY_ACTIVE = (
     "Only active enrollments are shown; a refunded one can still appear as audit."
 )
+# MITx Online's v3 program enrollments list returns active ones only, with no
+# change_status. Course refunds into audit are marked since mitxonline#4026
+ONLY_ACTIVE_PROGRAMS = (
+    "Only active program enrollments are shown. A refunded program, or an older "
+    "course refund, can still appear as plain audit."
+)
+OLDER_COURSE_REFUNDS = "An older course refund can still appear as plain audit."
 # MITx Online's program modes: "upgrade" is upgraded (bought, through a B2B
 # contract, or by the old auto-upgrade); "verified" is an old value it no
 # longer treats as upgraded
@@ -129,9 +136,13 @@ def _programs(enrollments: list[dict]) -> list[str]:
 
 
 def _upgrade(summary: dict) -> str:
-    # The dashboard stops offering an upgrade once a run ends
+    # The run fields describe the run, so they can still offer an upgrade to an
+    # inactive enrollment, or to one deferred to another run
     if (
-        summary["enrollment_mode"] != "audit"
+        summary["active"] is False
+        or summary["change_status"] == "deferred"
+        or summary["enrollment_mode"] != "audit"
+        # The dashboard stops offering an upgrade once a run ends
         or summary["status"] == "ended"
         or summary["is_upgradable"] is None
     ):
@@ -173,18 +184,36 @@ def _in_order(summaries: list[dict]) -> list[dict]:
     )
 
 
+def _mode(summary: dict) -> str:
+    mode, change = summary["enrollment_mode"], summary["change_status"]
+    # A refund or a deferral can leave the enrollment active, in audit
+    if change and summary["active"] is not False:
+        return f"{change}, now {mode}"
+    return ", ".join(filter(None, (mode, change)))
+
+
+def _certificate(summary: dict) -> str:
+    if issued := _date(summary["certificate_issue_date"]):
+        return f"certificate issued {issued}"
+    # The link line below says it, when there is one
+    if summary["certificate_earned"] and not summary["certificate_url"]:
+        return "certificate earned"
+    return ""
+
+
 def _course_block(heading: str, summaries: list[dict], b2b: tuple) -> str:
     lines = [heading]
     for summary in _in_order(summaries):
+        enrolled = _date(summary["enrolled_on"])
         details = [
             _date_range(summary["start_date"], summary["end_date"]),
             summary["status"],
             "self-paced" if summary["self_paced"] else "",
-            summary["enrollment_mode"],
+            _mode(summary),
             _upgrade(summary),
-            "certificate earned"
-            if summary["certificate_earned"] and not summary["certificate_url"]
-            else "",
+            # Re-enrolling keeps the first date, so it isn't the latest one
+            f"first enrolled {enrolled}" if enrolled else "",
+            _certificate(summary),
             _via(summary, *b2b),
         ]
         lines.append(
@@ -199,13 +228,16 @@ def _course_block(heading: str, summaries: list[dict], b2b: tuple) -> str:
 def _courses(summaries: list[dict], b2b: tuple) -> list[str]:
     if not summaries:
         return ["Courses: none"]
-    current = [s for s in summaries if s["status"] in ("in progress", "upcoming")]
-    past = [s for s in summaries if s["status"] == "ended"]
+    inactive = [s for s in summaries if s["active"] is False]
+    active = [s for s in summaries if s["active"] is not False]
+    current = [s for s in active if s["status"] in ("in progress", "upcoming")]
+    past = [s for s in active if s["status"] == "ended"]
     return [
         _course_block(heading, runs, b2b)
         for heading, runs in (
             ("Current and upcoming courses:", current),
             ("Past courses:", past),
+            ("Unenrolled, refunded or moved:", inactive),
         )
         if runs
     ]
@@ -227,8 +259,9 @@ def _part(build, result, *args):
 
 async def learner_context() -> str:
     """
-    Describe the signed-in learner's MITx Online account, organizations and
-    active program and course enrollments for a support agent. No grades.
+    Describe the signed-in learner's MITx Online account, organizations,
+    active program enrollments and course enrollments (inactive ones too) for
+    a support agent. No grades.
 
     Call it with the learner's session (see _add_learner_note_later). Never
     raises: a part that can't be read becomes a "Couldn't check" line.
@@ -236,7 +269,7 @@ async def learner_context() -> str:
     # Nobody waits on this, so no deadline beyond each request's own timeout
     user, summaries, programs = await asyncio.gather(
         learner_api.get_current_user(),
-        tools._summaries(),  # noqa: SLF001
+        tools._summaries(include_inactive=True),  # noqa: SLF001
         learner_api.get_program_enrollments(),
         return_exceptions=True,
     )
@@ -248,7 +281,13 @@ async def learner_context() -> str:
         "courses": _part(_courses, summaries, b2b),
     }
     sections = [section for part in parts.values() for section in part or [] if section]
-    if parts["programs"] is not None or parts["courses"] is not None:
+    # Rows with active mean the inactive ones were listed too. An empty list
+    # can't say, and from an older MITx Online it may still hide inactive ones
+    if parts["courses"] is not None and any(s["active"] is not None for s in summaries):
+        sections.append(
+            OLDER_COURSE_REFUNDS if parts["programs"] is None else ONLY_ACTIVE_PROGRAMS
+        )
+    elif parts["programs"] is not None or parts["courses"] is not None:
         sections.append(ONLY_ACTIVE)
     unchecked = [name for name, part in parts.items() if part is None]
     if unchecked:

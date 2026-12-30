@@ -200,8 +200,8 @@ async def test_course_material_linked_for_enrolled_run(
 
     assert _cited(results) == {COURSEWARE_URL, ASSET_URL}
     assert results["results"][3]["id"] is None
-    # one lookup for all of the results
-    get_enrollments.assert_called_once()
+    # one lookup for all of the results, without include_inactive
+    get_enrollments.assert_called_once_with()
 
 
 async def test_course_material_hidden_when_enrollments_fail(
