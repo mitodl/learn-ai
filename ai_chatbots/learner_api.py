@@ -27,6 +27,7 @@ from uuid import UUID
 
 import httpx
 from django.conf import settings
+from mitol.apigateway.api import decode_x_header
 
 log = logging.getLogger(__name__)
 
@@ -58,13 +59,19 @@ class LearnerAPIError(Exception):
 
 
 class LearnerSession:
-    """A signed-in learner's session cookies, per host. Never shows their values."""
+    """
+    A signed-in learner's session cookies, per host, and the SSO provider they
+    signed in through, if known. Never shows the cookies' values.
+    """
 
-    __slots__ = ("_cookies",)
+    __slots__ = ("_cookies", "sign_in_provider")
 
-    def __init__(self, cookies: dict[str, dict[str, str]]):
-        """Take the cookies to send to each host."""
+    def __init__(
+        self, cookies: dict[str, dict[str, str]], sign_in_provider: str | None = None
+    ):
+        """Take the cookies to send to each host, and the SSO provider."""
         self._cookies = cookies
+        self.sign_in_provider = sign_in_provider
 
     def has_cookies(self, host: str) -> bool:
         """Whether there are session cookies for this host."""
@@ -114,6 +121,18 @@ def _session_cookies(cookies: dict[str, str], name: str) -> dict[str, str]:
     return found
 
 
+def _sign_in_provider(scope: dict) -> str | None:
+    """Get Keycloak's name for the SSO provider from the gateway's user header."""
+    claims = decode_x_header(scope)
+    if not claims:
+        return None
+    # Keycloak sets the claim on every SSO login and leaves it out otherwise
+    if "identity_provider" not in claims:
+        return ""
+    provider = claims["identity_provider"]
+    return provider if provider and isinstance(provider, str) else None
+
+
 @contextmanager
 def forwarded_learner_session(scope: dict) -> Iterator[None]:
     """
@@ -121,7 +140,8 @@ def forwarded_learner_session(scope: dict) -> Iterator[None]:
     duration of one request. Anonymous requests get no session.
 
     Args:
-        scope: the Channels connection scope, with ``user`` and ``cookies``
+        scope: the Channels connection scope, with ``user``, ``cookies`` and
+            ``headers``
     """
     user = scope.get("user")
     session = None
@@ -132,7 +152,7 @@ def forwarded_learner_session(scope: dict) -> Iterator[None]:
             for host, (_, cookie_setting) in _HOST_SETTINGS.items()
         }
         if any(cookies.values()):
-            session = LearnerSession(cookies)
+            session = LearnerSession(cookies, _sign_in_provider(scope))
     token = _session.set(session)
     try:
         yield
@@ -144,6 +164,16 @@ def has_learner_session() -> bool:
     """Whether the current request carries the learner's MIT Learn session."""
     session = _session.get()
     return session is not None and session.has_cookies(LEARN)
+
+
+def sign_in_provider() -> str | None:
+    """
+    Get the SSO provider this session signed in through, such as "touchstone-idp".
+
+    Empty means an email login, None means unknown.
+    """
+    session = _session.get()
+    return session.sign_in_provider if session else None
 
 
 async def _get(operation: str, host: str, path: str):

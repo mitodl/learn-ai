@@ -1,7 +1,9 @@
 """Tests for the learner API client"""
 
 import asyncio
+import base64
 import copy
+import json
 import pickle
 
 import httpx
@@ -22,6 +24,7 @@ from ai_chatbots.learner_api import (
     get_program_certificates,
     get_program_enrollments,
     has_learner_session,
+    sign_in_provider,
 )
 
 LEARN_COOKIE = "learn_session"
@@ -208,6 +211,63 @@ async def test_session_ends_with_the_request(requests_sent, signed_in_scope):
     with pytest.raises(LearnerAPIError):
         await get_enrollments()
     assert requests_sent == []
+
+
+def userinfo_headers(**claims):
+    """Build the user header the gateway adds, as Channels passes it."""
+    return [(b"x-userinfo", base64.b64encode(json.dumps(claims).encode()))]
+
+
+async def test_sign_in_provider_lasts_as_long_as_the_request(signed_in_scope):
+    """The provider comes from the gateway's header, and a task started here keeps it."""
+    signed_in_scope["headers"] = userinfo_headers(
+        sub="1", identity_provider="touchstone-idp"
+    )
+
+    async def read_later():
+        await asyncio.sleep(0)
+        return sign_in_provider()
+
+    with forwarded_learner_session(signed_in_scope):
+        assert sign_in_provider() == "touchstone-idp"
+        task = asyncio.create_task(read_later())
+
+    assert sign_in_provider() is None
+    assert await task == "touchstone-idp"
+
+
+@pytest.mark.parametrize(
+    ("headers", "provider"),
+    [
+        # Keycloak leaves the claim out for an email login
+        (userinfo_headers(sub="1"), ""),
+        (userinfo_headers(sub="1", identity_provider=""), None),
+        (userinfo_headers(sub="1", identity_provider=None), None),
+        (userinfo_headers(sub="1", identity_provider=["not", "text"]), None),
+        (userinfo_headers(), None),
+        ([(b"x-userinfo", b"not base64")], None),
+        ([], None),
+    ],
+)
+def test_sign_in_provider_tells_email_from_unknown(signed_in_scope, headers, provider):
+    """Only a readable header with no claim is an email login."""
+    signed_in_scope["headers"] = headers
+
+    with forwarded_learner_session(signed_in_scope):
+        assert sign_in_provider() == provider
+        assert has_learner_session() is True
+
+
+def test_sign_in_provider_is_none_for_an_anonymous_request():
+    """Only a signed-in learner's header is read."""
+    scope = {
+        "user": AnonymousUser(),
+        "cookies": {LEARN_COOKIE: "learn-1"},
+        "headers": userinfo_headers(identity_provider="touchstone-idp"),
+    }
+
+    with forwarded_learner_session(scope):
+        assert sign_in_provider() is None
 
 
 @pytest.mark.parametrize("status", [302, 401, 403, 404, 500])

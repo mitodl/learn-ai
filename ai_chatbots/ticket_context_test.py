@@ -208,6 +208,31 @@ async def test_learner_context_shows_only_the_country_of_the_address(records):
     assert "Boston" not in await learner_context()
 
 
+async def test_learner_context_says_when_the_learner_used_sso(records, mocker):
+    """The provider's name tells the agent whose login to look at."""
+    mocker.patch.object(learner_api, "sign_in_provider", return_value="touchstone-idp")
+
+    assert (
+        "Country: US\nSigned in with: SSO (touchstone-idp)\n\nOrganizations:"
+        in await learner_context()
+    )
+
+
+async def test_learner_context_says_when_the_learner_used_email(records, mocker):
+    """An empty provider is a login without SSO."""
+    mocker.patch.object(learner_api, "sign_in_provider", return_value="")
+
+    assert (
+        "Country: US\nSigned in with: email\n\nOrganizations:"
+        in await learner_context()
+    )
+
+
+async def test_learner_context_skips_an_unknown_sign_in(records):
+    """The note doesn't guess when the gateway's header can't be read."""
+    assert "Signed in" not in await learner_context()
+
+
 async def test_learner_context_skips_an_empty_account_section(records):
     """An account with none of the listed fields starts with its organizations."""
     records.user.return_value = current_user(
