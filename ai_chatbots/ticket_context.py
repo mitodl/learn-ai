@@ -77,8 +77,9 @@ def _account(user) -> list[str] | None:
     # The country MITx Online checks for country-blocked courses
     if country := (user.get("legal_address") or {}).get("country"):
         lines.append(f"Country: {country}")
-    if provider := learner_api.sign_in_provider():
-        lines.append(f"Signed in with: SSO ({provider})")
+    provider = learner_api.sign_in_provider()
+    if provider is not None:
+        lines.append(f"Signed in with: {f'SSO ({provider})' if provider else 'email'}")
     organizations = user.get("b2b_organizations") or []
     org_lines = ["Organizations:" if organizations else "Organizations: none"]
     for organization in organizations:

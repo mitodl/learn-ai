@@ -237,22 +237,24 @@ async def test_sign_in_provider_lasts_as_long_as_the_request(signed_in_scope):
 
 
 @pytest.mark.parametrize(
-    "headers",
+    ("headers", "provider"),
     [
-        # A password login has no identity_provider claim
-        userinfo_headers(sub="1"),
-        userinfo_headers(sub="1", identity_provider=""),
-        userinfo_headers(sub="1", identity_provider=["not", "text"]),
-        [(b"x-userinfo", b"not base64")],
-        [],
+        # Keycloak leaves the claim out for an email login
+        (userinfo_headers(sub="1"), ""),
+        (userinfo_headers(sub="1", identity_provider=""), None),
+        (userinfo_headers(sub="1", identity_provider=None), None),
+        (userinfo_headers(sub="1", identity_provider=["not", "text"]), None),
+        (userinfo_headers(), None),
+        ([(b"x-userinfo", b"not base64")], None),
+        ([], None),
     ],
 )
-def test_sign_in_provider_is_none_without_a_usable_claim(signed_in_scope, headers):
-    """No claim, or an unreadable one, is unknown; the session still works."""
+def test_sign_in_provider_tells_email_from_unknown(signed_in_scope, headers, provider):
+    """Only a readable header with no claim is an email login."""
     signed_in_scope["headers"] = headers
 
     with forwarded_learner_session(signed_in_scope):
-        assert sign_in_provider() is None
+        assert sign_in_provider() == provider
         assert has_learner_session() is True
 
 

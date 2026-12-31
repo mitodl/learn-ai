@@ -218,8 +218,18 @@ async def test_learner_context_says_when_the_learner_used_sso(records, mocker):
     )
 
 
-async def test_learner_context_does_not_guess_a_password_sign_in(records):
-    """No provider can also mean a session from before Keycloak sent it."""
+async def test_learner_context_says_when_the_learner_used_email(records, mocker):
+    """An empty provider is a login without SSO."""
+    mocker.patch.object(learner_api, "sign_in_provider", return_value="")
+
+    assert (
+        "Country: US\nSigned in with: email\n\nOrganizations:"
+        in await learner_context()
+    )
+
+
+async def test_learner_context_skips_an_unknown_sign_in(records):
+    """The note doesn't guess when the gateway's header can't be read."""
     assert "Signed in" not in await learner_context()
 
 

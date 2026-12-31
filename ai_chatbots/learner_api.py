@@ -123,7 +123,13 @@ def _session_cookies(cookies: dict[str, str], name: str) -> dict[str, str]:
 
 def _sign_in_provider(scope: dict) -> str | None:
     """Get Keycloak's name for the SSO provider from the gateway's user header."""
-    provider = (decode_x_header(scope) or {}).get("identity_provider")
+    claims = decode_x_header(scope)
+    if not claims:
+        return None
+    # Keycloak sets the claim on every SSO login and leaves it out otherwise
+    if "identity_provider" not in claims:
+        return ""
+    provider = claims["identity_provider"]
     return provider if provider and isinstance(provider, str) else None
 
 
@@ -164,8 +170,7 @@ def sign_in_provider() -> str | None:
     """
     Get the SSO provider this session signed in through, such as "touchstone-idp".
 
-    None means unknown, not a password: sessions from before Keycloak sent the
-    claim don't have it either.
+    Empty means an email login, None means unknown.
     """
     session = _session.get()
     return session.sign_in_provider if session else None
