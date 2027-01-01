@@ -116,7 +116,7 @@ constraint-dependencies = ["certifi>=2026.10.19"]  # eMudhra CA compromise: neve
 package = false
 default-groups = "all"
 environments = ["sys_platform != 'win32'"]
-exclude-dependencies = ["orjson"]  # GHSA-x24x-6cph-g679 (critical) has no fixed release; drop once orjson ships a fix or nothing in the lock needs it
+exclude-dependencies = ["orjson"]  # GHSA-x24x-6cph-g679 (critical); goes with meteorjson[orjson] above. Keep while opik caps orjson at <=3.13.0 (ol-llm pins opik), even if orjson ships a fix
 exclude-newer = "7d"
 required-version = ">=0.9.17"
 
