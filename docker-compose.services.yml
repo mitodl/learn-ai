@@ -61,7 +61,7 @@ services:
       - ./config:/etc/nginx/templates
 
   litellm:
-    image: ghcr.io/berriai/litellm:main-stable@sha256:20b5044b619055374061a6d5b7b08754cad75aeabbf82ddf4f69cc0cf80ddaf4
+    image: ghcr.io/berriai/litellm:main-stable@sha256:3da50b8ad7c69c7188b1da1bde3c42f0b60d87abdf4d931a374e916dfc041c31
     ports:
       - "4000:4000"
     env_file:
