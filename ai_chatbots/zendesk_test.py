@@ -1545,7 +1545,9 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
     )
     route = _routed(mocker)
     zendesk_ticket_settings.AI_ZENDESK_TYPE_FIELD_ID = 701
-    await file_support_ticket(**_ticket_args(name="Ada", username="ada"))
+    await file_support_ticket(
+        **_ticket_args(name="Ada", username="ada", time_zone="Asia/Karachi")
+    )
     ticket = client.post.call_args_list[-1].kwargs["json"]["ticket"]
     assert {"tim_type_bug", "tim_group_learner_support"} <= set(ticket["tags"])
     assert ZENDESK_SUPPORT_INTAKE_TAG in ticket["tags"]
@@ -1559,6 +1561,7 @@ async def test_file_support_ticket_adds_routing_tags_and_priority(
         name="Ada",
         username="ada",
         thread_id="",
+        time_zone="Asia/Karachi",
     )
 
 
@@ -1794,7 +1797,7 @@ def test_max_filing_seconds_covers_the_classifier_when_it_is_on(settings):
 
 @pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.freeze_time("2026-12-02 15:00:00")
-# Signing in doesn't change urgency: learners needn't sign in to ask for help.
+# Signing in doesn't change priority: learners needn't sign in to ask for help.
 @pytest.mark.parametrize("email_verified", [True, False])
 async def test_a_filed_ticket_carries_what_the_decision_model_decided(
     zendesk_ticket_settings, mocker, fake_decision_model, email_verified
@@ -1806,7 +1809,7 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
 
     with fake_decision_model(
         choices={"type": "technical_issue", "zendesk_type": "incident"},
-        yes={"blocked": 0.95, "due_within_48h": 0.1},
+        scores={"priority": 3},
     ) as sent:
         result = await file_support_ticket(
             **_ticket_args(
@@ -1828,6 +1831,25 @@ async def test_a_filed_ticket_carries_what_the_decision_model_decided(
         "Today is Wednesday 2 December 2026.\n\n"
         "[name] here, [email]: the week 3 video just spins."
     ]
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.freeze_time("2026-12-25 06:00:00")
+async def test_routing_dates_the_ticket_in_the_learners_time_zone(
+    zendesk_ticket_settings, mocker, fake_decision_model
+):
+    """8pm on the 24th in Honolulu, so "due today" isn't read as already passed."""
+    _mock_zendesk_client(
+        mocker, ticket_responses=[_response(mocker, {"ticket": {"id": 7}})]
+    )
+    with fake_decision_model(
+        choices={"type": "technical_issue", "zendesk_type": "incident"},
+        scores={"priority": 3},
+    ) as sent:
+        await file_support_ticket(**_ticket_args(time_zone="Pacific/Honolulu"))
+
+    [body] = sent
+    assert body["state"].startswith("Today is Thursday 24 December 2026.")
 
 
 @pytest.mark.usefixtures("classifier_on", "configured")

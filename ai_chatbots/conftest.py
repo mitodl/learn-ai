@@ -369,8 +369,9 @@ def fake_decision_model():
     """
     Return a context manager in which every ol-llm model call is answered by a
     real PydanticAI decision model whose server is faked: each of ``choices`` is
-    picked at 0.9, each of ``yes`` answered with that probability of yes (each
-    only when a request asks it), and
+    picked at 0.9 and each of ``scores`` scored at that level, or split between
+    levels when it is a dict of their probabilities (each only when a request
+    asks it), and
     any other ``status`` fails the request. It yields the list the request
     bodies are collected in. Entered in the test, since the override is a
     context variable.
@@ -383,7 +384,7 @@ def fake_decision_model():
     from pydantic_ai.providers.system_one import SystemOneProvider
 
     @contextmanager
-    def _fake_decision_model(*, choices=None, yes=None, status=200):
+    def _fake_decision_model(*, choices=None, scores=None, status=200):
         sent = []
 
         def answer(request):
@@ -392,11 +393,7 @@ def fake_decision_model():
             if status != 200:  # noqa: PLR2004
                 return httpx2.Response(status)
             asked = body["questions"]
-            answers = {
-                name: {"type": "noul", "noul": p}
-                for name, p in (yes or {}).items()
-                if name in asked
-            }
+            answers = {}
             for name, pick in (choices or {}).items():
                 if name not in asked:
                     continue
@@ -407,6 +404,17 @@ def fake_decision_model():
                     "choice": pick,
                     "confidence": 0.85,
                     "probabilities": {o: 0.9 if o == pick else rest for o in options},
+                }
+            for name, level in (scores or {}).items():
+                if name not in asked:
+                    continue
+                split = level if isinstance(level, dict) else {level: 1.0}
+                levels = range(len(asked[name]["criteria"]))
+                answers[name] = {
+                    "type": "score",
+                    "score": sum(n * p for n, p in split.items()),
+                    "confidence": 0.85,
+                    "probabilities": {str(n): split.get(n, 0.0) for n in levels},
                 }
             return httpx2.Response(
                 200,
@@ -467,7 +475,6 @@ def _routing_config():
 @pytest.fixture
 def classifier_on(settings):
     settings.AI_TICKET_CLASSIFIER = "azure-decision:Decision-1.1"
-    settings.AI_TICKET_CLASSIFIER_YES_THRESHOLD = 0.6
     settings.FEATURES = {**settings.FEATURES, TICKET_ROUTING_FEATURE_FLAG: True}
 
 
