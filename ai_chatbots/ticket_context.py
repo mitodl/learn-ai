@@ -74,6 +74,9 @@ def _account(user) -> list[str] | None:
         lines.append(f"Keycloak id: {global_id}")
     if created := _timestamp(user.get("created_on")):
         lines.append(f"Account created: {created}")
+    # The country MITx Online checks for country-blocked courses
+    if country := (user.get("legal_address") or {}).get("country"):
+        lines.append(f"Country: {country}")
     organizations = user.get("b2b_organizations") or []
     org_lines = ["Organizations:" if organizations else "Organizations: none"]
     for organization in organizations:
@@ -192,6 +195,14 @@ def _mode(summary: dict) -> str:
     return ", ".join(filter(None, (mode, change)))
 
 
+def _result(summary: dict) -> str:
+    passed = (summary["grade"] or {}).get("passed")
+    if passed:
+        return "passed"
+    # Before the run ends, a failing grade could just mean not finished
+    return "not passed" if passed is False and summary["status"] == "ended" else ""
+
+
 def _certificate(summary: dict) -> str:
     if issued := _date(summary["certificate_issue_date"]):
         return f"certificate issued {issued}"
@@ -208,6 +219,7 @@ def _course_block(heading: str, summaries: list[dict], b2b: tuple) -> str:
         details = [
             _date_range(summary["start_date"], summary["end_date"]),
             summary["status"],
+            _result(summary),
             "self-paced" if summary["self_paced"] else "",
             _mode(summary),
             _upgrade(summary),
@@ -220,6 +232,10 @@ def _course_block(heading: str, summaries: list[dict], b2b: tuple) -> str:
             f"- {summary['course_title']} ({summary['run_id']}) "
             + ", ".join(detail for detail in details if detail)
         )
+        # Current courses only, to keep the note short; the run id is on every line
+        is_current = summary["status"] != "ended" and summary["active"] is not False
+        if is_current and summary["course_url"]:
+            lines.append(f"  Course: {summary['course_url']}")
         if summary["certificate_url"]:
             lines.append(f"  Certificate: {summary['certificate_url']}")
     return "\n".join(lines)
@@ -261,7 +277,7 @@ async def learner_context() -> str:
     """
     Describe the signed-in learner's MITx Online account, organizations,
     active program enrollments and course enrollments (inactive ones too) for
-    a support agent. No grades.
+    a support agent. No grades, only passed or not passed.
 
     Call it with the learner's session (see _add_learner_note_later). Never
     raises: a part that can't be read becomes a "Couldn't check" line.

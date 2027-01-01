@@ -37,6 +37,7 @@ def current_user(**overrides):
         "username": "jane-learner",
         "is_authenticated": True,
         "created_on": "2024-03-01T14:22:05.123456Z",
+        "legal_address": {"country": "US", "city": "Boston"},
         "b2b_organizations": [ACME, BETA],
         **overrides,
     }
@@ -58,6 +59,7 @@ def summary(title, run_id, start, end, status, **overrides):
         "grade": None,
         "certificate_earned": False,
         "certificate_url": None,
+        "course_url": None,
         "b2b_contract_id": None,
         "b2b_organization_id": None,
         # An older MITx Online sends none of these
@@ -148,6 +150,7 @@ async def test_learner_context_lists_account_organizations_and_courses(records):
         "edX username: jane-learner\n"
         "Keycloak id: 11111111-2222-3333-4444-555555555555\n"
         "Account created: 2024-03-01 14:22:05 UTC\n"
+        "Country: US\n"
         "\n"
         "Organizations:\n"
         "- Acme Corp: Acme 2026 cohort (2026-01-01 to 2026-12-31)\n"
@@ -189,10 +192,31 @@ async def test_learner_context_leaves_out_a_missing_field(records, field, label)
     assert "Account created: " in text
 
 
+@pytest.mark.parametrize("address", [None, {}, {"country": ""}, {"country": None}])
+async def test_learner_context_leaves_out_a_missing_country(records, address):
+    """An account with no address or country drops the line, not the account."""
+    records.user.return_value = current_user(legal_address=address)
+
+    text = await learner_context()
+
+    assert "Country" not in text
+    assert "Account created: " in text
+
+
+async def test_learner_context_shows_only_the_country_of_the_address(records):
+    """The rest of the learner's address stays off the ticket."""
+    assert "Boston" not in await learner_context()
+
+
 async def test_learner_context_skips_an_empty_account_section(records):
     """An account with none of the listed fields starts with its organizations."""
     records.user.return_value = current_user(
-        name="", email="", username="", global_id="", created_on=None
+        name="",
+        email="",
+        username="",
+        global_id="",
+        created_on=None,
+        legal_address=None,
     )
 
     assert (await learner_context()).startswith("Organizations:")
@@ -318,19 +342,62 @@ async def test_learner_context_lists_every_run_by_course_id(records):
     ]
 
 
-async def test_learner_context_never_prints_grades(records):
-    """Grades stay off the ticket: status words only."""
+@pytest.mark.parametrize("run", [PYTHON, CALCULUS])
+async def test_learner_context_never_prints_grades(records, run):
+    """No percent or letter, whether or not the run has ended."""
     records.summaries.return_value = [
-        {**PYTHON, "grade": {"percent": 0.87, "letter": "B", "passed": True}}
+        {**run, "grade": {"percent": 0.87, "letter": "B", "passed": True}}
     ]
 
     text = await learner_context()
 
     assert "87" not in text
-    assert "0.87" not in text
     assert ", B" not in text
     # "upgrade" is fine; the word "grade" isn't
     assert not re.search(r"\bgrade\b", text, re.IGNORECASE)
+
+
+@pytest.mark.parametrize(
+    ("run", "grade", "expected"),
+    [
+        (CALCULUS, {"passed": True}, "ended, passed, self-paced, audit\n"),
+        (CALCULUS, {"passed": False}, "ended, not passed, self-paced, audit\n"),
+        (CALCULUS, {"passed": None}, "ended, self-paced, audit\n"),
+        (CALCULUS, None, "ended, self-paced, audit\n"),
+        # Halfway through a course isn't "not passed"
+        (PYTHON, {"passed": False}, "in progress, verified, via"),
+        (PYTHON, {"passed": True}, "in progress, passed, verified, via"),
+        # A run with no end date never ends, so its pass can't wait for that
+        ({**PYTHON, "end_date": None}, {"passed": True}, "in progress, passed, "),
+    ],
+)
+async def test_learner_context_says_whether_a_run_was_passed(
+    records, run, grade, expected
+):
+    """A recorded pass always shows; "not passed" waits for the run to end."""
+    records.summaries.return_value = [{**run, "grade": grade}]
+
+    assert expected in await learner_context()
+
+
+@pytest.mark.parametrize(
+    ("run", "linked"),
+    [
+        (PYTHON, True),
+        ({**PYTHON, "status": "upcoming"}, True),
+        ({**PYTHON, "active": True}, True),
+        # Refunded but still in audit: they can still open the course
+        ({**PYTHON, "active": True, "change_status": "refunded"}, True),
+        ({**PYTHON, "active": False}, False),
+        (CALCULUS, False),
+    ],
+)
+async def test_learner_context_links_only_current_courses(records, run, linked):
+    """Past and inactive runs get no link, to keep the note short."""
+    url = f"https://courses.learn.mit.edu/learn/course/{run['run_id']}/home"
+    records.summaries.return_value = [{**run, "course_url": url}]
+
+    assert (f"\n  Course: {url}\n" in await learner_context()) is linked
 
 
 @pytest.mark.parametrize(
@@ -523,6 +590,7 @@ async def test_learner_context_shows_enrollment_history_from_mitxonline(
                 "course-v1:MITxT+18.01.1x+1T2025",
                 "2025-01-10T00:00:00Z",
                 "2025-04-30T00:00:00Z",
+                grades=[{"grade": 0.9, "passed": True, "grade_percent": 90}],
                 active=True,
                 change_status=None,
                 enrolled_on="2024-12-01T09:30:00Z",
@@ -548,6 +616,7 @@ async def test_learner_context_shows_enrollment_history_from_mitxonline(
                 "course-v1:MITxT+6.00.1x+3T2026",
                 "2026-09-01T00:00:00Z",
                 "2999-12-15T00:00:00Z",
+                {"courseware_url": "https://courses.example.com/py/home"},
                 enrollment_mode="verified",
                 active=True,
                 change_status=None,
@@ -562,10 +631,12 @@ async def test_learner_context_shows_enrollment_history_from_mitxonline(
         "Current and upcoming courses:\n"
         "- Py (course-v1:MITxT+6.00.1x+3T2026) 2026-09-01 to 2999-12-15, "
         "in progress, verified, first enrolled 2026-08-20\n"
+        "  Course: https://courses.example.com/py/home\n"
         "\n"
         "Past courses:\n"
         "- Calculus 1A (course-v1:MITxT+18.01.1x+1T2025) 2025-01-10 to 2025-04-30, "
-        "ended, audit, first enrolled 2024-12-01, certificate issued 2025-05-02\n"
+        "ended, passed, audit, first enrolled 2024-12-01, "
+        "certificate issued 2025-05-02\n"
         "  Certificate: https://mitxonline.mit.edu/certificate/abc/\n"
         "\n"
         "Unenrolled, refunded or moved:\n"
