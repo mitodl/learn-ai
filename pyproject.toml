@@ -42,6 +42,7 @@ dependencies = [
     "langsmith>=0.14,<0.15",
     "litellm>=1.105.6,<1.106",  # 1.106+ needs mcp for tool calls (BerriAI/litellm#46045); lift once a release has the fix (#45961)
     "markdown2>=2.5.2,<3",
+    "meteorjson[orjson]>=3.13.0,<4",  # patched orjson fork (maintained until 2027-05-31); answers our dependencies' `import orjson`
     "mitol-django-apigateway>=2026.12.10",
     "mitol-django-observability>=2026.8.19",
     "setuptools<85",
@@ -115,6 +116,7 @@ constraint-dependencies = ["certifi>=2026.10.19"]  # eMudhra CA compromise: neve
 package = false
 default-groups = "all"
 environments = ["sys_platform != 'win32'"]
+exclude-dependencies = ["orjson"]  # GHSA-x24x-6cph-g679 (critical); goes with meteorjson[orjson] above. Keep while opik caps orjson at <=3.13.0 (ol-llm pins opik), even if orjson ships a fix
 exclude-newer = "7d"
 required-version = ">=0.9.17"
 
