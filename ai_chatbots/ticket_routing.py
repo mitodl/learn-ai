@@ -112,6 +112,9 @@ PRIORITIES = {
         "passed isn't urgent on its own."
     ),
 }
+# At or above this probability a ticket is urgent, even when its less urgent
+# levels pull the score down to high.
+URGENT_PROBABILITY = 0.6
 ZENDESK_TYPE_QUESTION = "What does the learner need from the support team?"
 # Zendesk's built-in Type. The model's top pick is used as is.
 ZENDESK_TYPES = {
@@ -373,9 +376,13 @@ async def route_ticket(
         unsure = probability < settings.AI_TICKET_CLASSIFIER_MIN_CONFIDENCE
         zendesk_type = classification.zendesk_type
         zendesk_p = _probability(result, "zendesk_type", zendesk_type)
-        priority = list(PRIORITIES)[classification.priority]
-        # The level is this score rounded. Near a half, the model was split
-        # between levels, not always neighbouring ones.
+        levels = list(PRIORITIES)
+        priority = levels[classification.priority]
+        urgent_p = _probability(result, "priority", str(levels.index("urgent")))
+        if urgent_p >= URGENT_PROBABILITY:
+            priority = "urgent"
+        # Otherwise the level is this score rounded. Near a half, the model was
+        # split between levels, not always neighbouring ones.
         score = result.provider_details["scores"]["priority"]
         picked = (
             f"type={classification.type} p={probability:.2f} "

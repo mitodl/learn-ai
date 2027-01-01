@@ -369,8 +369,9 @@ def fake_decision_model():
     """
     Return a context manager in which every ol-llm model call is answered by a
     real PydanticAI decision model whose server is faked: each of ``choices`` is
-    picked at 0.9 and each of ``scores`` scored at that level (each only when a
-    request asks it), and
+    picked at 0.9 and each of ``scores`` scored at that level, or split between
+    levels when it is a dict of their probabilities (each only when a request
+    asks it), and
     any other ``status`` fails the request. It yields the list the request
     bodies are collected in. Entered in the test, since the override is a
     context variable.
@@ -407,12 +408,13 @@ def fake_decision_model():
             for name, level in (scores or {}).items():
                 if name not in asked:
                     continue
+                split = level if isinstance(level, dict) else {level: 1.0}
                 levels = range(len(asked[name]["criteria"]))
                 answers[name] = {
                     "type": "score",
-                    "score": level,
+                    "score": sum(n * p for n, p in split.items()),
                     "confidence": 0.85,
-                    "probabilities": {str(n): float(n == level) for n in levels},
+                    "probabilities": {str(n): split.get(n, 0.0) for n in levels},
                 }
             return httpx2.Response(
                 200,

@@ -185,6 +185,7 @@ def _classifies_as(mocker, classification, *, probability=0.95, error=None):
             "probabilities": {
                 "type": {classification.type: probability},
                 "zendesk_type": {classification.zendesk_type: probability},
+                "priority": {str(URGENT): float(classification.priority == URGENT)},
             },
             "scores": {"priority": float(classification.priority)},
         },
@@ -324,6 +325,23 @@ async def test_the_priority_level_sets_zendesks_priority(mocker, level, priority
 
 @pytest.mark.usefixtures("classifier_on", "configured")
 @pytest.mark.parametrize(
+    ("split", "priority"),
+    [({NORMAL: 0.4, URGENT: 0.6}, "urgent"), ({NORMAL: 0.41, URGENT: 0.59}, "high")],
+)
+async def test_a_likely_urgent_ticket_is_urgent_whatever_its_score(
+    fake_decision_model, split, priority
+):
+    """Both splits score about 2.2, which rounds to high."""
+    with fake_decision_model(
+        choices={"type": "technical_issue", "zendesk_type": "incident"},
+        scores={"priority": split},
+    ):
+        routed = await route_ticket("x")
+    assert routed.priority == priority
+
+
+@pytest.mark.usefixtures("classifier_on", "configured")
+@pytest.mark.parametrize(
     ("level", "priority"),
     [(LOW, "low"), (NORMAL, "normal"), (HIGH, "high"), (URGENT, "urgent")],
 )
@@ -366,6 +384,7 @@ async def test_a_routed_ticket_logs_one_line_without_the_description(mocker, cap
                     "probabilities": {
                         "type": {"refund": 0.86, "technical_issue": 0.1, "x": 0.04},
                         "zendesk_type": {"task": 0.9, "question": 0.1},
+                        "priority": {"1": 0.19, "3": 0.81},
                     },
                     "scores": {"priority": 2.62},
                 },
